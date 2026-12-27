@@ -1,0 +1,79 @@
+{
+  "fields": [
+    {
+      "key": "source",
+      "label": "Source",
+      "defaultValue": "no",
+      "authoredDefault": "no",
+      "calculated": false,
+      "dependencies": [],
+      "validation": null
+    },
+    {
+      "key": "derived",
+      "label": "Derived",
+      "defaultValue": "no",
+      "authoredDefault": "=%source%",
+      "calculated": true,
+      "dependencies": ["source"],
+      "validation": null
+    },
+    {
+      "key": "transitive",
+      "label": "Transitive",
+      "defaultValue": "no",
+      "authoredDefault": "=%derived%",
+      "calculated": true,
+      "dependencies": ["derived"],
+      "validation": null
+    },
+    {
+      "key": "confirm-derived",
+      "label": "Confirm derived",
+      "defaultValue": "yes",
+      "authoredDefault": "yes",
+      "calculated": false,
+      "dependencies": [],
+      "validation": {
+        "fieldKey": "derived",
+        "predicate": "=equals(%value%, %pwdep_64657269766564%, false)",
+        "message": "Must match Derived"
+      }
+    },
+    {
+      "key": "confirm-transitive",
+      "label": "Confirm transitive",
+      "defaultValue": "yes",
+      "authoredDefault": "yes",
+      "calculated": false,
+      "dependencies": [],
+      "validation": {
+        "fieldKey": "transitive",
+        "predicate": "=equals(%value%, %pwdep_7472616e736974697665%, false)",
+        "message": "Must match Transitive"
+      }
+    },
+    {
+      "key": "dormant",
+      "label": "Dormant",
+      "defaultValue": "no",
+      "authoredDefault": "no",
+      "calculated": false,
+      "dependencies": [],
+      "validation": {
+        "fieldKey": "transitive",
+        "predicate": "=equals(%value%, %pwdep_7472616e736974697665%, false)",
+        "message": "Dormant mismatch"
+      }
+    }
+  ],
+  "initialValues": {
+    "source": "no",
+    "derived": "no",
+    "transitive": "no",
+    "confirm-derived": "yes",
+    "confirm-transitive": "yes",
+    "dormant": "no"
+  },
+  "changedSource": "yes"
+}

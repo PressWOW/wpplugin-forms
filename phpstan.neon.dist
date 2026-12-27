@@ -1,0 +1,22 @@
+parameters:
+	tmpDir: .phpstan-cache
+	level: 6
+	phpVersion: 80500
+	treatPhpDocTypesAsCertain: false
+	paths:
+		- presswow-forms.php
+		- uninstall.php
+		- src
+		- blocks
+	scanFiles:
+		- qa/phpstan-stubs/plugin-constants.stub
+		- qa/phpstan-stubs/akismet.stub
+		- vendor/php-stubs/wordpress-stubs/wordpress-stubs.php
+	excludePaths:
+		analyse:
+			- vendor
+			- node_modules (?)
+			- build (?)
+			- bin
+			- .worktrees (?)
+			- .claude/worktrees (?)

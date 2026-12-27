@@ -1,0 +1,113 @@
+/**
+ * PressWOW Forms — shared design tokens.
+ *
+ * Low-specificity, single-class custom-property layer consumed by both the
+ * frontend stylesheet (src/js/frontend/style.css) and the editor canvas
+ * (src/js/editor/editor.css) so the editor mirrors the front end. Themes
+ * override any of these tokens on `.pwforms-form`.
+ *
+ * This file is the single source of truth for the public token surface
+ * documented in docs/04-theming.md. Keep it free of `!important`, bare element
+ * selectors, and IDs.
+ *
+ * The token set is organised as a small, coherent design system:
+ *   1. One fallback accent (`--pwforms-accent`) for focus rings and the checked
+ *      state of checkboxes/radios. WordPress and the theme own button colors.
+ *   2. One spacing rhythm (`--pwforms-field-gap`, `--pwforms-label-gap`,
+ *      `--pwforms-row-gap-*`) so vertical spacing is consistent, never ad hoc.
+ *   3. One control box (height, padding, border, radius) shared by every
+ *      input / textarea / select so text and choice fields read as a set.
+ */
+
+/*
+ * Tokens scope to the frontend form root and to the editor field wrapper, so
+ * the in-canvas preview (where each field block renders standalone, not wrapped
+ * in `.pwforms-form`) resolves the same custom properties as the front end.
+ */
+.pwforms-form,
+.pwforms-field-editor {
+
+	/* ---- Accent --------------------------------------------------------- *
+	 * Focus rings and the accent-color of native checkboxes/radios read this.
+	 * Buttons continue to use WordPress and active-theme styles. */
+	--pwforms-accent: var(--wp--preset--color--primary, #2563eb);
+
+	/* ---- Spacing rhythm ------------------------------------------------- *
+	 * One scale. `field-gap` is the comfortable space between field rows;
+	 * `label-gap` is the tight space between a label and its control (top mode)
+	 * and between a checkbox/radio and its text. */
+	--pwforms-field-gap: 1.5rem;
+	--pwforms-label-gap: 0.4375rem;
+	--pwforms-label-col: 11rem;
+
+	/* Horizontal gap between the label column and the control column (left
+	 * mode). */
+	--pwforms-label-col-gap: 1.5rem;
+
+	/* ---- Controls (input / textarea / select) --------------------------- *
+	 * One shared box so every control reads as a set: a comfortable 2.75rem
+	 * (44px) height, a single subtle border, a gentle radius, and a predictable
+	 * white-and-black fallback palette. */
+	--pwforms-control-bg: #fff;
+	--pwforms-control-color: #000;
+	--pwforms-control-border-color: #cbd2d9;
+	--pwforms-control-border: 1px solid var(--pwforms-control-border-color);
+	--pwforms-control-radius: 6px;
+	--pwforms-control-padding: 0.5625rem 0.75rem;
+	--pwforms-control-min-height: 2.75rem;
+	--pwforms-textarea-min-height: 7rem;
+	--pwforms-placeholder-color: #6b7280;
+
+	/* Focus ring — a clear, keyboard-visible accent halo on every control.
+	 * `--pwforms-control-focus` is kept as a back-compat alias for the prior
+	 * public focus token; `--pwforms-focus-color` reads it so an existing theme
+	 * override of either continues to work. */
+	--pwforms-control-focus: var(--pwforms-accent);
+	--pwforms-focus-color: var(--pwforms-control-focus);
+	--pwforms-focus-width: 2px;
+	--pwforms-focus-offset: 2px;
+
+	/* A soft ring drawn with box-shadow so it reads as a halo, not just an
+	 * outline, while the outline stays for forced-colors / high-contrast. */
+	--pwforms-focus-ring: 0 0 0 3px color-mix(in srgb, var(--pwforms-accent) 28%, transparent);
+
+	/* Native chevron of the styled <select>. */
+	--pwforms-select-chevron-color: var(--pwforms-control-color);
+
+	/* ---- Choice groups (fieldset) --------------------------------------- */
+	--pwforms-group-gap: 0.625rem;
+
+	/* Row gap between individual choices inside `.pwforms-field__choices`, and
+	 * the gap between a checkbox/radio and its label. */
+	--pwforms-choice-gap: 0.625rem;
+	--pwforms-group-border: 1px solid var(--pwforms-control-border-color);
+	--pwforms-group-radius: var(--pwforms-control-radius);
+	--pwforms-group-padding: 0.875rem 1rem;
+	--pwforms-group-bg: transparent;
+
+	/* Size of the native checkbox/radio glyph. */
+	--pwforms-choice-control-size: 1rem;
+
+	/* ---- States --------------------------------------------------------- */
+	--pwforms-error-color: #d63638;
+	--pwforms-error-bg: #fcf0f1;
+	--pwforms-required-color: var(--pwforms-error-color);
+	--pwforms-success-color: #008a20;
+	--pwforms-success-bg: #edf7ed;
+
+	/* Per-field error text */
+	--pwforms-field-error-gap: 0.375rem;
+	--pwforms-field-error-size: 0.875rem;
+	--pwforms-field-error-weight: 500;
+
+	/* Messages (success / error cards) */
+	--pwforms-message-padding: 0.875rem 1.125rem;
+	--pwforms-message-radius: var(--pwforms-control-radius);
+	--pwforms-message-gap: 1.25rem;
+
+	/* ---- Multi-page progress indicator ---------------------------------- */
+	--pwforms-progress-color: #6b7280;
+	--pwforms-progress-size: 0.8125rem;
+	--pwforms-progress-weight: 600;
+
+}

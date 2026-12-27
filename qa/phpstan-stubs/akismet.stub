@@ -1,0 +1,16 @@
+<?php
+
+/**
+ * Minimal Akismet surface used by PressWOW Forms.
+ *
+ * Akismet is an optional runtime dependency, guarded by class_exists( 'Akismet' ).
+ * This stub lets static analysis resolve the symbols without requiring the plugin.
+ */
+class Akismet {
+	public static function get_api_key(): string;
+
+	/**
+	 * @return array{0:int|string,1:string}|mixed
+	 */
+	public static function http_post( string $request, string $path );
+}

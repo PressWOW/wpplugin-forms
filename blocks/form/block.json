@@ -1,0 +1,66 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/form",
+	"title": "Form",
+	"description": "Embed a PressWOW form.",
+	"category": "pwforms",
+	"keywords": [ "form", "presswow", "email" ],
+	"textdomain": "presswow-forms",
+	"attributes": {
+		"formId": {
+			"type": "integer",
+			"default": 0
+		},
+		"embedId": {
+			"type": "string",
+			"default": ""
+		},
+		"previewFirstPageOnly": {
+			"type": "boolean",
+			"default": false
+		},
+		"contextPostId": {
+			"type": "integer",
+			"default": 0
+		},
+		"overrideLabelPosition": {
+			"type": "boolean",
+			"default": false
+		},
+		"labelPosition": {
+			"type": "string",
+			"default": "left"
+		},
+		"overrideRedirect": {
+			"type": "boolean",
+			"default": false
+		},
+		"redirectUrl": {
+			"type": "string",
+			"default": ""
+		},
+		"overrideActions": {
+			"type": "boolean",
+			"default": false
+		},
+		"actions": {
+			"type": "array",
+			"default": []
+		}
+	},
+	"supports": {
+		"anchor": true,
+		"align": [ "wide", "full" ],
+		"html": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": { "formId": 0 }
+	},
+	"editorStyle": [ "pwforms-editor", "pwforms-frontend" ],
+	"style": "pwforms-frontend"
+}

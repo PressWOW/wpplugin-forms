@@ -1,0 +1,39 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/single-checkbox",
+	"title": "Single Checkbox",
+	"description": "Single form checkbox.",
+	"category": "pwforms",
+	"keywords": [ "form", "checkbox", "terms" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"attributes": {
+		"fieldKey": { "type": "string", "default": "" },
+		"value": { "type": "string", "default": "yes" },
+		"label": { "type": "string", "default": "I agree", "role": "content" },
+		"defaultChecked": { "type": "boolean", "default": false },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"validationRules": { "type": "array", "default": [] }
+	},
+	"supports": {
+		"html": false,
+		"reusable": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		},
+		"typography": {
+			"fontSize": true,
+			"__experimentalDefaultControls": {
+				"fontSize": false
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": {
+			"label": "I agree to the terms"
+		}
+	},
+	"editorStyle": "pwforms-editor"
+}

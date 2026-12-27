@@ -1,0 +1,63 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/textfield",
+	"title": "Textfield",
+	"description": "Single-line form text input.",
+	"category": "pwforms",
+	"keywords": [ "form", "input", "text" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"attributes": {
+		"fieldKey": { "type": "string", "default": "" },
+		"label": { "type": "string", "default": "Text", "role": "content" },
+		"placeholder": { "type": "string", "default": "", "role": "content" },
+		"defaultValue": { "type": "string", "default": "" },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"validationRules": { "type": "array", "default": [] },
+		"inputType": { "type": "string", "default": "text" },
+		"semanticPurpose": {
+			"type": "string",
+			"enum": [ "", "inherit", "none", "name", "email", "organization", "tel", "url", "message" ],
+			"default": ""
+		},
+		"autocomplete": {
+			"type": "string",
+			"enum": [ "current-password", "new-password", "off" ],
+			"default": "off"
+		},
+		"formatPattern": { "type": "string", "default": "" },
+		"decimalPlaces": {
+			"type": "number",
+			"default": 2,
+			"minimum": 0,
+			"maximum": 15
+		},
+		"decimalSeparator": { "type": "string", "default": "." },
+		"groupingSeparator": { "type": "string", "default": "" },
+		"currencySymbol": { "type": "string", "default": "" },
+		"currencyPosition": { "type": "string", "default": "left" }
+	},
+	"supports": {
+		"html": false,
+		"reusable": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		},
+		"typography": {
+			"fontSize": true,
+			"__experimentalDefaultControls": {
+				"fontSize": false
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": {
+			"label": "Email",
+			"placeholder": "you@example.com",
+			"inputType": "email"
+		}
+	},
+	"editorStyle": "pwforms-editor"
+}

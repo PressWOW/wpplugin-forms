@@ -1,0 +1,123 @@
+{
+	"parameterCases": [
+		{
+			"name": "boolean false",
+			"input": false,
+			"expected": false
+		},
+		{
+			"name": "boolean true",
+			"input": true,
+			"expected": true
+		},
+		{
+			"name": "integer zero",
+			"input": 0,
+			"expected": false
+		},
+		{
+			"name": "integer one",
+			"input": 1,
+			"expected": true
+		},
+		{
+			"name": "empty string",
+			"input": "",
+			"expected": false
+		},
+		{
+			"name": "string zero",
+			"input": "0",
+			"expected": false
+		},
+		{
+			"name": "string false",
+			"input": "false",
+			"expected": true
+		},
+		{
+			"name": "empty list",
+			"input": [],
+			"expected": false
+		},
+		{
+			"name": "non-empty list",
+			"input": [ 0 ],
+			"expected": true
+		},
+		{
+			"name": "empty object",
+			"input": {},
+			"expected": false
+		}
+	],
+	"messageCases": [
+		{
+			"name": "whitespace",
+			"input": "  Hello\t world\r\nagain  ",
+			"expected": "Hello world again"
+		},
+		{
+			"name": "percent octets",
+			"input": "keep %20 remove%2Fdone %zz",
+			"expected": "keep removedone %zz"
+		},
+		{
+			"name": "tags and unsafe contents",
+			"input": "<b>Hello</b><script>bad</script><style>worse</style>",
+			"expected": "Hello"
+		},
+		{
+			"name": "greater-than inside a quoted tag attribute",
+			"input": "<b title=\">\">x</b>",
+			"expected": "x"
+		},
+		{
+			"name": "spaced script closing tag",
+			"input": "<script x>bad</script >ok",
+			"expected": "badok"
+		},
+		{
+			"name": "Unicode before a script closing tag",
+			"input": "<script>İ</script>after",
+			"expected": "after"
+		},
+		{
+			"name": "non-ASCII script closing tag",
+			"input": "<script>bad</ſcript>after",
+			"expected": "bad&lt;/ſcript>after"
+		},
+		{
+			"name": "malformed less-than sequences",
+			"input": "2 < 3 and <broken",
+			"expected": "2 &lt; 3 and &lt;broken"
+		},
+		{
+			"name": "malformed less-than with an existing entity",
+			"input": "<broken &lt;",
+			"expected": "&lt;broken &lt;"
+		},
+		{
+			"name": "malformed less-than with an unknown entity",
+			"input": "<broken &notanentity;",
+			"expected": "&lt;broken &amp;notanentity;"
+		},
+		{
+			"name": "malformed less-than with an invalid numeric entity",
+			"input": "<broken &#x110000;",
+			"expected": "&lt;broken &amp;#x110000;"
+		},
+		{
+			"name": "literal entity",
+			"input": "literal &lt;tag&gt;",
+			"expected": "literal &lt;tag&gt;"
+		},
+		{
+			"name": "Unicode limit",
+			"inputRepeat": "é🙂",
+			"repeat": 300,
+			"expectedRepeat": "é🙂",
+			"expectedCount": 250
+		}
+	]
+}

@@ -1,0 +1,59 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/button",
+	"title": "Form Button",
+	"description": "A form action button.",
+	"category": "pwforms",
+	"parent": [ "pwforms/buttons" ],
+	"keywords": [ "form", "button", "submit", "reset", "next", "previous" ],
+	"textdomain": "presswow-forms",
+	"attributes": {
+		"text": { "type": "string", "default": "Submit", "role": "content" },
+		"action": { "type": "string", "default": "submit" }
+	},
+	"supports": {
+		"html": false,
+		"className": true,
+		"reusable": false,
+		"color": {
+			"__experimentalSkipSerialization": true,
+			"gradients": true,
+			"__experimentalDefaultControls": {
+				"background": true,
+				"text": true
+			}
+		},
+		"spacing": {
+			"__experimentalSkipSerialization": true,
+			"padding": [ "horizontal", "vertical" ],
+			"__experimentalDefaultControls": {
+				"padding": true
+			}
+		},
+		"__experimentalBorder": {
+			"color": true,
+			"radius": true,
+			"width": true,
+			"__experimentalSkipSerialization": true,
+			"__experimentalDefaultControls": {
+				"color": true,
+				"radius": true,
+				"width": true
+			}
+		}
+	},
+	"selectors": {
+		"root": ".wp-block-button .wp-block-button__link"
+	},
+	"styles": [
+		{ "name": "fill", "label": "Fill", "isDefault": true },
+		{ "name": "outline", "label": "Outline" }
+	],
+	"example": {
+		"viewportWidth": 360,
+		"attributes": { "text": "Submit", "action": "submit" }
+	},
+	"editorStyle": "pwforms-editor",
+	"style": [ "wp-block-button" ]
+}

@@ -1,0 +1,10 @@
+<?php
+
+declare( strict_types=1 );
+
+define( 'PWFORMS_VERSION', '1.0.0' );
+define( 'PWFORMS_FILE', __FILE__ );
+define( 'PWFORMS_PATH', __DIR__ . '/../../' );
+define( 'PWFORMS_URL', 'https://example.com/wp-content/plugins/presswow-forms/' );
+define( 'PWFORMS_BASENAME', 'presswow-forms/presswow-forms.php' );
+define( 'HOUR_IN_SECONDS', 3600 );

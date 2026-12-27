@@ -1,0 +1,47 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/multiple-checkboxes",
+	"title": "Multiple Checkboxes",
+	"description": "Multiple form checkbox options.",
+	"category": "pwforms",
+	"keywords": [ "form", "checkboxes", "options" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"attributes": {
+		"fieldKey": { "type": "string", "default": "" },
+		"label": { "type": "string", "default": "Options", "role": "content" },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"validationRules": { "type": "array", "default": [] },
+		"options": {
+			"type": "array",
+			"default": [
+				{ "value": "option-1", "label": "Option 1", "defaultChecked": false }
+			]
+		}
+	},
+	"supports": {
+		"html": false,
+		"reusable": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		},
+		"typography": {
+			"fontSize": true,
+			"__experimentalDefaultControls": {
+				"fontSize": false
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": {
+			"label": "Topics",
+			"options": [
+				{ "value": "strategy", "label": "Strategy", "defaultChecked": false },
+				{ "value": "design", "label": "Design", "defaultChecked": false }
+			]
+		}
+	},
+	"editorStyle": "pwforms-editor"
+}

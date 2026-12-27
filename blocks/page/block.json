@@ -1,0 +1,60 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/page",
+	"title": "Form Page",
+	"description": "A container for one step of a multi-page form.",
+	"category": "pwforms",
+	"keywords": [ "form", "page", "step", "multi-step" ],
+	"textdomain": "presswow-forms",
+	"render": "file:./page.php",
+	"allowedBlocks": [
+		"pwforms/textfield",
+		"pwforms/textarea",
+		"pwforms/single-checkbox",
+		"pwforms/multiple-checkboxes",
+		"pwforms/radio-buttons",
+		"pwforms/dropdown",
+		"pwforms/buttons",
+		"core/paragraph",
+		"core/heading",
+		"core/image",
+		"core/list",
+		"core/list-item",
+		"core/quote",
+		"core/separator",
+		"core/spacer",
+		"core/columns",
+		"core/column",
+		"core/group"
+	],
+	"attributes": {
+		"pageIndex": { "type": "number", "default": 0 },
+		"pageKey": { "type": "string", "default": "" },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"branchingRules": { "type": "array", "default": [] }
+	},
+	"providesContext": {
+		"pwforms/pageIndex": "pageIndex"
+	},
+	"supports": {
+		"anchor": false,
+		"align": false,
+		"html": false,
+		"reusable": false,
+		"lock": false,
+		"inserter": true,
+		"innerBlocks": true
+	},
+	"example": {
+		"viewportWidth": 480,
+		"innerBlocks": [
+			{
+				"name": "pwforms/textfield",
+				"attributes": { "label": "Name" }
+			}
+		]
+	},
+	"editorStyle": "pwforms-editor",
+	"style": "file:./page.css"
+}

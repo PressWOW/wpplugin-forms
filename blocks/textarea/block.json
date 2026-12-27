@@ -1,0 +1,45 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/textarea",
+	"title": "Textarea",
+	"description": "Multi-line form text input.",
+	"category": "pwforms",
+	"keywords": [ "form", "textarea", "message" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"attributes": {
+		"fieldKey": { "type": "string", "default": "" },
+		"label": { "type": "string", "default": "Message", "role": "content" },
+		"placeholder": { "type": "string", "default": "", "role": "content" },
+		"defaultValue": { "type": "string", "default": "" },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"validationRules": { "type": "array", "default": [] },
+		"semanticPurpose": {
+			"type": "string",
+			"enum": [ "", "inherit", "none", "message" ],
+			"default": ""
+		}
+	},
+	"supports": {
+		"html": false,
+		"reusable": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		},
+		"typography": {
+			"fontSize": true,
+			"__experimentalDefaultControls": {
+				"fontSize": false
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": {
+			"label": "Message",
+			"placeholder": "How can we help?"
+		}
+	},
+	"editorStyle": "pwforms-editor"
+}

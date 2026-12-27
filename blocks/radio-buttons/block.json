@@ -1,0 +1,50 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/radio-buttons",
+	"title": "Radio Buttons",
+	"description": "Single-choice form radio options.",
+	"category": "pwforms",
+	"keywords": [ "form", "radio", "options" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"attributes": {
+		"fieldKey": { "type": "string", "default": "" },
+		"label": { "type": "string", "default": "Choose one", "role": "content" },
+		"defaultValue": { "type": "string", "default": "" },
+		"defaultMode": { "type": "string", "default": "option" },
+		"visibilityCondition": { "type": "string", "default": "" },
+		"validationRules": { "type": "array", "default": [] },
+		"options": {
+			"type": "array",
+			"default": [
+				{ "value": "option-1", "label": "Option 1" },
+				{ "value": "option-2", "label": "Option 2" }
+			]
+		}
+	},
+	"supports": {
+		"html": false,
+		"reusable": false,
+		"spacing": {
+			"margin": [ "top", "bottom" ]
+		},
+		"typography": {
+			"fontSize": true,
+			"__experimentalDefaultControls": {
+				"fontSize": false
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": {
+			"label": "Plan",
+			"options": [
+				{ "value": "basic", "label": "Basic" },
+				{ "value": "pro", "label": "Pro" }
+			]
+		}
+	},
+	"editorStyle": "pwforms-editor"
+}

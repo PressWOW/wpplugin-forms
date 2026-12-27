@@ -1,0 +1,41 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/buttons",
+	"title": "Form Buttons",
+	"description": "Group form action buttons.",
+	"category": "pwforms",
+	"keywords": [ "form", "buttons", "submit", "reset" ],
+	"textdomain": "presswow-forms",
+	"ancestor": [ "pwforms/page" ],
+	"allowedBlocks": [ "pwforms/button" ],
+	"supports": {
+		"anchor": true,
+		"html": false,
+		"spacing": {
+			"blockGap": [ "horizontal", "vertical" ],
+			"margin": [ "top", "bottom" ],
+			"__experimentalDefaultControls": {
+				"blockGap": true
+			}
+		},
+		"layout": {
+			"allowSwitching": false,
+			"allowInheriting": false,
+			"default": {
+				"type": "flex"
+			}
+		}
+	},
+	"example": {
+		"viewportWidth": 360,
+		"innerBlocks": [
+			{
+				"name": "pwforms/button",
+				"attributes": { "text": "Submit", "action": "submit" }
+			}
+		]
+	},
+	"editorStyle": "pwforms-editor",
+	"style": [ "wp-block-buttons", "wp-block-button" ]
+}

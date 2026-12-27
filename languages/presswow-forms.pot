@@ -1,0 +1,2952 @@
+# Copyright (C) 2026 PressWOW
+# This file is distributed under the Proprietary.
+msgid ""
+msgstr ""
+"Project-Id-Version: PressWOW Forms 1.9.0\n"
+"Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/presswow-forms\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"POT-Creation-Date: 2026-08-16T16:25:41+00:00\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"X-Generator: WP-CLI 2.12.0\n"
+"X-Domain: presswow-forms\n"
+
+#. Plugin Name of the plugin
+#: presswow-forms.php
+msgid "PressWOW Forms"
+msgstr ""
+
+#. Plugin URI of the plugin
+#: presswow-forms.php
+msgid "https://presswow.com/forms"
+msgstr ""
+
+#. Description of the plugin
+#: presswow-forms.php
+msgid "Build Gutenberg-native reusable forms for email notifications and automation."
+msgstr ""
+
+#. Author of the plugin
+#: presswow-forms.php
+msgid "PressWOW"
+msgstr ""
+
+#. Author URI of the plugin
+#: presswow-forms.php
+msgid "https://presswow.com"
+msgstr ""
+
+#: src/Admin/Editor_Assets.php:128
+msgid "New submission"
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:343
+msgid "You are not allowed to save one or more action settings."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:353
+msgid "One or more action references no longer match the form fields."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:520
+msgid "Validated published form ID."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:534
+msgid "Server-validated public host post ID."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:548
+msgid "Server-validated embed identity within the public host post."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:562
+msgid "Canonical server-derived permalink for the validated public host post."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:576
+msgid "Legacy browser-reported URL. This value is untrusted context."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:590
+msgid "Server-derived title for the validated public host post."
+msgstr ""
+
+#: src/Admin/Meta_Registrar.php:688
+msgid "Private salted client identity used for short-lived abuse control."
+msgstr ""
+
+#: src/Admin/Settings_Page.php:67
+#: src/Admin/Settings_Page.php:106
+msgid "Forms Settings"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:68
+#: src/js/editor/fields/choice-fields.js:65
+#: src/js/editor/fields/choice-fields.js:350
+#: src/js/editor/fields/choice-fields.js:556
+#: src/js/editor/fields/shared.js:399
+#: src/js/editor/fields/shared.js:495
+msgid "Settings"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:100
+msgid "You do not have permission to access this page."
+msgstr ""
+
+#: src/Admin/Settings_Page.php:111
+msgid "Spam Protection"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:114
+msgid "Akismet"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:118
+msgid "Enable Akismet spam protection"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:120
+msgid "Requires the Akismet plugin to be active and configured with an API key."
+msgstr ""
+
+#: src/Admin/Settings_Page.php:125
+msgid "Save Settings"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:279
+msgid "A value is configured. Leave blank to keep it."
+msgstr ""
+
+#: src/Admin/Settings_Page.php:280
+msgid "Remove the configured value"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:301
+#: src/Integrations/Multi_Language_Integration.php:541
+#: src/js/editor/settings/SettingsModal.js:162
+#: src/js/editor/settings/SettingsModal.js:163
+msgid "Actions"
+msgstr ""
+
+#: src/Admin/Settings_Page.php:309
+#: src/js/editor/fields/DropdownOptionsModal.js:450
+msgid "Remove"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/Admin/Settings_Page.php:314
+#: src/js/editor/settings/ActionsSection.js:384
+#, php-format,js-format
+msgid "Add %s"
+msgstr ""
+
+#: src/Blocks/Block_Registrar.php:119
+#: src/PostTypes/Form_Post_Type.php:57
+#: src/PostTypes/Form_Post_Type.php:66
+#: src/PostTypes/Form_Post_Type.php:67
+msgid "Forms"
+msgstr ""
+
+#: src/Blocks/Button_Accessibility.php:37
+#: src/js/editor/blocks/button-actions.js:11
+msgid "Reset"
+msgstr ""
+
+#: src/Blocks/Button_Accessibility.php:38
+#: src/js/editor/blocks/button-actions.js:16
+#: src/js/editor/blocks/page-buttons.js:145
+msgid "Next"
+msgstr ""
+
+#: src/Blocks/Button_Accessibility.php:39
+#: src/js/editor/blocks/button-actions.js:21
+#: src/js/editor/blocks/page-buttons.js:139
+msgid "Previous"
+msgstr ""
+
+#: src/Blocks/Button_Accessibility.php:40
+#: src/Blocks/Button_Accessibility.php:58
+#: src/Blocks/Field_Block_Renderer.php:413
+#: src/Blocks/Field_Block_Renderer.php:454
+#: src/PostTypes/Form_Post_Type.php:173
+#: src/Services/Form_Renderer.php:1481
+#: src/Services/Form_Renderer.php:1525
+#: src/js/editor/blocks/button-actions.js:6
+#: src/js/editor/blocks/page-buttons.js:154
+#: src/js/editor/blocks/page-buttons.js:407
+msgid "Submit"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:136
+#: src/Services/Form_Schema_Parser.php:450
+#: src/js/editor/blocks/FormPageHeadingPanel.js:101
+#: src/js/editor/fields/text-fields.js:55
+#: src/js/editor/fields/text-fields.js:64
+#: src/js/editor/fields/text-fields.js:73
+#: src/js/editor/fields/text-fields.js:723
+msgid "Text"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:199
+#: src/PostTypes/Form_Post_Type.php:156
+#: src/Services/Form_Schema_Parser.php:469
+#: src/js/editor/fields/semantic-purpose.js:11
+#: src/js/editor/fields/text-fields.js:731
+msgid "Message"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:234
+#: src/Services/Form_Schema_Parser.php:480
+#: src/js/editor/fields/choice-fields.js:127
+#: src/js/editor/fields/choice-fields.js:143
+msgid "I agree"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:255
+#: src/Services/Form_Schema_Parser.php:487
+#: src/js/editor/fields/choice-fields.js:222
+#: src/js/editor/fields/choice-fields.js:235
+#: src/js/editor/fields/choice-fields.js:614
+#: src/js/editor/fields/DropdownOptionsModal.js:376
+#: src/js/editor/fields/shared.js:202
+msgid "Options"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:291
+#: src/Blocks/Field_Block_Renderer.php:334
+#: src/Services/Form_Schema_Parser.php:493
+#: src/Services/Form_Schema_Parser.php:502
+#: src/js/editor/fields/choice-fields.js:395
+#: src/js/editor/fields/choice-fields.js:408
+#: src/js/editor/fields/choice-fields.js:657
+#: src/js/editor/fields/choice-fields.js:670
+msgid "Choose one"
+msgstr ""
+
+#: src/Blocks/Field_Block_Renderer.php:328
+#: src/Services/Form_Renderer.php:1367
+#: src/js/editor/fields/choice-fields.js:527
+msgid "Choose an option"
+msgstr ""
+
+#: src/Blocks/Field_Markup.php:37
+msgid "Field"
+msgstr ""
+
+#. translators: 1: current step number, 2: total steps.
+#: src/Frontend/Asset_Loader.php:162
+#: src/Services/Form_Renderer.php:784
+#: src/js/frontend/index.js:2176
+#, php-format,js-format
+msgid "Step %1$d of %2$d"
+msgstr ""
+
+#. translators: %s: required PHP version.
+#: src/Generated/Plugin_Kernel.php:45
+#, php-format
+msgid "PressWOW Forms requires PHP %s or higher."
+msgstr ""
+
+#. translators: %s: required WordPress version.
+#: src/Generated/Plugin_Kernel.php:53
+#, php-format
+msgid "PressWOW Forms requires WordPress %s or higher."
+msgstr ""
+
+#: src/Generated/Plugin_Kernel.php:207
+msgid "PressWOW Forms: Please run \"composer install\" in the plugin directory."
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:535
+#: src/js/editor/settings/settings-controls.js:74
+msgid "Redirect URL"
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:536
+#: src/Services/Actions/Email_Action.php:60
+msgid "Recipient email"
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:537
+msgid "Email subject"
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:538
+#: src/js/editor/extensions/form-columns.js:124
+#: src/js/editor/settings/settings-controls.js:41
+msgid "Label position"
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:539
+#: src/Services/Actions/Email_Action.php:75
+msgid "From name"
+msgstr ""
+
+#: src/Integrations/Multi_Language_Integration.php:540
+#: src/Services/Actions/Email_Action.php:81
+msgid "Reply-to field"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:58
+#: src/PostTypes/Form_Post_Type.php:68
+#: src/Services/Email_Service.php:187
+#: src/js/editor/blocks/form-embed.js:245
+#: src/js/editor/blocks/form-embed.js:323
+#: src/js/editor/blocks/form-embed.js:355
+msgid "Form"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:59
+msgid "Add New Form"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:60
+msgid "Edit Form"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:61
+msgid "New Form"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:62
+msgid "View Form"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:63
+msgid "Search Forms"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:64
+msgid "No forms found."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:65
+msgid "No forms found in Trash."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:69
+msgid "Form published."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:70
+msgid "Form published privately."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:71
+msgid "Form reverted to draft."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:72
+msgid "Form scheduled."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:73
+msgid "Form updated."
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:120
+#: src/js/editor/blocks/FormPageHeadingPanel.js:67
+#: src/js/editor/blocks/page-buttons.js:121
+msgid "Form Page Title"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:126
+#: src/Services/Actions/MailerLite_Action.php:60
+#: src/Services/Actions/MailerLite_Action.php:78
+msgid "Name"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:133
+msgid "Company"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:140
+#: src/Services/Actions/Email_Action.php:46
+#: src/js/editor/fields/text-fields.js:80
+#: src/js/editor/fields/text-fields.js:88
+#: src/js/editor/fields/text-fields.js:96
+msgid "Email"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:148
+#: src/js/editor/fields/text-fields.js:103
+#: src/js/editor/fields/text-fields.js:108
+#: src/js/editor/fields/text-fields.js:116
+msgid "Phone"
+msgstr ""
+
+#: src/PostTypes/Form_Post_Type.php:163
+#: src/js/editor/blocks/page-buttons.js:126
+msgid "Add fields above. Buttons go below."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:46
+#: src/PostTypes/Submission_Post_Type.php:55
+#: src/PostTypes/Submission_Post_Type.php:56
+msgid "Submissions"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:47
+#: src/PostTypes/Submission_Post_Type.php:57
+#: src/Services/Submission_Summary.php:49
+msgid "Submission"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:48
+msgid "Add New Submission"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:49
+msgid "Edit Submission"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:50
+msgid "New Submission"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:51
+msgid "View Submission"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:52
+msgid "Search Submissions"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:53
+msgid "No submissions found."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:54
+msgid "No submissions found in Trash."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:58
+msgid "Submission stored."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:59
+msgid "Submission stored privately."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:60
+msgid "Submission reverted to draft."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:61
+msgid "Submission scheduled."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:62
+msgid "Submission updated."
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:112
+msgid "Results"
+msgstr ""
+
+#: src/PostTypes/Submission_Post_Type.php:163
+msgid "No results recorded."
+msgstr ""
+
+#: src/REST/Form_Controller.php:194
+msgid "The field descriptor list is invalid."
+msgstr ""
+
+#: src/REST/Form_Controller.php:200
+#: src/REST/Form_Controller.php:206
+msgid "A field descriptor is invalid."
+msgstr ""
+
+#: src/REST/Form_Controller.php:249
+#: src/REST/Response_Controller.php:366
+#: src/Services/Response_Service.php:230
+#: src/Services/Response_Service.php:981
+#: src/Services/Submission_Service.php:190
+msgid "The requested form is not available."
+msgstr ""
+
+#: src/REST/Form_Controller.php:257
+#: src/Services/Form_Query_Service.php:58
+#: src/Services/Form_Query_Service.php:70
+msgid "(no title)"
+msgstr ""
+
+#: src/REST/Immutable_Submission_Controller.php:144
+msgid "Sorry, you are not allowed to inspect form submissions."
+msgstr ""
+
+#: src/REST/Immutable_Submission_Controller.php:157
+msgid "Form submissions can only be written by the Forms lifecycle."
+msgstr ""
+
+#: src/REST/Response_Controller.php:249
+#: src/REST/Response_Controller.php:265
+msgid "A submission token is required."
+msgstr ""
+
+#: src/REST/Response_Controller.php:304
+#: src/REST/Submission_Controller.php:143
+msgid "Submitted values must be an object."
+msgstr ""
+
+#: src/REST/Response_Controller.php:307
+#: src/REST/Response_Controller.php:468
+#: src/REST/Response_Controller.php:626
+#: src/REST/Response_Controller.php:734
+#: src/REST/Submission_Controller.php:155
+#: src/Services/Sensitive_Values.php:138
+msgid "The sensitive field data is invalid."
+msgstr ""
+
+#: src/REST/Response_Controller.php:389
+msgid "Use the page-by-page response flow for multi-page forms."
+msgstr ""
+
+#: src/REST/Response_Controller.php:452
+msgid "The saved form response is no longer available."
+msgstr ""
+
+#: src/REST/Response_Controller.php:458
+#: src/REST/Response_Controller.php:587
+msgid "Unknown form page."
+msgstr ""
+
+#: src/REST/Response_Controller.php:463
+#: src/REST/Response_Controller.php:592
+#: src/REST/Response_Controller.php:598
+#: src/Services/Field_Page_Validator.php:77
+#: src/Services/Response_Service.php:1020
+#: src/Services/Submission_Service.php:206
+#: src/Services/Submission_Service.php:1105
+#: src/Services/Submission_Service.php:1315
+msgid "The submission contains unknown fields."
+msgstr ""
+
+#: src/REST/Response_Controller.php:622
+msgid "This form page is not currently available."
+msgstr ""
+
+#: src/REST/REST_Controller_Trait.php:29
+msgid "The request could not be completed."
+msgstr ""
+
+#: src/REST/REST_Controller_Trait.php:58
+msgid "Submission not found."
+msgstr ""
+
+#: src/REST/REST_Controller_Trait.php:66
+msgid "This submission is no longer open for editing."
+msgstr ""
+
+#: src/Services/Actions/Action_Planner.php:541
+#: src/Services/Actions/Action_Runner.php:470
+msgid "The submission could not be completed because its actions are not safely configured."
+msgstr ""
+
+#: src/Services/Actions/Action_Result.php:131
+#: src/Services/Actions/Action_Runner.php:312
+msgid "The action could not be completed."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:196
+msgid "The action was skipped because one or more saved field references are no longer valid."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:206
+#: src/Services/Actions/Action_Runner.php:283
+msgid "The action was skipped because the total action deadline was exhausted."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:213
+#: src/Services/Actions/Action_Runner.php:290
+msgid "The submission could not be completed before its action deadline."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:230
+msgid "The action was skipped because its requirement could not be evaluated."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:242
+msgid "The action was skipped because its requirement was not met."
+msgstr ""
+
+#. translators: %s: unavailable action type slug.
+#: src/Services/Actions/Action_Runner.php:254
+#, php-format
+msgid "Action type unavailable: %s"
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:272
+msgid "The action configuration is invalid."
+msgstr ""
+
+#: src/Services/Actions/Action_Runner.php:341
+msgid "The submission could not be completed."
+msgstr ""
+
+#: src/Services/Actions/Email_Action.php:47
+msgid "Sends the current form fields by email."
+msgstr ""
+
+#: src/Services/Actions/Email_Action.php:61
+msgid "Separate multiple recipients with commas."
+msgstr ""
+
+#: src/Services/Actions/Email_Action.php:68
+#: src/Services/Submission_Summary.php:156
+msgid "Subject"
+msgstr ""
+
+#: src/Services/Actions/Email_Action.php:88
+msgid "Additional content"
+msgstr ""
+
+#: src/Services/Actions/Email_Action.php:89
+msgid "Password values are sent only when explicitly inserted here."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:43
+msgid "MailerLite"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:44
+msgid "Configure the MailerLite connection and the groups and subscriber fields available to form editors."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:49
+msgid "API key"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:50
+msgid "Create an API key in MailerLite under Integrations > API."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:55
+msgid "Groups"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:56
+msgid "Define the MailerLite groups that form editors may select."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:65
+msgid "Group ID"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:73
+#: src/Services/Actions/MailerLite_Action.php:146
+msgid "Subscriber fields"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:74
+msgid "Define MailerLite subscriber fields that form editors may fill with literals, form values, or formulas."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:83
+msgid "Field key"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:117
+#: src/Services/Actions/Register_User_Action.php:56
+msgid "Email field"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:118
+msgid "Required. Select the form email field used for the subscriber."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:125
+msgid "Group"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:147
+msgid "Match configured MailerLite fields to literal values, form fields, or formulas. Empty values are omitted."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:162
+msgid "MailerLite Subscribe"
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:163
+msgid "Adds or updates a MailerLite subscriber."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:212
+msgid "MailerLite is not configured."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:218
+msgid "The configured MailerLite email field is missing or invalid."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:223
+msgid "The configured MailerLite group is no longer available."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:265
+msgid "The MailerLite request could not be encoded."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:300
+msgid "MailerLite rejected the subscription request."
+msgstr ""
+
+#: src/Services/Actions/MailerLite_Action.php:360
+msgid "— No group —"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:39
+msgid "Register User"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:40
+msgid "Creates a WordPress user from mapped form fields."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:53
+#: src/Services/Actions/Register_User_Action.php:109
+msgid "User ID"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:57
+msgid "Username field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:58
+msgid "Password field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:59
+msgid "First name field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:60
+msgid "Last name field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:61
+msgid "Display name field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:62
+msgid "Website field"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:66
+msgid "Role"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:72
+msgid "Notify user"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:77
+msgid "Notify administrator"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:82
+msgid "User ID output"
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:135
+#: src/Services/Actions/Register_User_Action.php:167
+msgid "A password is required to create the account."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:143
+msgid "User registration is not available on this site."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:155
+#: src/Services/Validation/Validation_Rule_Registry.php:286
+msgid "Enter a valid email address."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:158
+msgid "A user with this email address already exists."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:161
+#: src/Services/Validation/Validation_Rule_Registry.php:227
+msgid "Enter a valid WordPress username."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:164
+msgid "This WordPress username is already in use."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:170
+msgid "The password cannot begin or end with whitespace."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:173
+msgid "The selected WordPress role is no longer available."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:220
+#: src/Services/Actions/Register_User_Action.php:291
+msgid "The account could not be created."
+msgstr ""
+
+#: src/Services/Actions/Register_User_Action.php:229
+#: src/Services/Field_Page_Validator.php:116
+#: src/Services/Submission_Service.php:1438
+#: src/js/frontend/index.js:1290
+#: src/js/frontend/index.js:1787
+msgid "Please correct the highlighted fields."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:53
+msgid "Webhook"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:54
+msgid "Sends the current form fields to an HTTP endpoint."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:67
+#: src/Services/Submission_Summary.php:157
+msgid "Method"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:94
+#: src/Services/Submission_Summary.php:158
+#: src/js/editor/fields/text-fields.js:123
+msgid "URL"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:101
+msgid "Headers"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:110
+msgid "Body"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:114
+#: src/js/editor/fields/text-fields.js:348
+msgid "None"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:118
+msgid "JSON fields"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:122
+#: src/Services/Actions/Webhook_Action.php:129
+msgid "Raw body"
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:234
+msgid "Dynamic values may only be used in the webhook path, query, or fragment."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:247
+msgid "The resolved webhook URL is not a valid http(s) URL."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:254
+msgid "The resolved webhook URL does not use a public destination."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:266
+msgid "The webhook was skipped because the action deadline was exhausted."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:299
+msgid "The webhook JSON body could not be encoded."
+msgstr ""
+
+#: src/Services/Actions/Webhook_Action.php:339
+msgid "The webhook request failed."
+msgstr ""
+
+#. translators: %d: HTTP status code.
+#: src/Services/Actions/Webhook_Action.php:353
+#, php-format
+msgid "Webhook responded with HTTP %d."
+msgstr ""
+
+#: src/Services/Choice_Option_Persistence_Validator.php:69
+#: src/js/editor/fields/choice-option-diagnostics.js:137
+msgid "Untitled choice field"
+msgstr ""
+
+#. translators: 1: field label, 2: duplicate submitted value, 3: option positions.
+#: src/Services/Choice_Option_Persistence_Validator.php:111
+#, php-format
+msgid "%1$s uses the submitted value “%2$s” more than once (options %3$s). Enter a unique value for each option."
+msgstr ""
+
+#: src/Services/Choice_Option_Persistence_Validator.php:126
+msgid "a visible label"
+msgstr ""
+
+#: src/Services/Choice_Option_Persistence_Validator.php:127
+msgid "a submitted value"
+msgstr ""
+
+#: src/Services/Choice_Option_Persistence_Validator.php:128
+msgid "a label and submitted value"
+msgstr ""
+
+#. translators: 1: field label, 2: option position, 3: missing requirement.
+#: src/Services/Choice_Option_Persistence_Validator.php:135
+#, php-format
+msgid "%1$s option %2$d needs %3$s. Complete or remove the option before saving."
+msgstr ""
+
+#: src/Services/Draft_Retention.php:165
+msgid "This saved form response has expired. Start again to continue."
+msgstr ""
+
+#: src/Services/Email_Service.php:181
+#: src/Services/Email_Service.php:230
+msgid "No valid recipient email is configured for this form."
+msgstr ""
+
+#. translators: %s: Form title.
+#: src/Services/Email_Service.php:194
+#: src/Services/Email_Service.php:240
+#, php-format
+msgid "New submission: %s"
+msgstr ""
+
+#: src/Services/Email_Service.php:263
+msgid "WordPress could not send the notification email."
+msgstr ""
+
+#: src/Services/Email_Template.php:57
+#: src/Services/Email_Template.php:163
+msgid "Fields"
+msgstr ""
+
+#. translators: %s: form title.
+#: src/Services/Email_Template.php:89
+#: src/Services/Email_Template.php:150
+#, php-format
+msgid "A new submission was received for %s."
+msgstr ""
+
+#: src/Services/Email_Template.php:103
+#: src/Services/Email_Template.php:154
+#: src/Services/Submission_Summary.php:36
+msgid "Details"
+msgstr ""
+
+#: src/Services/Formulas/Formula_Persistence_Validator.php:135
+msgid "The form contains formula source that cannot be stored safely."
+msgstr ""
+
+#: src/Services/Formulas/Template_Result.php:43
+msgid "The formula template could not be resolved."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:249
+msgid "Synced pattern content overrides are not supported in forms. Detach the pattern or remove its overrides before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:258
+msgid "This form contains an invalid synced pattern reference. Replace or remove it before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:264
+msgid "This form contains a circular synced pattern reference. Break the reference cycle before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:270
+msgid "This form contains synced patterns nested too deeply to validate safely. Detach part of the pattern chain before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:282
+msgid "Forms can use only published, unprotected synced patterns. Publish or detach this pattern before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:340
+msgid "This form expands synced patterns into too large a document to validate safely. Detach or simplify some patterns before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:357
+msgid "Form Pages must be top-level blocks. Move the nested Form Page out of its parent before saving."
+msgstr ""
+
+#: src/Services/Form_Document_Structure_Validator.php:365
+#: src/js/editor/structure/form-structure-diagnostics.js:51
+msgid "Every form control must be inside a top-level Form Page when the form uses pages."
+msgstr ""
+
+#: src/Services/Form_Renderer.php:91
+msgid "Select a published form."
+msgstr ""
+
+#: src/Services/Form_Renderer.php:141
+#: src/Services/Form_Renderer.php:227
+msgid "This form contains an unavailable synced pattern."
+msgstr ""
+
+#: src/Services/Form_Renderer.php:169
+#: src/Services/Form_Renderer.php:237
+msgid "This form has no fields yet."
+msgstr ""
+
+#. translators: %d: total number of pages in the form.
+#: src/Services/Form_Renderer.php:253
+#, php-format
+msgid "Page 1 of %d"
+msgstr ""
+
+#: src/Services/Form_Renderer.php:1062
+msgid "*"
+msgstr ""
+
+#: src/Services/Form_Renderer.php:1655
+msgid "This form is temporarily unavailable. Reload the page to try again."
+msgstr ""
+
+#: src/Services/Form_Revision_Restore_Guard.php:32
+msgid "The requested form revision does not exist."
+msgstr ""
+
+#: src/Services/Form_Revision_Restore_Guard.php:83
+msgid "The form revision changed while it was being restored. Try again."
+msgstr ""
+
+#: src/Services/Form_Revision_Restore_Guard.php:137
+msgid "The form revision could not be restored."
+msgstr ""
+
+#: src/Services/Form_Revision_Restore_Guard.php:178
+msgid "This form revision cannot be restored"
+msgstr ""
+
+#: src/Services/Render_Generation_Token.php:154
+msgid "This form changed since this page loaded. Your answers are still here; reload the page and try again."
+msgstr ""
+
+#: src/Services/Response_Schema_Snapshot.php:121
+msgid "This form is too large to start a saved response."
+msgstr ""
+
+#: src/Services/Response_Schema_Snapshot.php:127
+#: src/Services/Response_Schema_Snapshot.php:131
+msgid "The form response schema is invalid."
+msgstr ""
+
+#: src/Services/Response_Schema_Snapshot.php:212
+msgid "This saved response uses an unavailable form version. Your answers are preserved; please restart the form."
+msgstr ""
+
+#: src/Services/Response_Service.php:242
+#: src/Services/Response_Service.php:288
+#: src/Services/Response_Service.php:291
+#: src/Services/Response_Service.php:311
+#: src/Services/Response_Service.php:322
+#: src/Services/Response_Service.php:334
+#: src/Services/Response_Service.php:338
+#: src/Services/Response_Service.php:353
+#: src/Services/Response_Service.php:360
+msgid "The saved form response could not be created."
+msgstr ""
+
+#. translators: 1: Form title, 2: Date/time.
+#: src/Services/Response_Service.php:274
+#, php-format
+msgid "Draft submission: %1$s - %2$s"
+msgstr ""
+
+#: src/Services/Response_Service.php:316
+msgid "The saved form response could not be resumed safely."
+msgstr ""
+
+#: src/Services/Response_Service.php:562
+#: src/Services/Response_Service.php:572
+#: src/js/frontend/response-abandonment.js:23
+msgid "The saved draft could not be erased. Your form has not been reset."
+msgstr ""
+
+#: src/Services/Response_Service.php:581
+msgid "Invalid submission token."
+msgstr ""
+
+#: src/Services/Response_Service.php:801
+msgid "The saved form response could not be updated."
+msgstr ""
+
+#: src/Services/Response_Service.php:1011
+msgid "Complete every form page before submitting."
+msgstr ""
+
+#: src/Services/Response_Service.php:1123
+#: src/Services/Response_Service.php:1127
+#: src/Services/Response_Service.php:1135
+#: src/Services/Response_Service.php:1139
+#: src/Services/Response_Service.php:1143
+#: src/Services/Response_Service.php:1184
+#: src/Services/Response_Service.php:1187
+#: src/Services/Response_Service.php:1205
+#: src/Services/Response_Service.php:1208
+#: src/Services/Response_Service.php:1212
+#: src/Services/Response_Service.php:1215
+#: src/Services/Response_Service.php:1228
+#: src/Services/Response_Service.php:1233
+#: src/Services/Response_Service.php:1245
+#: src/Services/Response_Service.php:1290
+#: src/Services/Response_Service.php:1438
+#: src/Services/Submission_Service.php:310
+#: src/Services/Submission_Service.php:349
+#: src/Services/Submission_Service.php:490
+msgid "The submission could not be saved."
+msgstr ""
+
+#. translators: 1: Form title, 2: Date/time.
+#: src/Services/Response_Service.php:1161
+#: src/Services/Response_Service.php:1199
+#: src/Services/Submission_Service.php:276
+#, php-format
+msgid "Submission: %1$s - %2$s"
+msgstr ""
+
+#: src/Services/Response_Service.php:1261
+msgid "The saved form response could not be discarded."
+msgstr ""
+
+#: src/Services/Response_Service.php:1268
+msgid "This submission can no longer be changed."
+msgstr ""
+
+#: src/Services/Response_Service.php:1277
+msgid "This saved response does not match its form version. Your answers are preserved; please restart the form."
+msgstr ""
+
+#: src/Services/Response_Service.php:1320
+msgid "The saved form settings are unavailable. Reload the page and start again."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:95
+#: src/Services/Validation/Validation_Rule_Registry.php:289
+msgid "Enter a valid integer."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:96
+#: src/Services/Validation/Validation_Rule_Registry.php:290
+msgid "Enter a valid date."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:97
+#: src/Services/Validation/Validation_Rule_Registry.php:291
+msgid "Enter a valid time."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:98
+#: src/Services/Validation/Validation_Rule_Registry.php:292
+msgid "Enter a valid decimal value."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:99
+#: src/Services/Validation/Validation_Rule_Registry.php:293
+msgid "Enter a valid currency amount."
+msgstr ""
+
+#. translators: %s: configured date pattern.
+#: src/Services/Structured_Text_Value.php:164
+#, php-format
+msgid "Enter the date in the format %s."
+msgstr ""
+
+#. translators: %s: configured time pattern.
+#: src/Services/Structured_Text_Value.php:167
+#, php-format
+msgid "Enter the time in the format %s."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:170
+msgid "comma"
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:170
+msgid "dot"
+msgstr ""
+
+#. translators: 1: decimal separator name, 2: fractional digit count.
+#: src/Services/Structured_Text_Value.php:171
+#, php-format
+msgid "Use a %1$s as the decimal separator and up to %2$d fractional digits."
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:175
+msgid "after"
+msgstr ""
+
+#: src/Services/Structured_Text_Value.php:175
+msgid "before"
+msgstr ""
+
+#. translators: 1: numeric guidance, 2: currency symbol, 3: before or after.
+#: src/Services/Structured_Text_Value.php:176
+#, php-format
+msgid "%1$s The currency symbol is %2$s and appears %3$s the amount."
+msgstr ""
+
+#: src/Services/Submission_Attempt_Meta.php:31
+msgid "The submission attempt identifier is invalid."
+msgstr ""
+
+#: src/Services/Submission_Attempt_Meta.php:193
+msgid "This submission attempt was already used with different form data."
+msgstr ""
+
+#: src/Services/Submission_Attempt_Meta.php:201
+msgid "This submission attempt could not be resumed safely. Please retry or contact support."
+msgstr ""
+
+#: src/Services/Submission_Details.php:57
+msgid "Page Title"
+msgstr ""
+
+#: src/Services/Submission_Details.php:62
+msgid "Page URL"
+msgstr ""
+
+#: src/Services/Submission_Details.php:70
+msgid "Browser-reported URL (untrusted)"
+msgstr ""
+
+#: src/Services/Submission_Details.php:77
+msgid "Submission Date"
+msgstr ""
+
+#: src/Services/Submission_Privacy.php:36
+#: src/Services/Submission_Privacy.php:49
+#: src/Services/Submission_Privacy.php:280
+msgid "PressWOW Forms submissions"
+msgstr ""
+
+#: src/Services/Submission_Privacy.php:111
+msgid "One or more Forms submissions could not be fully updated."
+msgstr ""
+
+#: src/Services/Submission_Privacy.php:284
+msgid "Submission report"
+msgstr ""
+
+#: src/Services/Submission_Service.php:659
+msgid "Use the response workflow to submit a multi-page form."
+msgstr ""
+
+#: src/Services/Submission_Service.php:1454
+msgid "This field contains an invalid value."
+msgstr ""
+
+#: src/Services/Submission_Summary.php:43
+#: src/Services/Submission_Summary.php:114
+msgid "Value omitted from details."
+msgstr ""
+
+#: src/Services/Submission_Summary.php:53
+msgid "Empty"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:62
+msgid "Action Results"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:135
+#: src/js/editor/blocks/page-buttons.js:292
+#: src/js/editor/blocks/page-buttons.js:308
+msgid "Action"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:148
+msgid "Succeeded"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:149
+msgid "Skipped"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:150
+msgid "Failed"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:155
+msgid "Recipients"
+msgstr ""
+
+#: src/Services/Submission_Summary.php:159
+msgid "Status"
+msgstr ""
+
+#: src/Services/Validation/Field_Validation.php:137
+#: src/Services/Validation/Validation_Rule_Compiler.php:439
+#: src/Services/Validation/Validation_Rule_Schema.php:244
+#: src/js/editor/validation/validation-diagnostics.js:336
+#: src/js/validation/field-validation.js:38
+#: src/js/validation/rule-schema.js:35
+msgid "This validation rule is invalid."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:129
+#: src/js/editor/validation/ValidationPanel.js:75
+msgid "Required"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:130
+msgid "Require a value before the form can continue."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:136
+msgid "This field is required."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:144
+msgid "Minimum length"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:145
+msgid "Require at least the specified number of characters."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:151
+msgid "This value is too short."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:156
+msgid "Maximum length"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:157
+msgid "Limit the number of characters."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:163
+msgid "This value is too long."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:168
+msgid "Minimum value"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:169
+msgid "Require a value at or above the configured minimum."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:175
+msgid "This value is below the minimum."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:180
+msgid "Maximum value"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:181
+msgid "Require a value at or below the configured maximum."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:187
+msgid "This value is above the maximum."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:190
+msgid "Minimum date"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:190
+msgid "Choose a later date."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:191
+msgid "Maximum date"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:191
+msgid "Choose an earlier date."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:192
+msgid "Minimum time"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:192
+msgid "Choose a later time."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:193
+msgid "Maximum time"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:193
+msgid "Choose an earlier time."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:196
+msgid "Equals another field"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:197
+msgid "Compare this value with another field."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:203
+msgid "This value does not match."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:220
+msgid "WordPress username format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:221
+msgid "Require a username accepted by WordPress."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:235
+msgid "Available WordPress username"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:236
+msgid "Require a username that is not already registered."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:242
+msgid "This username is already registered."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:250
+msgid "Available WordPress email"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:251
+msgid "Require an email address that is not already registered."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:257
+msgid "This email address is already registered."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:265
+msgid "Custom formula"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:266
+msgid "Validate with a restricted Boolean formula."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:272
+msgid "This value is invalid."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:286
+msgid "Email format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:287
+msgid "Phone format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:287
+msgid "Enter a valid phone number."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:288
+msgid "Web address format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:288
+msgid "Enter a valid web address."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:289
+msgid "Integer format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:290
+msgid "Date format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:291
+msgid "Time format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:292
+msgid "Decimal format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:293
+msgid "Currency amount format"
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:300
+msgid "This check is required for the selected field type."
+msgstr ""
+
+#: src/Services/Validation/Validation_Rule_Registry.php:361
+msgid "Use a fixed value or a restricted formula as an inclusive bound."
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:187
+msgid "Select a form"
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:200
+msgid "The form list could not be refreshed. Existing choices are still available."
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:213
+#: src/js/editor/settings/SettingsModal.js:284
+msgid "Retry"
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:214
+msgid "Refresh forms"
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:248
+msgid "Selected form"
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:279
+msgid "Edit form"
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:339
+msgid "No published forms yet. Create a form first, then embed it here."
+msgstr ""
+
+#: src/js/editor/blocks/form-embed.js:356
+msgid "Select an existing form to embed."
+msgstr ""
+
+#. translators: %s: button action.
+#: src/js/editor/blocks/FormButtonsPanel.js:91
+#, js-format
+msgid "%s button added."
+msgstr ""
+
+#: src/js/editor/blocks/FormButtonsPanel.js:100
+msgid "Buttons"
+msgstr ""
+
+#. translators: 1: button action, 2: button number.
+#: src/js/editor/blocks/FormButtonsPanel.js:118
+#, js-format
+msgid "%1$s button %2$d"
+msgstr ""
+
+#. translators: %s: button action.
+#: src/js/editor/blocks/FormButtonsPanel.js:127
+#, js-format
+msgid "%s button"
+msgstr ""
+
+#. translators: %d: button number.
+#: src/js/editor/blocks/FormButtonsPanel.js:133
+#, js-format
+msgid "Label %d"
+msgstr ""
+
+#: src/js/editor/blocks/FormButtonsPanel.js:136
+#: src/js/editor/fields/choice-fields.js:70
+#: src/js/editor/fields/choice-fields.js:355
+#: src/js/editor/fields/choice-fields.js:561
+#: src/js/editor/fields/DropdownOptionsModal.js:423
+#: src/js/editor/fields/DropdownOptionsModal.js:490
+#: src/js/editor/fields/shared.js:222
+#: src/js/editor/fields/shared.js:402
+#: src/js/editor/fields/shared.js:498
+msgid "Label"
+msgstr ""
+
+#. translators: %s: button action.
+#: src/js/editor/blocks/FormButtonsPanel.js:183
+#, js-format
+msgid "%s button removed."
+msgstr ""
+
+#: src/js/editor/blocks/FormPageHeadingPanel.js:73
+msgid "Heading added."
+msgstr ""
+
+#: src/js/editor/blocks/FormPageHeadingPanel.js:79
+msgid "Heading removed."
+msgstr ""
+
+#: src/js/editor/blocks/FormPageHeadingPanel.js:84
+#: src/js/editor/blocks/FormPageHeadingPanel.js:87
+msgid "Heading"
+msgstr ""
+
+#: src/js/editor/blocks/page-buttons.js:68
+msgid "Next has no later Form Page. Add a page after this one or change the action."
+msgstr ""
+
+#: src/js/editor/blocks/page-buttons.js:74
+msgid "Previous has no earlier Form Page. Add a page before this one or change the action."
+msgstr ""
+
+#: src/js/editor/blocks/page-buttons.js:338
+msgid "Button text"
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:224
+#: src/js/editor/settings/ActionsSection.js:79
+msgid "Enter a valid condition that begins with =."
+msgstr ""
+
+#. translators: %s: field identifier.
+#: src/js/editor/conditions/block-visibility.js:232
+#, js-format
+msgid "Only earlier fields can be referenced. “%s” is not available here."
+msgstr ""
+
+#. translators: %s: field identifier.
+#: src/js/editor/conditions/block-visibility.js:242
+#, js-format
+msgid "No form field matches “%s”."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:247
+msgid "The condition must return true or false."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:253
+#: src/js/editor/settings/ActionsSection.js:83
+msgid "This condition contains unsupported characters."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:259
+#: src/js/editor/settings/ActionsSection.js:87
+msgid "This condition is too long. Shorten it and try again."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:265
+#: src/js/editor/settings/ActionsSection.js:91
+msgid "This condition uses an unsupported function."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:271
+#: src/js/editor/settings/ActionsSection.js:100
+msgid "Check this condition for errors."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:315
+msgid "Visibility"
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:319
+msgid "Show when"
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:320
+msgid "Leave empty to always show this block."
+msgstr ""
+
+#: src/js/editor/conditions/block-visibility.js:359
+msgid "Conditional visibility"
+msgstr ""
+
+#: src/js/editor/extensions/form-columns.js:13
+msgid "Inherit from form"
+msgstr ""
+
+#: src/js/editor/extensions/form-columns.js:93
+msgid "Form Columns"
+msgstr ""
+
+#: src/js/editor/extensions/form-columns.js:94
+msgid "Columns with a PressWOW Forms label-position override."
+msgstr ""
+
+#: src/js/editor/extensions/form-columns.js:122
+msgid "Form styles"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:61
+msgid "Single Checkbox"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:79
+msgid "Checked by default"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:91
+msgid "Checkbox"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:94
+#: src/js/editor/fields/DropdownOptionsModal.js:432
+#: src/js/editor/fields/DropdownOptionsModal.js:529
+#: src/js/editor/fields/shared.js:225
+#: src/js/editor/fields/shared.js:272
+msgid "Value"
+msgstr ""
+
+#. translators: %s: field or option label.
+#: src/js/editor/fields/choice-fields.js:123
+#: src/js/editor/fields/choice-fields.js:256
+#, js-format
+msgid "Checked by default: %s"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:192
+msgid "Multiple Checkboxes"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:262
+#: src/js/editor/fields/choice-fields.js:435
+#: src/js/editor/fields/choice-fields.js:514
+#: src/js/editor/fields/shared.js:253
+#: src/js/editor/fields/shared.js:512
+#: src/js/editor/fields/shared.js:591
+msgid "Untitled option"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:292
+#: src/js/editor/fields/choice-fields.js:465
+msgid "Option label"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:346
+msgid "Radio Buttons"
+msgstr ""
+
+#. translators: %s: option label.
+#: src/js/editor/fields/choice-fields.js:429
+#, js-format
+msgid "Default option: %s"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:552
+msgid "Dropdown"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:575
+#: src/js/editor/fields/shared.js:422
+#: src/js/editor/fields/shared.js:578
+msgid "Placeholder"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:587
+msgid "Show placeholder option"
+msgstr ""
+
+#: src/js/editor/fields/choice-fields.js:591
+msgid "Adds a leading prompt option, separate from any default selection."
+msgstr ""
+
+#. translators: %d: Number of dropdown options.
+#: src/js/editor/fields/choice-fields.js:619
+#, js-format
+msgid "%d option"
+msgid_plural "%d options"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/js/editor/fields/choice-fields.js:636
+msgid "Manage options"
+msgstr ""
+
+#. translators: %s: field label.
+#: src/js/editor/fields/choice-fields.js:666
+#, js-format
+msgid "Options for %s"
+msgstr ""
+
+#: src/js/editor/fields/choice-option-diagnostics.js:54
+#: src/js/editor/fields/DropdownOptionsModal.js:178
+msgid "Enter an option label."
+msgstr ""
+
+#: src/js/editor/fields/choice-option-diagnostics.js:62
+#: src/js/editor/fields/DropdownOptionsModal.js:186
+msgid "Enter an option value."
+msgstr ""
+
+#. translators: 1: duplicate submitted value, 2: other option positions.
+#: src/js/editor/fields/choice-option-diagnostics.js:84
+#, js-format
+msgid "Value “%1$s” is also used by option %2$s. Enter a unique value."
+msgstr ""
+
+#. translators: 1: field label, 2: option-value error.
+#: src/js/editor/fields/choice-option-persistence.js:146
+#, js-format
+msgid "%1$s: %2$s"
+msgstr ""
+
+#: src/js/editor/fields/choice-option-persistence.js:155
+msgid "Fix option values"
+msgstr ""
+
+#. translators: %d: Option number.
+#: src/js/editor/fields/DropdownOptionsModal.js:47
+#, js-format
+msgid "Option %d"
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:166
+msgid "Add at least two options."
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:180
+#: src/js/editor/fields/DropdownOptionsModal.js:188
+msgid "Remove angle brackets, control characters, and codes like %20."
+msgstr ""
+
+#. translators: 1: Previous option position, 2: New option position.
+#: src/js/editor/fields/DropdownOptionsModal.js:319
+#, js-format
+msgid "Moved option %1$d to position %2$d."
+msgstr ""
+
+#. translators: %d: Removed option position.
+#: src/js/editor/fields/DropdownOptionsModal.js:347
+#, js-format
+msgid "Removed option %d."
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:368
+#: src/js/editor/fields/DropdownOptionsModal.js:402
+msgid "Dropdown options"
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:378
+msgid "Set option labels, submitted values, and order."
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:388
+msgid "Fix the option errors below."
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:441
+msgid "Order"
+msgstr ""
+
+#. translators: %d: Option position.
+#: src/js/editor/fields/DropdownOptionsModal.js:566
+#, js-format
+msgid "Move option %d up"
+msgstr ""
+
+#. translators: %d: Option position.
+#: src/js/editor/fields/DropdownOptionsModal.js:591
+#, js-format
+msgid "Move option %d down"
+msgstr ""
+
+#. translators: %d: Option position.
+#: src/js/editor/fields/DropdownOptionsModal.js:618
+#, js-format
+msgid "Remove option %d"
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:659
+#: src/js/editor/fields/shared.js:371
+msgid "Add option"
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:665
+#: src/js/editor/validation/ValidationRulesModal.js:370
+msgid "Cancel"
+msgstr ""
+
+#: src/js/editor/fields/DropdownOptionsModal.js:672
+#: src/js/editor/validation/ValidationRulesModal.js:385
+msgid "Apply"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:4
+msgid "Use field default"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:5
+msgid "No semantic purpose"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:6
+msgid "Full name"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:7
+msgid "Email address"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:8
+msgid "Organization"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:9
+msgid "Telephone number"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:10
+msgid "Web address"
+msgstr ""
+
+#: src/js/editor/fields/semantic-purpose.js:84
+msgid "Input purpose"
+msgstr ""
+
+#. translators: %s: effective semantic input purpose.
+#: src/js/editor/fields/semantic-purpose.js:88
+#, js-format
+msgid "Effective purpose: %s. Labels do not change this value."
+msgstr ""
+
+#. translators: %s: inherited semantic input purpose.
+#: src/js/editor/fields/semantic-purpose.js:96
+#, js-format
+msgid "Inherited purpose: %s. Choose a purpose to make legacy or default semantics explicit; labels are never guessed."
+msgstr ""
+
+#: src/js/editor/fields/shared.js:85
+msgid "Option 1"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:90
+msgid "Option 2"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:149
+msgid "Edit labels in the form. Values are stored on submit."
+msgstr ""
+
+#: src/js/editor/fields/shared.js:208
+msgid "Each option needs a visible label and a unique submitted value. Fix the highlighted rows to save this form."
+msgstr ""
+
+#: src/js/editor/fields/shared.js:265
+msgid "Option value"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:299
+msgid "Move up"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:317
+msgid "Move down"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:338
+msgid "Remove option"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:361
+msgid "Option"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:432
+msgid "Autocomplete"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:444
+msgid "Off"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:448
+msgid "Current password"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:455
+msgid "New password"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:468
+#: src/js/editor/fields/shared.js:615
+msgid "Default value"
+msgstr ""
+
+#. translators: %s: option label.
+#: src/js/editor/fields/shared.js:509
+#, js-format
+msgid "Default: %s"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:584
+msgid "No default"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:594
+#: src/js/editor/validation/ValidationRulesModal.js:33
+msgid "Custom"
+msgstr ""
+
+#: src/js/editor/fields/shared.js:625
+msgid "Custom default value"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:56
+msgid "A single-line plain text field."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:81
+msgid "Collect a validated email address."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:104
+msgid "Collect a telephone number."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:124
+msgid "Collect a web address."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:128
+#: src/js/editor/fields/text-fields.js:136
+msgid "Website"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:143
+#: src/js/editor/fields/text-fields.js:148
+#: src/js/editor/fields/text-fields.js:156
+msgid "Integer"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:144
+msgid "Collect a whole-number value."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:163
+#: src/js/editor/fields/text-fields.js:168
+#: src/js/editor/fields/text-fields.js:178
+msgid "Password"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:164
+msgid "Collect a password."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:185
+#: src/js/editor/fields/text-fields.js:193
+#: src/js/editor/validation/RuleParameters.js:273
+msgid "Date"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:186
+msgid "Collect a date in a fixed text pattern."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:202
+#: src/js/editor/fields/text-fields.js:210
+#: src/js/editor/validation/RuleParameters.js:275
+msgid "Time"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:203
+msgid "Collect a time in a fixed text pattern."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:219
+#: src/js/editor/fields/text-fields.js:227
+msgid "Decimal"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:220
+msgid "Collect a formatted decimal value."
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:238
+#: src/js/editor/fields/text-fields.js:246
+msgid "Currency Amount"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:239
+msgid "Collect a formatted amount in one currency."
+msgstr ""
+
+#. translators: %s: current field type.
+#: src/js/editor/fields/text-fields.js:321
+#, js-format
+msgid "Change field type: %s"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:351
+msgid "Space"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:354
+msgid "Apostrophe"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:366
+msgid "Pattern"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:399
+msgid "Fractional digits"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:400
+msgid "Maximum fractional digits"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:415
+msgid "Decimal separator"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:433
+msgid "Thousands separator"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:445
+msgid "Currency symbol"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:454
+msgid "Currency position"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:458
+#: src/js/editor/settings/label-position.js:14
+msgid "Left"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:462
+msgid "Right"
+msgstr ""
+
+#. translators: %s: field label.
+#: src/js/editor/fields/text-fields.js:589
+#: src/js/editor/fields/text-fields.js:609
+#, js-format
+msgid "Placeholder for %s"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:654
+msgid "Format"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:722
+msgid "Textfield"
+msgstr ""
+
+#: src/js/editor/fields/text-fields.js:730
+msgid "Textarea"
+msgstr ""
+
+#. translators: %Field% is an example form-field token.
+#: src/js/editor/formulas/FormulaTextControl.js:47
+#, js-format
+msgid "Begin with = and use conditions such as =%Field% == \"yes\". Combine conditions with &&, ||, !, and parentheses."
+msgstr ""
+
+#. translators: 1: example field token, 2: the same token inside a formula.
+#: src/js/editor/formulas/FormulaTextControl.js:59
+#, js-format
+msgid "Use %1$s placeholders or formula segments such as (=toUpper(%2$s))."
+msgstr ""
+
+#. translators: %s: submission detail name.
+#: src/js/editor/formulas/FormulaTextControl.js:73
+#, js-format
+msgid "%s (submission detail)"
+msgstr ""
+
+#. translators: 1: output name, 2: source action.
+#: src/js/editor/formulas/FormulaTextControl.js:81
+#: src/js/editor/settings/ActionsSection.js:128
+#, js-format
+msgid "%1$s — from %2$s"
+msgstr ""
+
+#. translators: 1: field label, 2: stable field key.
+#: src/js/editor/formulas/FormulaTextControl.js:91
+#, js-format
+msgid "%1$s — %2$s"
+msgstr ""
+
+#. translators: %s: label of the text field that receives the inserted form field.
+#: src/js/editor/formulas/FormulaTextControl.js:148
+#, js-format
+msgid "Insert field into %s"
+msgstr ""
+
+#. translators: %s: field or output reference.
+#: src/js/editor/settings/action-reference-persistence.js:97
+#, js-format
+msgid "This form has an invalid action reference: %s. Update the action settings before saving."
+msgstr ""
+
+#: src/js/editor/settings/action-reference-persistence.js:109
+msgid "Fix action settings"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:46
+msgid "Unknown"
+msgstr ""
+
+#. translators: 1: action label, 2: position, 3: total actions.
+#: src/js/editor/settings/ActionsSection.js:51
+#, js-format
+msgid "%1$s action %2$d of %3$d"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:70
+#, js-format
+msgid "No available field matches “%s”."
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:110
+msgid "— None —"
+msgstr ""
+
+#. translators: 1: setting label, 2: row number.
+#: src/js/editor/settings/ActionsSection.js:167
+#, js-format
+msgid "%1$s key %2$d"
+msgstr ""
+
+#. translators: 1: setting label, 2: row number.
+#: src/js/editor/settings/ActionsSection.js:274
+#: src/js/editor/settings/ActionsSection.js:289
+#, js-format
+msgid "%1$s value %2$d"
+msgstr ""
+
+#. translators: 1: setting label, 2: row number.
+#: src/js/editor/settings/ActionsSection.js:312
+#, js-format
+msgid "Move %1$s row %2$d up"
+msgstr ""
+
+#. translators: 1: setting label, 2: row number.
+#: src/js/editor/settings/ActionsSection.js:329
+#, js-format
+msgid "Move %1$s row %2$d down"
+msgstr ""
+
+#. translators: 1: setting label, 2: row number.
+#: src/js/editor/settings/ActionsSection.js:351
+#, js-format
+msgid "Remove %1$s row %2$d"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:369
+#, js-format
+msgid "Add %s row"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:489
+msgid "This name becomes available as a field to later actions."
+msgstr ""
+
+#. translators: 1: action position, 2: total actions.
+#: src/js/editor/settings/ActionsSection.js:550
+#, js-format
+msgid "%1$d of %2$d"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:567
+#: src/js/editor/validation/ValidationRuleCard.js:62
+#, js-format
+msgid "Move %s up"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:578
+#: src/js/editor/validation/ValidationRuleCard.js:72
+#, js-format
+msgid "Move %s down"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:591
+#: src/js/editor/validation/ValidationRuleCard.js:84
+#, js-format
+msgid "Remove %s"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:602
+msgid "Requirement"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:603
+msgid "The action runs only when this condition returns true. Leave empty to always run."
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:626
+msgid "This action needs additional plugin settings before it can run."
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:633
+msgid "Configure settings"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:688
+msgid "Sensitive"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:694
+msgid "Inserted Password values are sent to this action. Use only a destination you trust."
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:712
+msgid "Action type unavailable"
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:715
+msgid "Its saved settings are preserved. Reinstall the provider plugin to edit them."
+msgstr ""
+
+#. translators: 1: action label, 2: new position, 3: total actions.
+#: src/js/editor/settings/ActionsSection.js:748
+#, js-format
+msgid "%1$s action moved to position %2$d of %3$d."
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:766
+#, js-format
+msgid "%s action removed."
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/settings/ActionsSection.js:795
+#, js-format
+msgid "%s action added."
+msgstr ""
+
+#: src/js/editor/settings/ActionsSection.js:812
+msgid "Add action"
+msgstr ""
+
+#: src/js/editor/settings/EmbedOverrides.js:401
+#: src/js/editor/settings/EmbedOverrides.js:406
+msgid "Override form settings"
+msgstr ""
+
+#: src/js/editor/settings/FormSettingsModal.js:244
+#: src/js/editor/settings/SettingsModal.js:264
+msgid "Form settings"
+msgstr ""
+
+#: src/js/editor/settings/label-position.js:15
+msgid "Top"
+msgstr ""
+
+#: src/js/editor/settings/label-position.js:16
+msgid "In field"
+msgstr ""
+
+#: src/js/editor/settings/settings-controls.js:42
+msgid "Where field labels appear relative to their control."
+msgstr ""
+
+#: src/js/editor/settings/settings-controls.js:75
+msgid "Where to send visitors after a successful submission. Start typing to search your site, or paste any URL. Leave empty to reload the current page."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:33
+msgid "Override form default"
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:94
+msgid "One or more action references no longer match this form. Update the highlighted action settings before saving."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:103
+msgid "Loading form fields…"
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:108
+msgid "Could not load form fields. Action editing and earlier action outputs remain available."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:140
+#: src/js/editor/settings/SettingsModal.js:141
+msgid "General"
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:142
+msgid "Layout and defaults for this form."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:164
+msgid "What runs when the form is submitted — emails and webhooks, in order."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:174
+msgid "Turning this on copies the form’s current actions as a starting point, then fully replaces them for this placement."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:187
+#: src/js/editor/settings/SettingsModal.js:188
+msgid "Confirmation"
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:189
+msgid "What happens after a visitor submits."
+msgstr ""
+
+#: src/js/editor/settings/SettingsModal.js:277
+msgid "Could not load the form’s current settings. Existing inherited settings and overrides have not been changed."
+msgstr ""
+
+#: src/js/editor/settings/SettingsNavigation.js:179
+msgid "Back"
+msgstr ""
+
+#: src/js/editor/structure/form-structure-diagnostics.js:36
+msgid "Form Pages must be top-level blocks. Move this Form Page out of its parent before saving."
+msgstr ""
+
+#: src/js/editor/structure/form-structure-persistence.js:80
+msgid "Fix form structure"
+msgstr ""
+
+#. translators: %d: number of mapped fields updated.
+#: src/js/editor/validation/register-user-reconciliation.js:222
+#, js-format
+msgid "Registration validation restored on %d mapped field(s)."
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:25
+msgid "Character count"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:26
+msgid "Inclusive value"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:27
+msgid "Bound source"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:28
+msgid "Field to compare"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:29
+msgid "Ignore uppercase and lowercase differences"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:33
+msgid "Validation formula"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:37
+msgid "Fixed"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:38
+msgid "Formula"
+msgstr ""
+
+#. translators: 1: Formula result type, 2: Formula result value.
+#: src/js/editor/validation/RuleParameters.js:95
+#, js-format
+msgid "Valid %1$s result: %2$s"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:97
+msgid "Boolean"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:131
+msgid "This rule has no additional settings."
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:187
+msgid "Fields on this page and earlier pages are available. Later pages are excluded."
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:194
+msgid "Choose a field"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:224
+msgid "Date formula"
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:226
+msgid "Time formula"
+msgstr ""
+
+#. translators: %s: Reserved token for this field's current value.
+#: src/js/editor/validation/RuleParameters.js:244
+#, js-format
+msgid "Use %s for this field. The formula must return true or false."
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:250
+msgid "Return one date or time value. Relative functions use the site timezone."
+msgstr ""
+
+#: src/js/editor/validation/RuleParameters.js:288
+msgid "Use a dot as the decimal separator."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:51
+msgid "Enter a value that matches this rule’s requirements."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:108
+msgid "Enter a formula beginning with =."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:113
+msgid "Keep the formula within 4,096 characters."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:118
+msgid "Enter a valid formula."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:150
+msgid "Use only available fields that come before this field."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:154
+msgid "Use only available non-password fields that come before this field."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:185
+msgid "The formula must return a Boolean value: true or false."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:190
+msgid "The formula must return a valid date."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:195
+msgid "The formula must return a valid time."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:246
+msgid "Choose an available field."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:357
+msgid "Keep the message within 500 characters."
+msgstr ""
+
+#: src/js/editor/validation/validation-diagnostics.js:430
+msgid "Maximum must be at least the minimum."
+msgstr ""
+
+#. translators: %d: Form page number.
+#: src/js/editor/validation/validation-model.js:333
+#, js-format
+msgid "Page %d"
+msgstr ""
+
+#: src/js/editor/validation/ValidationPanel.js:70
+msgid "Validation"
+msgstr ""
+
+#: src/js/editor/validation/ValidationPanel.js:78
+msgid "Remove another rule before enabling Required. The 20-rule limit includes mandatory rules."
+msgstr ""
+
+#: src/js/editor/validation/ValidationPanel.js:82
+msgid "Visitors must complete this field before submitting."
+msgstr ""
+
+#. translators: %d: Total number of validation rules.
+#: src/js/editor/validation/ValidationPanel.js:113
+#, js-format
+msgid "%d rules active"
+msgstr ""
+
+#. translators: 1: Mandatory rule count, 2: Additional rule count, 3: Custom-message count.
+#: src/js/editor/validation/ValidationPanel.js:120
+#, js-format
+msgid "%1$d mandatory, %2$d additional, %3$d custom messages"
+msgstr ""
+
+#: src/js/editor/validation/ValidationPanel.js:138
+msgid "Manage validation rules"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:20
+msgid "Invalid rule"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:50
+msgid "Mandatory"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/validation/ValidationRuleCard.js:96
+#, js-format
+msgid "Collapse %s"
+msgstr ""
+
+#. translators: %s: item label.
+#: src/js/editor/validation/ValidationRuleCard.js:101
+#, js-format
+msgid "Edit %s"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:108
+msgid "Done"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:109
+msgid "Edit"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:139
+msgid "Validation message"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:153
+msgid "Custom message for this form translation."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:157
+msgid "Using the translated plugin default."
+msgstr ""
+
+#. translators: %d: Current validation-message character count.
+#: src/js/editor/validation/ValidationRuleCard.js:179
+#, js-format
+msgid "%d of 500 characters"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRuleCard.js:196
+msgid "Reset to default"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:31
+msgid "Standard"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:32
+msgid "Field-specific"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:94
+msgid "This field value"
+msgstr ""
+
+#. translators: 1: Validation rule name, 2: New rule position.
+#: src/js/editor/validation/ValidationRulesModal.js:157
+#, js-format
+msgid "Added %1$s at position %2$d."
+msgstr ""
+
+#. translators: 1: Validation rule name, 2: New rule position.
+#: src/js/editor/validation/ValidationRulesModal.js:171
+#, js-format
+msgid "Moved %1$s to position %2$d."
+msgstr ""
+
+#. translators: %s: Validation rule name.
+#: src/js/editor/validation/ValidationRulesModal.js:185
+#, js-format
+msgid "Removed %s."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:203
+msgid "Moved to the first invalid validation setting."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:216
+msgid "Validation rules"
+msgstr ""
+
+#. translators: %d: Total number of validation rules.
+#: src/js/editor/validation/ValidationRulesModal.js:224
+#, js-format
+msgid "%d rule"
+msgid_plural "%d rules"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:234
+msgid "All rules must pass. Messages appear in this order."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:250
+msgid "Add rule"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:287
+msgid "This field has the maximum of 20 rules, including mandatory rules."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:296
+msgid "Correct the highlighted validation setting before applying."
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:303
+msgid "Review first error"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:318
+msgid "No validation rules yet"
+msgstr ""
+
+#: src/js/editor/validation/ValidationRulesModal.js:324
+msgid "Add a rule when this field needs more than its built-in format checks."
+msgstr ""
+
+#: src/js/frontend/index.js:1163
+#: src/js/frontend/index.js:1224
+msgid "Thanks. Your submission was sent."
+msgstr ""
+
+#: src/js/frontend/index.js:1303
+#: src/js/frontend/index.js:1985
+msgid "The form could not be submitted."
+msgstr ""
+
+#: src/js/frontend/index.js:1477
+msgid "Are you sure you want to empty all fields?"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block title"
+msgid "Form Button"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block description"
+msgid "A form action button."
+msgstr ""
+
+#: blocks/button/block.json
+#: blocks/buttons/block.json
+#: blocks/dropdown/block.json
+#: blocks/form/block.json
+#: blocks/multiple-checkboxes/block.json
+#: blocks/page/block.json
+#: blocks/radio-buttons/block.json
+#: blocks/single-checkbox/block.json
+#: blocks/submit-button/block.json
+#: blocks/textarea/block.json
+#: blocks/textfield/block.json
+msgctxt "block keyword"
+msgid "form"
+msgstr ""
+
+#: blocks/button/block.json
+#: blocks/submit-button/block.json
+msgctxt "block keyword"
+msgid "button"
+msgstr ""
+
+#: blocks/button/block.json
+#: blocks/buttons/block.json
+#: blocks/submit-button/block.json
+msgctxt "block keyword"
+msgid "submit"
+msgstr ""
+
+#: blocks/button/block.json
+#: blocks/buttons/block.json
+msgctxt "block keyword"
+msgid "reset"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block keyword"
+msgid "next"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block keyword"
+msgid "previous"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block style label"
+msgid "Fill"
+msgstr ""
+
+#: blocks/button/block.json
+msgctxt "block style label"
+msgid "Outline"
+msgstr ""
+
+#: blocks/buttons/block.json
+msgctxt "block title"
+msgid "Form Buttons"
+msgstr ""
+
+#: blocks/buttons/block.json
+msgctxt "block description"
+msgid "Group form action buttons."
+msgstr ""
+
+#: blocks/buttons/block.json
+msgctxt "block keyword"
+msgid "buttons"
+msgstr ""
+
+#: blocks/dropdown/block.json
+msgctxt "block title"
+msgid "Dropdown"
+msgstr ""
+
+#: blocks/dropdown/block.json
+msgctxt "block description"
+msgid "Single-choice form select menu."
+msgstr ""
+
+#: blocks/dropdown/block.json
+msgctxt "block keyword"
+msgid "select"
+msgstr ""
+
+#: blocks/dropdown/block.json
+msgctxt "block keyword"
+msgid "dropdown"
+msgstr ""
+
+#: blocks/form/block.json
+msgctxt "block title"
+msgid "Form"
+msgstr ""
+
+#: blocks/form/block.json
+msgctxt "block description"
+msgid "Embed a PressWOW form."
+msgstr ""
+
+#: blocks/form/block.json
+msgctxt "block keyword"
+msgid "presswow"
+msgstr ""
+
+#: blocks/form/block.json
+msgctxt "block keyword"
+msgid "email"
+msgstr ""
+
+#: blocks/multiple-checkboxes/block.json
+msgctxt "block title"
+msgid "Multiple Checkboxes"
+msgstr ""
+
+#: blocks/multiple-checkboxes/block.json
+msgctxt "block description"
+msgid "Multiple form checkbox options."
+msgstr ""
+
+#: blocks/multiple-checkboxes/block.json
+msgctxt "block keyword"
+msgid "checkboxes"
+msgstr ""
+
+#: blocks/multiple-checkboxes/block.json
+#: blocks/radio-buttons/block.json
+msgctxt "block keyword"
+msgid "options"
+msgstr ""
+
+#: blocks/page/block.json
+msgctxt "block title"
+msgid "Form Page"
+msgstr ""
+
+#: blocks/page/block.json
+msgctxt "block description"
+msgid "A container for one step of a multi-page form."
+msgstr ""
+
+#: blocks/page/block.json
+msgctxt "block keyword"
+msgid "page"
+msgstr ""
+
+#: blocks/page/block.json
+msgctxt "block keyword"
+msgid "step"
+msgstr ""
+
+#: blocks/page/block.json
+msgctxt "block keyword"
+msgid "multi-step"
+msgstr ""
+
+#: blocks/radio-buttons/block.json
+msgctxt "block title"
+msgid "Radio Buttons"
+msgstr ""
+
+#: blocks/radio-buttons/block.json
+msgctxt "block description"
+msgid "Single-choice form radio options."
+msgstr ""
+
+#: blocks/radio-buttons/block.json
+msgctxt "block keyword"
+msgid "radio"
+msgstr ""
+
+#: blocks/single-checkbox/block.json
+msgctxt "block title"
+msgid "Single Checkbox"
+msgstr ""
+
+#: blocks/single-checkbox/block.json
+msgctxt "block description"
+msgid "Single form checkbox."
+msgstr ""
+
+#: blocks/single-checkbox/block.json
+msgctxt "block keyword"
+msgid "checkbox"
+msgstr ""
+
+#: blocks/single-checkbox/block.json
+msgctxt "block keyword"
+msgid "terms"
+msgstr ""
+
+#: blocks/submit-button/block.json
+msgctxt "block title"
+msgid "Submit Button"
+msgstr ""
+
+#: blocks/submit-button/block.json
+msgctxt "block description"
+msgid "Form submit button."
+msgstr ""
+
+#: blocks/textarea/block.json
+msgctxt "block title"
+msgid "Textarea"
+msgstr ""
+
+#: blocks/textarea/block.json
+msgctxt "block description"
+msgid "Multi-line form text input."
+msgstr ""
+
+#: blocks/textarea/block.json
+msgctxt "block keyword"
+msgid "textarea"
+msgstr ""
+
+#: blocks/textarea/block.json
+msgctxt "block keyword"
+msgid "message"
+msgstr ""
+
+#: blocks/textfield/block.json
+msgctxt "block title"
+msgid "Textfield"
+msgstr ""
+
+#: blocks/textfield/block.json
+msgctxt "block description"
+msgid "Single-line form text input."
+msgstr ""
+
+#: blocks/textfield/block.json
+msgctxt "block keyword"
+msgid "input"
+msgstr ""
+
+#: blocks/textfield/block.json
+msgctxt "block keyword"
+msgid "text"
+msgstr ""

@@ -1,0 +1,23 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "pwforms/submit-button",
+	"title": "Submit Button",
+	"description": "Form submit button.",
+	"category": "pwforms",
+	"keywords": [ "form", "submit", "button" ],
+	"textdomain": "presswow-forms",
+	"attributes": {
+		"label": { "type": "string", "default": "Submit", "role": "content" }
+	},
+	"supports": {
+		"html": false,
+		"inserter": false,
+		"reusable": false
+	},
+	"example": {
+		"viewportWidth": 360,
+		"attributes": { "label": "Submit" }
+	},
+	"editorStyle": "pwforms-editor"
+}
