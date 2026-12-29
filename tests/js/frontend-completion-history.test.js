@@ -19,12 +19,8 @@ describe( 'redirect completion history', () => {
 		const history = createCompletionHistory( window );
 		const first = jest.fn();
 		const second = jest.fn();
-		const firstKey = completionHistoryKey(
-			form( 'instance-1', 'embed-1' )
-		);
-		const secondKey = completionHistoryKey(
-			form( 'instance-2', 'embed-2' )
-		);
+		const firstKey = completionHistoryKey( form( 'instance-1', 'embed-1' ) );
+		const secondKey = completionHistoryKey( form( 'instance-2', 'embed-2' ) );
 		history.register( firstKey, first );
 		history.register( secondKey, second );
 
@@ -37,68 +33,52 @@ describe( 'redirect completion history', () => {
 		expect( history.isCompleted( secondKey ) ).toBe( false );
 	} );
 
-	it( 'does not terminalize an unfinished active draft', () => {
+	it( 'does not terminalize an unfinished draft and rolls back when navigation fails', () => {
 		const history = createCompletionHistory( window );
-		const restore = jest.fn();
-		history.register( completionHistoryKey( form( 'active' ) ), restore );
+		const active = jest.fn();
+		const failed = jest.fn();
+		const failedKey = completionHistoryKey( form( 'failed-navigation' ) );
+		history.register( completionHistoryKey( form( 'active' ) ), active );
+		history.register( failedKey, failed );
 
-		window.dispatchEvent( new Event( 'pageshow' ) );
-
-		expect( restore ).not.toHaveBeenCalled();
-	} );
-
-	it( 'rolls back the source-entry mark when navigation fails', () => {
-		const history = createCompletionHistory( window );
-		const key = completionHistoryKey( form( 'failed-navigation' ) );
-		const restore = jest.fn();
-		history.register( key, restore );
-
-		const rollback = history.markCompleted( key );
+		const rollback = history.markCompleted( failedKey );
 		rollback();
 		window.dispatchEvent( new Event( 'pageshow' ) );
 
-		expect( restore ).toHaveBeenCalledTimes( 1 );
-		expect( history.isCompleted( key ) ).toBe( false );
+		expect( active ).not.toHaveBeenCalled();
+		expect( failed ).toHaveBeenCalledTimes( 1 );
+		expect( history.isCompleted( failedKey ) ).toBe( false );
 	} );
 
-	it( 'terminalizes without throwing when history state cannot be written', () => {
+	it( 'handles SecurityError during history write or rollback safely', () => {
 		const history = createCompletionHistory( window );
-		const key = completionHistoryKey( form( 'blocked-history' ) );
+		const blockedKey = completionHistoryKey( form( 'blocked-history' ) );
 		const terminalize = jest.fn();
-		history.register( key, terminalize );
-		const replaceState = jest
-			.spyOn( window.history, 'replaceState' )
-			.mockImplementation( () => {
-				throw new DOMException( 'Blocked', 'SecurityError' );
-			} );
+		history.register( blockedKey, terminalize );
+		const spy = jest.spyOn( window.history, 'replaceState' ).mockImplementation( () => {
+			throw new DOMException( 'Blocked', 'SecurityError' );
+		} );
 
-		const rollback = history.markCompleted( key );
+		const blockedRollback = history.markCompleted( blockedKey );
 		expect( terminalize ).toHaveBeenCalledTimes( 1 );
-		expect( history.isCompleted( key ) ).toBe( false );
-		expect( rollback ).not.toThrow();
+		expect( history.isCompleted( blockedKey ) ).toBe( false );
+		expect( blockedRollback ).not.toThrow();
+		spy.mockRestore();
 
-		replaceState.mockRestore();
-	} );
-
-	it( 'reports a history rollback that cannot remove its completion mark', () => {
-		const history = createCompletionHistory( window );
-		const key = completionHistoryKey( form( 'blocked-rollback' ) );
-		history.register( key, jest.fn() );
-		const originalReplaceState = window.history.replaceState.bind(
-			window.history
-		);
-		const replaceState = jest
+		const rollbackKey = completionHistoryKey( form( 'blocked-rollback' ) );
+		history.register( rollbackKey, jest.fn() );
+		const original = window.history.replaceState.bind( window.history );
+		const spy2 = jest
 			.spyOn( window.history, 'replaceState' )
-			.mockImplementationOnce( originalReplaceState )
+			.mockImplementationOnce( original )
 			.mockImplementationOnce( () => {
 				throw new DOMException( 'Blocked', 'SecurityError' );
 			} );
 
-		const rollback = history.markCompleted( key );
-
+		const rollback = history.markCompleted( rollbackKey );
 		expect( rollback() ).toBe( false );
-		expect( history.isCompleted( key ) ).toBe( true );
-		replaceState.mockRestore();
+		expect( history.isCompleted( rollbackKey ) ).toBe( true );
+		spy2.mockRestore();
 	} );
 
 	it( 'removes its shared pageshow listener after the final cleanup', () => {
@@ -109,16 +89,10 @@ describe( 'redirect completion history', () => {
 		const cleanupSecond = history.register( 'second', jest.fn() );
 
 		cleanupFirst();
-		expect( remove ).not.toHaveBeenCalledWith(
-			'pageshow',
-			expect.any( Function )
-		);
+		expect( remove ).not.toHaveBeenCalledWith( 'pageshow', expect.any( Function ) );
 		cleanupSecond();
 		expect( add ).toHaveBeenCalledTimes( 1 );
-		expect( remove ).toHaveBeenCalledWith(
-			'pageshow',
-			expect.any( Function )
-		);
+		expect( remove ).toHaveBeenCalledWith( 'pageshow', expect.any( Function ) );
 		add.mockRestore();
 		remove.mockRestore();
 	} );

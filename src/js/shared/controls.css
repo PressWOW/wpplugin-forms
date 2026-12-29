@@ -1,0 +1,149 @@
+/**
+ * PressWOW Forms — shared field & control primitives (frontend + editor).
+ * Defaults stay in `:where()` so theme selectors win at zero specificity.
+ */
+
+.pwforms-field {
+	display: grid;
+	gap: var(--pwforms-label-gap);
+	margin: 0;
+}
+
+:where(.pwforms-field__control) {
+	-webkit-appearance: none;
+	appearance: none;
+	box-sizing: border-box;
+	width: 100%;
+	min-height: var(--pwforms-control-min-height);
+	margin: 0;
+	background: var(--pwforms-control-bg);
+	color: var(--pwforms-control-color);
+	border: var(--pwforms-control-border);
+	border-radius: var(--pwforms-control-radius);
+	padding: var(--pwforms-control-padding);
+	font: inherit;
+	transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+:where(textarea.pwforms-field__control) {
+	min-height: var(--pwforms-textarea-min-height);
+	resize: vertical;
+}
+
+/* Select chevron at inline-end; `rtl:ignore` prevents double-flip in RTL. */
+:where(select.pwforms-field__control) {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20' fill='none' stroke='%23333' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5 10 12.5 15 7.5'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 0.75rem center;
+	background-size: 1.125rem;
+	padding-inline-end: 2.5rem;
+	cursor: pointer;
+}
+
+/* rtl:ignore */
+:where(select.pwforms-field__control):dir(rtl) {
+	background-position: left 0.75rem center;
+}
+
+/* Choice groups (<fieldset>) */
+:is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) {
+	min-inline-size: 0;
+	row-gap: var(--pwforms-group-gap);
+}
+
+:where(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) {
+	background: var(--pwforms-group-bg);
+	border: var(--pwforms-group-border);
+	border-radius: var(--pwforms-group-radius);
+	padding: var(--pwforms-group-padding);
+}
+
+:is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
+	float: none;
+	margin-bottom: var(--pwforms-label-gap);
+	padding: 0;
+	width: 100%;
+}
+
+.pwforms-field__choices {
+	display: grid;
+	row-gap: var(--pwforms-choice-gap);
+}
+
+:is(.pwforms-field__choice, .pwforms-field--single-checkbox) {
+	align-items: center;
+	display: flex;
+	gap: var(--pwforms-choice-gap);
+	line-height: 1.4;
+}
+
+:where(.pwforms-field__choice input:is([type="checkbox"], [type="radio"]), .pwforms-field--single-checkbox input[type="checkbox"]) {
+	flex: 0 0 auto;
+	width: var(--pwforms-choice-control-size);
+	height: var(--pwforms-choice-control-size);
+	margin: 0;
+	accent-color: var(--pwforms-accent);
+	cursor: pointer;
+}
+
+/* Visually hidden labels for `inside` label position. */
+.pwforms-field__label--screen-reader {
+	border: 0;
+	clip-path: inset(50%);
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	padding: 0;
+	position: absolute;
+	width: 1px;
+	overflow-wrap: normal;
+}
+
+/* Label position — left: two-column grid. */
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) {
+	align-items: start;
+	grid-template-columns: var(--pwforms-label-col) minmax(0, 1fr);
+	column-gap: var(--pwforms-label-col-gap);
+}
+
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) {
+	border: 0;
+	background: transparent;
+	padding: 0;
+}
+
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
+	grid-column: 1;
+	margin-bottom: 0;
+}
+
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
+	padding-top: calc((var(--pwforms-control-min-height) - 1.35em) / 2);
+}
+
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__choices {
+	grid-column: 2;
+}
+
+@media (max-width: 781px) {
+
+	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) {
+		grid-template-columns: 1fr;
+		column-gap: 0;
+	}
+
+	/* stylelint-disable no-descending-specificity -- Intentional cascade. */
+	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
+		margin-bottom: var(--pwforms-label-gap);
+	}
+	/* stylelint-enable no-descending-specificity */
+
+	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
+		max-width: none;
+		padding-top: 0;
+	}
+
+	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__choices {
+		grid-column: 1;
+	}
+}

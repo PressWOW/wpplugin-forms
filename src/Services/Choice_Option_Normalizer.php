@@ -22,12 +22,6 @@ final class Choice_Option_Normalizer {
 	/**
 	 * Normalize options without allocating, merging, or changing identities.
 	 *
-	 * Incomplete rows are authoring errors and cannot become controls. Stored
-	 * legacy rows are therefore omitted at runtime, while valid order, values,
-	 * labels, and optional checkbox defaults remain intact.
-	 *
-	 * @param mixed $options Raw options.
-	 * @param bool  $include_default_checked Whether to retain defaultChecked.
 	 * @return array<int, array<string, mixed>>
 	 */
 	public static function normalize( mixed $options, bool $include_default_checked = false ): array {
@@ -37,50 +31,44 @@ final class Choice_Option_Normalizer {
 	/**
 	 * Normalize options and retain identities omitted because their row was incomplete.
 	 *
-	 * The omitted identities prevent a legacy presentation-label fallback from
-	 * silently selecting a different surviving option with the same text.
-	 *
-	 * @param mixed $options Raw options.
-	 * @param bool  $include_default_checked Whether to retain defaultChecked.
 	 * @return array{options: array<int, array<string, mixed>>, omitted_values: array<int, string>}
 	 */
 	public static function normalize_with_context( mixed $options, bool $include_default_checked = false ): array {
+		$clean   = array();
+		$omitted = array();
 		if ( ! is_array( $options ) ) {
 			return array(
-				'options'        => array(),
-				'omitted_values' => array(),
+				'options'        => $clean,
+				'omitted_values' => $omitted,
 			);
 		}
 
-		$clean          = array();
-		$omitted_values = array();
 		foreach ( $options as $option ) {
 			if ( ! is_array( $option ) ) {
 				continue;
 			}
-
 			$value = self::normalize_text( $option['value'] ?? '' );
 			$label = self::normalize_text( $option['label'] ?? '' );
 			if ( '' === $value || '' === $label ) {
-				if ( '' !== $value && ! in_array( $value, $omitted_values, true ) ) {
-					$omitted_values[] = $value;
+				if ( '' !== $value ) {
+					$omitted[ $value ] = $value;
 				}
 				continue;
 			}
 
-			$clean_option = array(
+			$row = array(
 				'value' => $value,
 				'label' => $label,
 			);
 			if ( $include_default_checked ) {
-				$clean_option['defaultChecked'] = (bool) ( $option['defaultChecked'] ?? false );
+				$row['defaultChecked'] = (bool) ( $option['defaultChecked'] ?? false );
 			}
-			$clean[] = $clean_option;
+			$clean[] = $row;
 		}
 
 		return array(
 			'options'        => $clean,
-			'omitted_values' => $omitted_values,
+			'omitted_values' => array_values( $omitted ),
 		);
 	}
 }

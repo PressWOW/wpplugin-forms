@@ -15,8 +15,9 @@ import {
 	ToggleGroupControlOption,
 } from '../compat/experimental-components';
 import { FormulaTextControl } from '../formulas/FormulaTextControl';
+import { activeParam, ruleDefs } from './validation-model';
 
-const labels = {
+const LABELS = {
 	length: __( 'Character count', 'presswow-forms' ),
 	value: __( 'Inclusive value', 'presswow-forms' ),
 	mode: __( 'Bound source', 'presswow-forms' ),
@@ -27,83 +28,176 @@ const labels = {
 	),
 	formula: __( 'Validation formula', 'presswow-forms' ),
 };
-
-const optionLabels = {
+const OPTION_LABELS = {
 	fixed: __( 'Fixed', 'presswow-forms' ),
 	formula: __( 'Formula', 'presswow-forms' ),
 };
-
-const parameterLabel = ( parameter ) =>
-	parameter?.label ||
-	labels[ parameter?.key ] ||
-	String( parameter?.key || '' )
-		.replace( /([a-z])([A-Z])/gu, '$1 $2' )
-		.replace( /[_-]+/gu, ' ' )
-		.replace( /^./u, ( character ) => character.toUpperCase() );
-
-const activeParameter = ( parameter, parameters, definition ) => {
-	const discriminator = definition?.parameterSchema?.discriminator;
-	if ( ! discriminator || parameter.key === discriminator.property ) {
-		return true;
-	}
-	return Boolean(
-		discriminator.mapping?.[ parameters?.[ discriminator.property ] ]
-			?.properties?.[ parameter.key ]
-	);
+const TEMPORAL_LABELS = {
+	date: __( 'Date', 'presswow-forms' ),
+	time: __( 'Time', 'presswow-forms' ),
+};
+const FORMULA_LABELS = {
+	date: __( 'Date formula', 'presswow-forms' ),
+	time: __( 'Time formula', 'presswow-forms' ),
+};
+const MSG = {
+	noParams: __( 'This rule has no additional settings.', 'presswow-forms' ),
+	fieldHelp: __(
+		'Fields on this page and earlier pages are available. Later pages are excluded.',
+		'presswow-forms'
+	),
+	chooseField: __( 'Choose a field', 'presswow-forms' ),
+	decimalHelp: __( 'Use a dot as the decimal separator.', 'presswow-forms' ),
+	temporalHelp: __(
+		'Return one date or time value. Relative functions use the site timezone.',
+		'presswow-forms'
+	),
+	boolHelp: sprintf(
+		/* translators: %s: Reserved token for this field's current value. */
+		__(
+			'Use %s for this field. The formula must return true or false.',
+			'presswow-forms'
+		),
+		'%value%'
+	),
 };
 
-const parameterSchema = ( parameter, parameters, definition ) => {
-	const schema = definition?.parameterSchema || {};
-	if ( schema.properties?.[ parameter.key ] ) {
-		return schema.properties[ parameter.key ];
-	}
-	const discriminator = schema.discriminator;
+const paramLabel = ( p ) =>
+	p?.label ||
+	LABELS[ p?.key ] ||
+	String( p?.key || '' )
+		.replace( /([a-z])([A-Z])/gu, '$1 $2' )
+		.replace( /[_-]+/gu, ' ' )
+		.replace( /^./u, ( ch ) => ch.toUpperCase() );
+
+const paramSchema = ( p, params, def ) => {
+	const s = def?.parameterSchema || {};
 	return (
-		discriminator?.mapping?.[ parameters?.[ discriminator.property ] ]
-			?.properties?.[ parameter.key ] || {}
+		s.properties?.[ p.key ] ||
+		s.discriminator?.mapping?.[ params?.[ s.discriminator.property ] ]
+			?.properties?.[ p.key ] ||
+		{}
 	);
 };
 
 const ParameterStatus = ( { id, error, result } ) => {
-	if ( error ) {
-		return (
-			<p
-				id={ id }
-				className="pwforms-validation-rule__error"
-				role="alert"
-			>
-				{ error }
-			</p>
-		);
+	if ( ! error && ! result ) {
+		return null;
 	}
-	if ( result ) {
-		const value =
-			result.type === 'boolean' ? String( result.value ) : result.value;
-		return (
-			<p
-				id={ id }
-				className="pwforms-validation-rule__result"
-				role="status"
-			>
-				{ sprintf(
+	const isBool = result?.type === 'boolean';
+	return (
+		<p
+			id={ id }
+			className={ `pwforms-validation-rule__${
+				error ? 'error' : 'result'
+			}` }
+			role={ error ? 'alert' : 'status' }
+		>
+			{ error ||
+				sprintf(
 					/* translators: 1: Formula result type, 2: Formula result value. */
 					__( 'Valid %1$s result: %2$s', 'presswow-forms' ),
-					result.type === 'boolean'
-						? __( 'Boolean', 'presswow-forms' )
-						: result.type,
-					value
+					isBool ? __( 'Boolean', 'presswow-forms' ) : result.type,
+					isBool ? String( result.value ) : result.value
 				) }
-			</p>
-		);
-	}
-	return null;
+		</p>
+	);
 };
+
+const RENDERERS = {
+	segmented: ( p, c ) => (
+		<ToggleGroupControl
+			key={ p.key }
+			label={ c.label }
+			value={ c.val }
+			onChange={ c.set }
+			tabIndex={ -1 }
+			{ ...c.a11y }
+			isBlock
+		>
+			{ ( p.options || c.schema.enum || [] ).map( ( opt ) => (
+				<ToggleGroupControlOption
+					key={ opt }
+					label={ OPTION_LABELS[ opt ] || opt }
+					value={ opt }
+				/>
+			) ) }
+		</ToggleGroupControl>
+	),
+	field: ( _p, c ) => (
+		<SelectControl
+			label={ c.label }
+			help={ MSG.fieldHelp }
+			value={ c.val || '' }
+			options={ [
+				{ label: MSG.chooseField, value: '' },
+				...c.equalsChoices.map( ( f ) => ( {
+					label: `${ f.label } - ${ f.pageLabel }`,
+					value: f.key,
+				} ) ),
+			] }
+			onChange={ c.set }
+			{ ...c.a11y }
+		/>
+	),
+	toggle: ( _p, c ) => (
+		<ToggleControl
+			label={ c.label }
+			checked={ c.val === true }
+			onChange={ c.set }
+			{ ...c.a11y }
+		/>
+	),
+	formula: ( p, c ) => {
+		const temporal = c.params.find(
+			( x ) => x.type === 'date' || x.type === 'time'
+		)?.type;
+		const isBool = p.resultType === 'boolean' || ! temporal;
+		return (
+			<FormulaTextControl
+				allowFormulas={ ! isBool }
+				choices={
+					isBool
+						? c.formulaChoices
+						: c.formulaChoices.filter(
+								( ch ) => ch?.inputType !== 'password'
+							)
+				}
+				diagnostics={ c.err ? [ c.err ] : [] }
+				help={ isBool ? MSG.boolHelp : MSG.temporalHelp }
+				label={ FORMULA_LABELS[ temporal ] || c.label }
+				mode={ isBool ? 'condition' : 'template' }
+				onChange={ c.set }
+				value={ c.val || '' }
+				{ ...c.a11y }
+			/>
+		);
+	},
+};
+
+const renderText = ( p, c ) => (
+	<TextControl
+		type={
+			p.type === 'date' || p.type === 'time' || p.type === 'number'
+				? p.type
+				: 'text'
+		}
+		inputMode={ p.type === 'text' ? 'decimal' : undefined }
+		min={ p.min ?? c.schema.minimum }
+		max={ p.max ?? c.schema.maximum }
+		label={ TEMPORAL_LABELS[ p.type ] || c.label }
+		help={ p.type === 'text' ? MSG.decimalHelp : undefined }
+		value={ String( c.val ?? '' ) }
+		onChange={ c.set }
+		{ ...c.a11y }
+	/>
+);
 
 export const validationParameterControlId = ( ruleId, key ) =>
 	`pwforms-validation-${ ruleId }-${ key }`;
 
 export const RuleParameters = ( {
-	definition: explicitDefinition,
+	definition: explicitDef,
 	rule,
 	errors = {},
 	results = {},
@@ -111,191 +205,46 @@ export const RuleParameters = ( {
 	formulaChoices = [],
 	onChange,
 } ) => {
-	const definition =
-		explicitDefinition ||
-		globalThis.pwformsEditorConfig?.validationRuleDefinitions?.[
-			rule.type
-		];
-	const parameters = rule.parameters || {};
-	const editorParameters = definition?.editor?.parameters || [];
-	const patch = ( next ) => onChange( { ...parameters, ...next } );
-
-	if ( ! editorParameters.length ) {
+	const def = explicitDef || ruleDefs()[ rule.type ];
+	const values = rule.parameters || {};
+	const params = def?.editor?.parameters || [];
+	if ( ! params.length ) {
 		return (
 			<p className="pwforms-validation-rule__no-parameters">
-				{ __(
-					'This rule has no additional settings.',
-					'presswow-forms'
-				) }
+				{ MSG.noParams }
 			</p>
 		);
 	}
-
-	return editorParameters.map( ( parameter ) => {
-		if ( ! activeParameter( parameter, parameters, definition ) ) {
+	return params.map( ( p ) => {
+		if ( ! activeParam( p, values, def ) ) {
 			return null;
 		}
-		const key = parameter.key;
-		const schema = parameterSchema( parameter, parameters, definition );
-		const label = parameterLabel( parameter );
-		const controlId = validationParameterControlId(
-			rule.id || rule.type,
-			key
-		);
-		const statusId = `${ controlId }-status`;
-		const invalid = Boolean( errors[ key ] );
-		const accessible = {
-			id: controlId,
-			'aria-invalid': invalid || undefined,
-			'aria-describedby':
-				invalid || results[ key ] ? statusId : undefined,
+		const { key } = p;
+		const id = validationParameterControlId( rule.id || rule.type, key );
+		const statusId = `${ id }-status`;
+		const err = errors[ key ];
+		const ctx = {
+			schema: paramSchema( p, values, def ),
+			label: paramLabel( p ),
+			val: values[ key ],
+			set: ( v ) => onChange( { ...values, [ key ]: v } ),
+			a11y: {
+				id,
+				'aria-invalid': Boolean( err ) || undefined,
+				'aria-describedby':
+					err || results[ key ] ? statusId : undefined,
+			},
+			err,
+			equalsChoices,
+			formulaChoices,
+			params,
 		};
-		let control;
-
-		if ( parameter.type === 'segmented' ) {
-			control = (
-				<ToggleGroupControl
-					key={ key }
-					label={ label }
-					value={ parameters[ key ] }
-					onChange={ ( value ) => patch( { [ key ]: value } ) }
-					tabIndex={ -1 }
-					{ ...accessible }
-					isBlock
-				>
-					{ ( parameter.options || schema.enum || [] ).map(
-						( option ) => (
-							<ToggleGroupControlOption
-								key={ option }
-								label={ optionLabels[ option ] || option }
-								value={ option }
-							/>
-						)
-					) }
-				</ToggleGroupControl>
-			);
-		} else if ( parameter.type === 'field' ) {
-			control = (
-				<SelectControl
-					label={ label }
-					help={ __(
-						'Fields on this page and earlier pages are available. Later pages are excluded.',
-						'presswow-forms'
-					) }
-					value={ parameters[ key ] || '' }
-					options={ [
-						{
-							label: __( 'Choose a field', 'presswow-forms' ),
-							value: '',
-						},
-						...equalsChoices.map( ( field ) => ( {
-							label: `${ field.label } - ${ field.pageLabel }`,
-							value: field.key,
-						} ) ),
-					] }
-					onChange={ ( value ) => patch( { [ key ]: value } ) }
-					{ ...accessible }
-				/>
-			);
-		} else if ( parameter.type === 'toggle' ) {
-			control = (
-				<ToggleControl
-					label={ label }
-					checked={ parameters[ key ] === true }
-					onChange={ ( value ) => patch( { [ key ]: value } ) }
-					{ ...accessible }
-				/>
-			);
-		} else if ( parameter.type === 'formula' ) {
-			const temporal = editorParameters.find(
-				( item ) => item.type === 'date' || item.type === 'time'
-			)?.type;
-			const boolean = parameter.resultType === 'boolean' || ! temporal;
-			let formulaLabel = label;
-			if ( temporal === 'date' ) {
-				formulaLabel = __( 'Date formula', 'presswow-forms' );
-			} else if ( temporal === 'time' ) {
-				formulaLabel = __( 'Time formula', 'presswow-forms' );
-			}
-			control = (
-				<FormulaTextControl
-					allowFormulas={ ! boolean }
-					choices={
-						boolean
-							? formulaChoices
-							: formulaChoices.filter(
-									( choice ) =>
-										choice?.inputType !== 'password'
-								)
-					}
-					diagnostics={ errors[ key ] ? [ errors[ key ] ] : [] }
-					help={
-						boolean
-							? sprintf(
-									/* translators: %s: Reserved token for this field's current value. */
-									__(
-										'Use %s for this field. The formula must return true or false.',
-										'presswow-forms'
-									),
-									'%value%'
-								)
-							: __(
-									'Return one date or time value. Relative functions use the site timezone.',
-									'presswow-forms'
-								)
-					}
-					label={ formulaLabel }
-					mode={ boolean ? 'condition' : 'template' }
-					onChange={ ( value ) => patch( { [ key ]: value } ) }
-					value={ parameters[ key ] || '' }
-					{ ...accessible }
-				/>
-			);
-		} else {
-			const temporal =
-				parameter.type === 'date' || parameter.type === 'time';
-			let inputType = 'text';
-			if ( temporal ) {
-				inputType = parameter.type;
-			} else if ( parameter.type === 'number' ) {
-				inputType = 'number';
-			}
-			let inputLabel = label;
-			if ( parameter.type === 'date' ) {
-				inputLabel = __( 'Date', 'presswow-forms' );
-			} else if ( parameter.type === 'time' ) {
-				inputLabel = __( 'Time', 'presswow-forms' );
-			}
-			control = (
-				<TextControl
-					type={ inputType }
-					inputMode={
-						parameter.type === 'text' ? 'decimal' : undefined
-					}
-					min={ parameter.min ?? schema.minimum }
-					max={ parameter.max ?? schema.maximum }
-					label={ inputLabel }
-					help={
-						parameter.type === 'text'
-							? __(
-									'Use a dot as the decimal separator.',
-									'presswow-forms'
-								)
-							: undefined
-					}
-					value={ String( parameters[ key ] ?? '' ) }
-					onChange={ ( value ) => patch( { [ key ]: value } ) }
-					{ ...accessible }
-				/>
-			);
-		}
-
 		return (
 			<div className="pwforms-validation-rule__parameter" key={ key }>
-				{ control }
+				{ ( RENDERERS[ p.type ] || renderText )( p, ctx ) }
 				<ParameterStatus
 					id={ statusId }
-					error={ errors[ key ] }
+					error={ err }
 					result={ results[ key ] }
 				/>
 			</div>

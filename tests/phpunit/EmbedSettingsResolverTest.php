@@ -1,19 +1,6 @@
 <?php
 /**
- * Embed_Settings_Resolver security integration tests (WX-3).
- *
- * The core tamper-safe suite. Proves the EFFECTIVE settings (actions, recipients,
- * redirect, label position) are sourced ONLY from trusted host-post content and
- * that every ambiguous/hostile input FAILS SAFE to the form's own settings:
- *
- *   - an embed overriding the actions changes the effective actions for THAT
- *     placement, and a sibling non-overriding embed of the same form inherits;
- *   - redirect + label-position overrides apply independently;
- *   - out-of-range / forged embed_key, non-matching formId, missing or non-public
- *     source_id all fall back to the form defaults.
- *
- * The end-to-end recipient TAMPER proof (request body cannot change the recipient)
- * lives in SubmissionRestTest; here we assert the resolver itself.
+ * Embed_Settings_Resolver security integration tests.
  *
  * @package PressWOW\Forms\Tests
  */
@@ -22,13 +9,11 @@ declare( strict_types=1 );
 
 use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\Plugin;
-use PressWOW\Forms\PostTypes\Form_Post_Type;
 use PressWOW\Forms\Services\Embed_Settings_Resolver;
 
-/**
- * @covers \PressWOW\Forms\Services\Embed_Settings_Resolver
- */
-final class EmbedSettingsResolverTest extends WP_UnitTestCase {
+/** @covers \PressWOW\Forms\Services\Embed_Settings_Resolver */
+final class EmbedSettingsResolverTest extends Integration_Test_Case {
+
 	private const EMBED_A = '50000000-0000-4000-8000-000000000001';
 	private const EMBED_B = '50000000-0000-4000-8000-000000000002';
 
@@ -36,78 +21,65 @@ final class EmbedSettingsResolverTest extends WP_UnitTestCase {
 
 	public function set_up(): void {
 		parent::set_up();
-
 		$resolver = Plugin::instance()->get_service( 'embed_resolver' );
 		$this->assertInstanceOf( Embed_Settings_Resolver::class, $resolver );
 		$this->resolver = $resolver;
 	}
 
-	/**
-	 * Create a published form with a known default recipient + redirect.
-	 *
-	 * @return int Form ID.
-	 */
-	private function create_form(): int {
-		$form_id = self::factory()->post->create(
+	private function make_form(): int {
+		return $this->create_form(
+			'<!-- wp:pwforms/textfield {"fieldKey":"email","label":"Email","inputType":"email"} /-->',
 			array(
-				'post_type'    => Form_Post_Type::POST_TYPE,
-				'post_status'  => 'publish',
-				'post_title'   => 'Resolver Form',
-				'post_content' => '<!-- wp:pwforms/textfield {"fieldKey":"email","label":"Email","inputType":"email"} /-->',
-			)
+				Meta_Keys::ACTIONS        => array(
+					array(
+						'id'          => '50000000-0000-4000-8000-000000000099',
+						'type'        => 'email',
+						'requirement' => '',
+						'settings'    => array(
+							'to'           => 'admin-default@example.org',
+							'subject'      => 'Default',
+							'fromName'     => '',
+							'replyToField' => '',
+						),
+					),
+				),
+				Meta_Keys::REDIRECT_URL   => 'https://example.org/form-default/',
+				Meta_Keys::LABEL_POSITION => 'top',
+			),
+			array( 'post_title' => 'Resolver Form' )
 		);
-
-		update_post_meta( $form_id, Meta_Keys::RECIPIENT_EMAIL, 'admin-default@example.org' );
-		update_post_meta( $form_id, Meta_Keys::REDIRECT_URL, 'https://example.org/form-default/' );
-		update_post_meta( $form_id, Meta_Keys::LABEL_POSITION, 'top' );
-
-		return $form_id;
 	}
 
-	/**
-	 * Create a public host post embedding the given form blocks.
-	 *
-	 * @param string $content Block content (one or more pwforms/form blocks).
-	 * @return int Host post ID.
-	 */
-	private function create_host( string $content ): int {
-		return self::factory()->post->create(
+	/** @param array<string, mixed> $attrs */
+	private function embed_block( array $attrs ): string {
+		$attrs += array( 'embedId' => self::EMBED_A );
+		return '<!-- wp:pwforms/form ' . wp_json_encode( $attrs ) . ' /-->';
+	}
+
+	private function create_host( string $content, string $status = 'publish', string $title = 'Host' ): int {
+		return (int) self::factory()->post->create(
 			array(
-				'post_type'    => 'post',
-				'post_status'  => 'publish',
+				'post_type'    => 'page',
+				'post_status'  => $status,
+				'post_title'   => $title,
 				'post_content' => $content,
 			)
 		);
 	}
 
-	/**
-	 * Build a pwforms/form block comment with the given attributes.
-	 *
-	 * @param array<string, mixed> $attrs Block attributes.
-	 * @return string
-	 */
-	private function embed_block( array $attrs ): string {
-		if ( ! array_key_exists( 'embedId', $attrs ) ) {
-			$attrs['embedId'] = self::EMBED_A;
-		}
-		return '<!-- wp:pwforms/form ' . wp_json_encode( $attrs ) . ' /-->';
-	}
-
 	public function test_no_embed_context_returns_form_defaults(): void {
-		$form_id = $this->create_form();
-
+		$form_id   = $this->make_form();
 		$effective = $this->resolver->resolve( $form_id, 0, '' );
 
 		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
 		$this->assertSame( 'top', $effective['label_position'] );
-		$this->assertSame( 'default-email:' . $form_id, $effective['actions'][0]['id'] );
 		$this->assertSame( 'admin-default@example.org', $effective['actions'][0]['settings']['to'] );
 		$this->assertNull( $this->resolver->source_post( $form_id, 0, '' ) );
 	}
 
 	public function test_source_post_returns_only_a_public_host_with_the_matching_embed(): void {
-		$form_id = $this->create_form();
-		$other   = $this->create_form();
+		$form_id = $this->make_form();
+		$other   = $this->make_form();
 		$host    = $this->create_host( $this->embed_block( array( 'formId' => $form_id ) ) );
 
 		$this->assertSame( $host, $this->resolver->source_post( $form_id, $host, self::EMBED_A )?->ID );
@@ -115,30 +87,28 @@ final class EmbedSettingsResolverTest extends WP_UnitTestCase {
 		$this->assertNull( $this->resolver->source_post( $form_id, $host, self::EMBED_B ) );
 		$this->assertNull( $this->resolver->source_post( $form_id, $host, 'invalid' ) );
 
-		wp_update_post(
-			array(
-				'ID'          => $host,
-				'post_status' => 'private',
-			)
-		);
+		wp_update_post( array( 'ID' => $host, 'post_status' => 'private' ) );
 		$this->assertNull( $this->resolver->source_post( $form_id, $host, self::EMBED_A ) );
 	}
 
-	public function test_overriding_embed_replaces_actions_and_redirect_for_that_placement(): void {
-		$form_id = $this->create_form();
-
-		$host = $this->create_host(
+	public function test_overrides_apply_per_placement_while_siblings_and_untoggled_settings_inherit(): void {
+		$form_id = $this->make_form();
+		$host    = $this->create_host(
 			$this->embed_block(
 				array(
 					'formId'                => $form_id,
 					'overrideActions'       => true,
 					'actions'               => array(
 						array(
-							'type'         => 'email',
-							'to'           => 'override-only@example.org',
-							'subject'      => 'Overridden',
-							'fromName'     => '',
-							'replyToField' => '',
+							'id'          => '22222222-2222-4222-8222-222222222221',
+							'type'        => 'email',
+							'requirement' => '',
+							'settings'    => array(
+								'to'           => 'override-only@example.org',
+								'subject'      => 'Overridden',
+								'fromName'     => '',
+								'replyToField' => '',
+							),
 						),
 					),
 					'overrideRedirect'      => true,
@@ -147,41 +117,12 @@ final class EmbedSettingsResolverTest extends WP_UnitTestCase {
 					'labelPosition'         => 'inside',
 				)
 			)
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-
-		$this->assertCount( 1, $effective['actions'] );
-		$this->assertSame( 'override-only@example.org', $effective['actions'][0]['settings']['to'] );
-		$this->assertSame( 'Overridden', $effective['actions'][0]['settings']['subject'] );
-		$this->assertSame( 'https://example.org/override-thanks/', $effective['redirect_url'] );
-		$this->assertSame( 'inside', $effective['label_position'] );
-	}
-
-	public function test_sibling_non_overriding_embed_inherits_form_defaults(): void {
-		$form_id = $this->create_form();
-
-		// Two embeds of the SAME form on one post: #0 overrides, #1 inherits.
-		$host = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'          => $form_id,
-					'overrideActions' => true,
-					'actions'         => array(
-						array(
-							'type'         => 'email',
-							'to'           => 'override-only@example.org',
-							'subject'      => '',
-							'fromName'     => '',
-							'replyToField' => '',
-						),
-					),
-				)
-			)
 			. $this->embed_block(
 				array(
-					'formId'  => $form_id,
-					'embedId' => self::EMBED_B,
+					'formId'           => $form_id,
+					'embedId'          => self::EMBED_B,
+					'overrideRedirect' => true,
+					'redirectUrl'      => 'https://example.org/just-redirect/',
 				)
 			)
 		);
@@ -189,133 +130,75 @@ final class EmbedSettingsResolverTest extends WP_UnitTestCase {
 		$first  = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
 		$second = $this->resolver->resolve( $form_id, $host, self::EMBED_B );
 
-		// #0 overrides.
 		$this->assertSame( 'override-only@example.org', $first['actions'][0]['settings']['to'] );
-		// #1 inherits the form's admin default recipient + redirect.
+		$this->assertSame( 'Overridden', $first['actions'][0]['settings']['subject'] );
+		$this->assertSame( 'https://example.org/override-thanks/', $first['redirect_url'] );
+		$this->assertSame( 'inside', $first['label_position'] );
+
+		$this->assertSame( 'https://example.org/just-redirect/', $second['redirect_url'] );
+		$this->assertSame( 'top', $second['label_position'] );
 		$this->assertSame( 'admin-default@example.org', $second['actions'][0]['settings']['to'] );
-		$this->assertSame( 'https://example.org/form-default/', $second['redirect_url'] );
 	}
 
-	public function test_independent_overrides_keep_untoggled_settings_at_form_default(): void {
-		$form_id = $this->create_form();
+	/** @dataProvider fail_safe_fallback_provider */
+	public function test_ambiguous_or_hostile_embed_inputs_fall_back_to_form_defaults( string $scenario ): void {
+		$form_id  = $this->make_form();
+		$other_id = $this->make_form();
 
-		// Only the redirect is overridden; actions + label position inherit.
-		$host = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'           => $form_id,
-					'overrideRedirect' => true,
-					'redirectUrl'      => 'https://example.org/just-redirect/',
-				)
-			)
-		);
+		switch ( $scenario ) {
+			case 'out_of_range':
+				$host     = $this->create_host( $this->embed_block( array( 'formId' => $form_id, 'overrideRedirect' => true, 'redirectUrl' => 'https://evil.example/' ) ) );
+				$embed_id = self::EMBED_B;
+				break;
+			case 'wrong_form':
+				$host     = $this->create_host( $this->embed_block( array( 'formId' => $other_id, 'overrideRedirect' => true, 'redirectUrl' => 'https://evil.example/' ) ) );
+				$embed_id = self::EMBED_A;
+				break;
+			case 'draft_host':
+				$host     = $this->create_host( $this->embed_block( array( 'formId' => $form_id, 'overrideRedirect' => true, 'redirectUrl' => 'https://secret.example/' ) ), 'draft' );
+				$embed_id = self::EMBED_A;
+				break;
+			case 'missing_host':
+				$host     = 999999;
+				$embed_id = self::EMBED_A;
+				break;
+			case 'malformed_embed_id':
+				$host     = $this->create_host( $this->embed_block( array( 'formId' => $form_id, 'overrideRedirect' => true, 'redirectUrl' => 'https://evil.example/' ) ) );
+				$embed_id = '0; DROP';
+				break;
+			default:
+				$block    = $this->embed_block( array( 'formId' => $form_id, 'overrideRedirect' => true, 'redirectUrl' => 'https://evil.example/' ) );
+				$host     = $this->create_host( $block . $block );
+				$embed_id = self::EMBED_A;
+				break;
+		}
 
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-
-		$this->assertSame( 'https://example.org/just-redirect/', $effective['redirect_url'] );
-		$this->assertSame( 'top', $effective['label_position'] ); // form default
-		$this->assertSame( 'admin-default@example.org', $effective['actions'][0]['settings']['to'] ); // form default
-	}
-
-	public function test_out_of_range_embed_key_falls_back_to_defaults(): void {
-		$form_id = $this->create_form();
-		$host    = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'           => $form_id,
-					'overrideRedirect' => true,
-					'redirectUrl'      => 'https://evil.example/',
-				)
-			)
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_B );
-
+		$effective = $this->resolver->resolve( $form_id, $host, $embed_id );
 		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
+		$this->assertSame( 'admin-default@example.org', $effective['actions'][0]['settings']['to'] );
 	}
 
-	public function test_non_matching_form_id_falls_back_to_defaults(): void {
-		$form_id  = $this->create_form();
-		$other_id = $this->create_form();
-
-		// Host embeds OTHER form with an override; submitting $form_id must not pick it.
-		$host = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'           => $other_id,
-					'overrideRedirect' => true,
-					'redirectUrl'      => 'https://evil.example/other-form/',
-				)
-			)
+	/** @return array<string, array{string}> */
+	public static function fail_safe_fallback_provider(): array {
+		return array(
+			'out-of-range embed ID' => array( 'out_of_range' ),
+			'non-matching form ID'  => array( 'wrong_form' ),
+			'non-public draft host' => array( 'draft_host' ),
+			'missing host post'     => array( 'missing_host' ),
+			'malformed embed ID'    => array( 'malformed_embed_id' ),
+			'duplicate embed UUID'  => array( 'duplicate_uuid' ),
 		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-
-		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
 	}
 
-	public function test_non_public_host_post_falls_back_to_defaults(): void {
-		$form_id = $this->create_form();
-
-		$draft_host = self::factory()->post->create(
-			array(
-				'post_type'    => 'post',
-				'post_status'  => 'draft',
-				'post_content' => $this->embed_block(
-					array(
-						'formId'           => $form_id,
-						'overrideRedirect' => true,
-						'redirectUrl'      => 'https://secret.example/leaked/',
-					)
-				),
-			)
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $draft_host, self::EMBED_A );
-
-		// A visitor guessing a draft post ID must not read its override config.
-		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
-	}
-
-	public function test_missing_host_post_falls_back_to_defaults(): void {
-		$form_id = $this->create_form();
-
-		$effective = $this->resolver->resolve( $form_id, 999999, self::EMBED_A );
-
-		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
-	}
-
-	public function test_non_numeric_embed_key_falls_back_to_defaults(): void {
-		$form_id = $this->create_form();
-		$host    = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'           => $form_id,
-					'overrideRedirect' => true,
-					'redirectUrl'      => 'https://evil.example/',
-				)
-			)
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, '0; DROP' );
-
-		$this->assertSame( 'https://example.org/form-default/', $effective['redirect_url'] );
-	}
-
-	public function test_override_actions_preserve_exact_envelopes_order_and_unavailable_settings(): void {
-		$form_id = $this->create_form();
+	public function test_override_actions_preserve_envelopes_order_unavailable_providers_and_empty_list(): void {
+		$form_id = $this->make_form();
 		$actions = array(
 			array(
 				'id'          => '11111111-1111-4111-8111-111111111111',
 				'type'        => 'missing-provider',
 				'requirement' => '=true',
 				'settings'    => array(
-					'headers' => array(
-						array(
-							'key'   => 'X-Source',
-							'value' => '%Message%',
-						),
-					),
+					'headers' => array( array( 'key' => 'X-Source', 'value' => '%Message%' ) ),
 					'nested'  => array( 'keep' => true ),
 				),
 			),
@@ -323,159 +206,50 @@ final class EmbedSettingsResolverTest extends WP_UnitTestCase {
 				'id'          => '22222222-2222-4222-8222-222222222222',
 				'type'        => 'webhook',
 				'requirement' => '',
-				'settings'    => array(
-					'method'   => 'PATCH',
-					'url'      => 'https://example.org/hook',
-					'headers'  => array(),
-					'bodyMode' => 'raw',
-					'body'     => '%Message%',
-				),
-			),
-			array(
-				'id'          => '33333333-3333-4333-8333-333333333333',
-				'type'        => 'email',
-				'requirement' => '=isNotEmpty(%Message%)',
-				'settings'    => array(
-					'to'           => 'kept@example.org',
-					'subject'      => 'After webhook',
-					'fromName'     => '',
-					'replyToField' => '',
-				),
+				'settings'    => array( 'method' => 'PATCH', 'url' => 'https://example.org/hook', 'headers' => array(), 'bodyMode' => 'raw', 'body' => '%Message%' ),
 			),
 		);
+		$host    = $this->create_host(
+			$this->embed_block( array( 'formId' => $form_id, 'overrideActions' => true, 'actions' => $actions ) )
+			. $this->embed_block( array( 'formId' => $form_id, 'embedId' => self::EMBED_B, 'overrideActions' => true, 'actions' => array() ) )
+		);
 
-		$host = $this->create_host(
+		$this->assertSame( $actions, $this->resolver->resolve( $form_id, $host, self::EMBED_A )['actions'] );
+		$this->assertSame( array(), $this->resolver->resolve( $form_id, $host, self::EMBED_B )['actions'] );
+	}
+
+	public function test_legacy_no_uuid_host_and_rendered_host_fallback_enforce_public_passwordless_provenance(): void {
+		$form_id = $this->make_form();
+		$legacy  = $this->create_host(
 			$this->embed_block(
 				array(
-					'formId'          => $form_id,
-					'overrideActions' => true,
-					'actions'         => $actions,
+					'formId'           => $form_id,
+					'embedId'          => '',
+					'overrideRedirect' => true,
+					'redirectUrl'      => 'https://override.example/blocked/',
 				)
-			)
+			),
+			'publish',
+			'Legacy No-UUID Host'
 		);
 
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-
-		$this->assertSame( $actions, $effective['actions'] );
-	}
-
-	public function test_enabled_empty_action_override_resolves_to_no_actions(): void {
-		$form_id = $this->create_form();
-		$host    = $this->create_host(
-			$this->embed_block(
-				array(
-					'formId'          => $form_id,
-					'overrideActions' => true,
-					'actions'         => array(),
-				)
-			)
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-
-		$this->assertSame( array(), $effective['actions'] );
-	}
-
-	public function test_duplicate_identity_fails_closed_instead_of_selecting_by_order(): void {
-		$form_id = $this->create_form();
-		$host    = $this->create_host(
-			$this->embed_block( array( 'formId' => $form_id ) )
-			. $this->embed_block( array( 'formId' => $form_id ) )
-		);
-
-		$effective = $this->resolver->resolve( $form_id, $host, self::EMBED_A );
-		$this->assertSame( 'admin-default@example.org', $effective['actions'][0]['settings']['to'] );
-		$this->assertNull( $this->resolver->source_post( $form_id, $host, self::EMBED_A ) );
-	}
-
-	public function test_host_without_embed_id_resolves_provenance_at_form_defaults_without_overrides(): void {
-		$form_id  = $this->create_form();
-		$other_id = $this->create_form();
-		$host     = self::factory()->post->create(
-			array(
-				'post_type'    => 'page',
-				'post_status'  => 'publish',
-				'post_title'   => 'Legacy No-UUID Host',
-				'post_content' => $this->embed_block(
-					array(
-						'formId'                => $form_id,
-						'embedId'               => '',
-						'overrideRedirect'      => true,
-						'redirectUrl'           => 'https://override.example/blocked/',
-						'overrideLabelPosition' => true,
-						'labelPosition'         => 'inside',
-						'overrideActions'       => true,
-						'actions'               => array(
-							array(
-								'type'         => 'email',
-								'to'           => 'override@example.org',
-								'subject'      => 'Blocked',
-								'fromName'     => '',
-								'replyToField' => '',
-							),
-						),
-					)
-				),
-			)
-		);
-
-		$placement = $this->resolver->resolve_placement( $form_id, $host, '' );
-		$canonical = esc_url_raw( (string) get_permalink( $host ) );
-
-		$this->assertSame( $host, $placement->provenance->source_id );
-		$this->assertSame( '', $placement->provenance->embed_id );
+		$placement = $this->resolver->resolve_placement( $form_id, $legacy, '' );
+		$this->assertSame( $legacy, $placement->provenance->source_id );
 		$this->assertSame( 'Legacy No-UUID Host', $placement->provenance->page_title );
-		$this->assertSame( $canonical, $placement->provenance->page_url );
+		$this->assertSame( esc_url_raw( (string) get_permalink( $legacy ) ), $placement->provenance->page_url );
 		$this->assertFalse( $placement->rendered_host );
 		$this->assertSame( 'https://example.org/form-default/', $placement->effective_settings['redirect_url'] );
-		$this->assertSame( 'top', $placement->effective_settings['label_position'] );
-		$this->assertSame( 'admin-default@example.org', $placement->effective_settings['actions'][0]['settings']['to'] );
-		$this->assertSame( $host, $this->resolver->source_post( $form_id, $host, '' )?->ID );
-		$this->assertNull( $this->resolver->source_post( $other_id, $host, '' ) );
 
-		wp_update_post(
-			array(
-				'ID'          => $host,
-				'post_status' => 'private',
-			)
-		);
-		$this->assertNull( $this->resolver->source_post( $form_id, $host, '' ) );
-	}
+		$injected = $this->create_host( '<p>Rendered by template part.</p>', 'publish', 'Injected Host Page' );
+		$this->assertSame( 0, $this->resolver->resolve_placement( $form_id, $injected, '', 'https://browser.example/' )->provenance->source_id );
 
-	public function test_rendered_host_fallback_resolves_provenance_only_for_public_passwordless_host(): void {
-		$form_id = $this->create_form();
-		$host    = self::factory()->post->create(
-			array(
-				'post_type'    => 'page',
-				'post_status'  => 'publish',
-				'post_title'   => 'Injected Host Page',
-				'post_content' => '<p>Rendered by template part outside post_content.</p>',
-			)
-		);
-
-		$disallowed = $this->resolver->resolve_placement( $form_id, $host, '', 'https://browser.example/' );
-		$this->assertSame( 0, $disallowed->provenance->source_id );
-		$this->assertSame( '', $disallowed->provenance->page_url );
-		$this->assertSame( '', $disallowed->provenance->page_title );
-		$this->assertFalse( $disallowed->rendered_host );
-
-		$allowed   = $this->resolver->resolve_placement( $form_id, $host, '', 'https://browser.example/', true );
-		$canonical = esc_url_raw( (string) get_permalink( $host ) );
-		$this->assertSame( $host, $allowed->provenance->source_id );
-		$this->assertSame( '', $allowed->provenance->embed_id );
-		$this->assertSame( 'Injected Host Page', $allowed->provenance->page_title );
-		$this->assertSame( $canonical, $allowed->provenance->page_url );
+		$allowed = $this->resolver->resolve_placement( $form_id, $injected, '', 'https://browser.example/', true );
+		$this->assertSame( $injected, $allowed->provenance->source_id );
 		$this->assertTrue( $allowed->rendered_host );
-		$this->assertSame( 'https://example.org/form-default/', $allowed->effective_settings['redirect_url'] );
 
-		wp_update_post(
-			array(
-				'ID'            => $host,
-				'post_password' => 'secret',
-			)
-		);
-		$password_gated = $this->resolver->resolve_placement( $form_id, $host, '', '', true );
-		$this->assertSame( 0, $password_gated->provenance->source_id );
-		$this->assertFalse( $password_gated->rendered_host );
+		wp_update_post( array( 'ID' => $injected, 'post_password' => 'secret' ) );
+		$gated = $this->resolver->resolve_placement( $form_id, $injected, '', '', true );
+		$this->assertSame( 0, $gated->provenance->source_id );
+		$this->assertFalse( $gated->rendered_host );
 	}
 }

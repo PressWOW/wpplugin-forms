@@ -6,83 +6,73 @@
 
 import { inspectFormula } from '../../formulas/formula-engine';
 import { createFormulaVariables } from '../../formulas/formula-variables';
+import {
+	TEMPLATE_LIMITS,
+	templateSegments,
+} from '../../formulas/template-resolver';
 import { assignFieldKeys, isFieldBlock } from '../settings/field-key';
+import { hasInvalidControlChars, walkBlocks } from '../utils';
 
-const TEMPLATE_LENGTH = 20000;
-const TEMPLATE_SEGMENTS = 100;
-const CONTROL_CHARACTER_PATTERN =
-	/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
-const UNPAIRED_SURROGATE_PATTERN =
-	/[\ud800-\udbff](?![\udc00-\udfff])|(^|[^\ud800-\udbff])[\udc00-\udfff]/u;
+const CONDITION_MAX_LENGTH = 4096;
 
-const displayLabel = ( descriptor ) => {
-	const label =
-		typeof descriptor?.label === 'string' ? descriptor.label.trim() : '';
-	return label || descriptor.key;
+const clampBoundary = ( fields, beforeIndex ) =>
+	Number.isFinite( beforeIndex )
+		? Math.max( 0, Math.trunc( beforeIndex ) )
+		: fields.length;
+
+const validateSource = ( source, maxLength ) => {
+	if ( hasInvalidControlChars( source ) ) {
+		return 'formula_invalid_source';
+	}
+	if ( Array.from( source ).length > maxLength ) {
+		return 'formula_source_too_long';
+	}
+	return null;
 };
 
-/**
- * Build stable-key insertion choices from ordered descriptors.
- *
- * @param {Array<Object>} descriptors         Ordered field descriptors.
- * @param {Array<string>} reservedIdentifiers Labels owned by another source.
- * @param {Object}        options             Choice-scope options.
- * @return {Array<Object>} Formula picker choices.
- */
 export const formulaChoices = (
 	descriptors,
 	reservedIdentifiers = [],
 	options = {}
 ) => {
-	const fields = ( Array.isArray( descriptors ) ? descriptors : [] ).filter(
-		( descriptor ) =>
-			( options.includePasswords === true ||
-				descriptor?.inputType !== 'password' ) &&
-			typeof descriptor?.key === 'string' &&
-			descriptor.key.trim()
-	);
 	void reservedIdentifiers;
-
-	return fields.map( ( field ) => {
-		const key = field.key.trim();
-		const label = displayLabel( field );
-
-		return {
-			...field,
-			key,
-			value: key,
-			label,
-			source: field.source || 'field',
-			placeholder: `%${ key }%`,
-		};
-	} );
+	return ( Array.isArray( descriptors ) ? descriptors : [] )
+		.filter(
+			( field ) =>
+				( options.includePasswords === true ||
+					field?.inputType !== 'password' ) &&
+				typeof field?.key === 'string' &&
+				field.key.trim()
+		)
+		.map( ( field ) => {
+			const key = field.key.trim();
+			return {
+				...field,
+				key,
+				value: key,
+				label:
+					( typeof field.label === 'string'
+						? field.label.trim()
+						: '' ) || key,
+				source: field.source || 'field',
+				placeholder: `%${ key }%`,
+			};
+		} );
 };
 
-/**
- * Flatten the complete editor tree into formula field descriptors.
- *
- * @param {Array<Object>} blocks Top-level editor blocks.
- * @return {Array<Object>} Fields in full form document order.
- */
 export const orderedFieldDescriptors = ( blocks ) => {
 	const fields = [];
-	const walk = ( list ) =>
-		( Array.isArray( list ) ? list : [] ).forEach( ( block ) => {
-			if ( isFieldBlock( block?.name ) ) {
-				fields.push( {
-					clientId: block.clientId || '',
-					name: block.name,
-					label: block.attributes?.label || '',
-					inputType: block.attributes?.inputType || '',
-					fieldKey: block.attributes?.fieldKey || '',
-				} );
-			}
-			if ( block?.innerBlocks?.length ) {
-				walk( block.innerBlocks );
-			}
-		} );
-	walk( blocks );
-
+	walkBlocks( blocks, ( block ) => {
+		if ( isFieldBlock( block.name ) ) {
+			fields.push( {
+				clientId: block.clientId || '',
+				name: block.name,
+				label: block.attributes?.label || '',
+				inputType: block.attributes?.inputType || '',
+				fieldKey: block.attributes?.fieldKey || '',
+			} );
+		}
+	} );
 	const keys = assignFieldKeys( fields );
 	return fields.map( ( field, index ) => ( {
 		...field,
@@ -91,32 +81,6 @@ export const orderedFieldDescriptors = ( blocks ) => {
 	} ) );
 };
 
-/**
- * Return insertion choices for fields before the selected field.
- *
- * @param {Array<Object>} blocks          Complete editor block tree.
- * @param {string}        currentClientId Selected field client ID.
- * @return {Array<Object>} Preceding field choices.
- */
-export const precedingFieldChoices = ( blocks, currentClientId ) => {
-	const descriptors = orderedFieldDescriptors( blocks );
-	const currentIndex = descriptors.findIndex(
-		( field ) => field.clientId === currentClientId
-	);
-	return currentIndex < 0
-		? []
-		: fieldChoicesBeforeIndex( descriptors, currentIndex );
-};
-
-/**
- * Return insertion choices before an explicit exclusive boundary.
- *
- * @param {Array<Object>} descriptors         Ordered field descriptors.
- * @param {number}        beforeIndex         Exclusive document-order boundary.
- * @param {Array<string>} reservedIdentifiers Labels owned by another source.
- * @param {Object}        options             Choice-scope options.
- * @return {Array<Object>} Formula picker choices.
- */
 export const fieldChoicesBeforeIndex = (
 	descriptors,
 	beforeIndex,
@@ -124,266 +88,132 @@ export const fieldChoicesBeforeIndex = (
 	options = {}
 ) => {
 	const fields = Array.isArray( descriptors ) ? descriptors : [];
-	const boundary = Number.isFinite( beforeIndex )
-		? Math.max( 0, Math.trunc( beforeIndex ) )
-		: fields.length;
 	return formulaChoices(
-		fields.slice( 0, boundary ),
+		fields.slice( 0, clampBoundary( fields, beforeIndex ) ),
 		reservedIdentifiers,
 		options
 	);
 };
 
-const nonPasswordFormulaScope = ( descriptors, beforeIndex = Infinity ) => {
-	const fields = Array.isArray( descriptors ) ? descriptors : [];
-	const boundary = Number.isFinite( beforeIndex )
-		? Math.max( 0, Math.trunc( beforeIndex ) )
-		: fields.length;
-	return {
-		descriptors: fields.filter(
-			( descriptor ) => descriptor?.inputType !== 'password'
-		),
-		beforeIndex: fields
-			.slice( 0, boundary )
-			.filter( ( descriptor ) => descriptor?.inputType !== 'password' )
-			.length,
-	};
+export const precedingFieldChoices = ( blocks, currentClientId ) => {
+	const descriptors = orderedFieldDescriptors( blocks );
+	const index = descriptors.findIndex(
+		( field ) => field.clientId === currentClientId
+	);
+	return index < 0 ? [] : fieldChoicesBeforeIndex( descriptors, index );
 };
 
-/**
- * Return static diagnostics for an equals-prefixed boolean condition.
- *
- * Runtime evaluation remains authoritative for the final result type. This
- * helper intentionally reports only exact-source, syntax, and reference errors.
- *
- * @param {unknown}       source      Authored condition source.
- * @param {Array<Object>} descriptors Ordered field descriptors.
- * @param {number}        beforeIndex Exclusive document-order boundary.
- * @return {Array<{code: string, identifier?: string}>} Diagnostics.
- */
+const createNonPasswordResolver = ( descriptors, beforeIndex = Infinity ) => {
+	const fields = Array.isArray( descriptors ) ? descriptors : [];
+	const boundary = clampBoundary( fields, beforeIndex );
+	const nonPassword = [];
+	let scopedBoundary = 0;
+	fields.forEach( ( field, index ) => {
+		if ( field?.inputType !== 'password' ) {
+			nonPassword.push( field );
+			if ( index < boundary ) {
+				scopedBoundary += 1;
+			}
+		}
+	} );
+	return createFormulaVariables( nonPassword, new Map(), scopedBoundary );
+};
+
 export const conditionFormulaDiagnostics = (
 	source,
 	descriptors,
 	beforeIndex
 ) => {
-	if (
-		typeof source !== 'string' ||
-		CONTROL_CHARACTER_PATTERN.test( source ) ||
-		UNPAIRED_SURROGATE_PATTERN.test( source )
-	) {
-		return [ { code: 'formula_invalid_source' } ];
-	}
-	if ( Array.from( source ).length > 4096 ) {
-		return [ { code: 'formula_source_too_long' } ];
+	const sourceError = validateSource( source, CONDITION_MAX_LENGTH );
+	if ( sourceError ) {
+		return [ { code: sourceError } ];
 	}
 	if ( ! source.startsWith( '=' ) ) {
 		return [ { code: 'formula_syntax_error' } ];
 	}
-
 	const inspection = inspectFormula( source.slice( 1 ) );
 	if ( inspection.error ) {
 		return [ { code: inspection.error } ];
 	}
-	const scope = nonPasswordFormulaScope( descriptors, beforeIndex );
-	const resolver = createFormulaVariables(
-		scope.descriptors,
-		new Map(),
-		scope.beforeIndex
-	);
-	return resolver
+	return createNonPasswordResolver( descriptors, beforeIndex )
 		.canonicalizeDependencies( inspection.dependencies )
-		.errors.map( ( item ) => ( {
-			code: item.error,
-			identifier: item.identifier,
+		.errors.map( ( { error, identifier } ) => ( {
+			code: error,
+			identifier,
 		} ) );
 };
 
-const findFormulaEnd = ( source, start ) => {
-	let depth = 1;
-	let quote = null;
-	let escaped = false;
-	for ( let position = start; position < source.length; position += 1 ) {
-		const character = source[ position ];
-		if ( quote ) {
-			if ( escaped ) {
-				escaped = false;
-			} else if ( character === '\\' ) {
-				escaped = true;
-			} else if ( character === quote ) {
-				quote = null;
-			}
-			continue;
-		}
-		if ( character === "'" || character === '"' ) {
-			quote = character;
-		} else if ( character === '(' ) {
-			depth += 1;
-		} else if ( character === ')' ) {
-			depth -= 1;
-			if ( depth === 0 ) {
-				return position;
-			}
-		}
-	}
-	return -1;
-};
-
-const inspectAuthoredValue = ( source ) => {
-	if (
-		typeof source !== 'string' ||
-		CONTROL_CHARACTER_PATTERN.test( source ) ||
-		UNPAIRED_SURROGATE_PATTERN.test( source )
-	) {
-		return {
-			inspections: [],
-			placeholders: [],
-			error: 'formula_invalid_source',
-		};
-	}
-	if ( Array.from( source ).length > TEMPLATE_LENGTH ) {
-		return {
-			inspections: [],
-			placeholders: [],
-			error: 'formula_source_too_long',
-		};
-	}
-	if ( source.startsWith( '=' ) ) {
-		return {
-			inspections: [ inspectFormula( source.slice( 1 ) ) ],
-			placeholders: [],
-			error: null,
-		};
-	}
-
-	const inspections = [];
-	const placeholders = [];
-	let position = 0;
-	let segmentCount = 0;
-	let literalPending = false;
-	const pushDynamicSegment = () => {
-		if ( literalPending ) {
-			segmentCount += 1;
-			literalPending = false;
-		}
-		segmentCount += 1;
-		return segmentCount <= TEMPLATE_SEGMENTS;
-	};
-	while ( position < source.length ) {
-		if ( source.startsWith( '(=', position ) ) {
-			const end = findFormulaEnd( source, position + 2 );
-			if ( end === -1 ) {
-				return {
-					inspections,
-					placeholders,
-					error: 'formula_syntax_error',
-				};
-			}
-			if ( ! pushDynamicSegment() ) {
-				return {
-					inspections,
-					placeholders,
-					error: 'formula_too_many_segments',
-				};
-			}
-			inspections.push(
-				inspectFormula( source.slice( position + 2, end ) )
-			);
-			position = end + 1;
-			continue;
-		}
-		if ( source[ position ] === '%' ) {
-			const octet = source.slice( position + 1, position + 3 );
-			if ( /^[0-9a-f]{2}$/iu.test( octet ) ) {
-				literalPending = true;
-				position += 3;
-				continue;
-			}
-			const end = source.indexOf( '%', position + 1 );
-			if ( end !== -1 ) {
-				const identifier = source.slice( position + 1, end ).trim();
-				if ( identifier ) {
-					if ( ! pushDynamicSegment() ) {
-						return {
-							inspections,
-							placeholders,
-							error: 'formula_too_many_segments',
-						};
-					}
-					placeholders.push( identifier );
-					position = end + 1;
-					continue;
-				}
-			}
-		}
-		literalPending = true;
-		position += 1;
-	}
-	if ( literalPending ) {
-		segmentCount += 1;
-	}
-	if ( segmentCount > TEMPLATE_SEGMENTS ) {
-		return {
-			inspections,
-			placeholders,
-			error: 'formula_too_many_segments',
-		};
-	}
-
-	return { inspections, placeholders, error: null };
-};
-
-/**
- * Return non-blocking static diagnostics for an authored field default.
- *
- * @param {unknown}       source          Authored default value.
- * @param {Array<Object>} descriptors     Ordered field descriptors.
- * @param {string}        currentClientId Selected field client ID.
- * @return {Array<{code: string, identifier?: string}>} Diagnostics.
- */
 export const fieldFormulaDiagnostics = (
 	source,
 	descriptors,
-	currentClientId
+	currentClientId,
+	options = {}
 ) => {
-	const inspected = inspectAuthoredValue( source );
-	if ( inspected.error ) {
-		return [ { code: inspected.error } ];
+	const sourceError = validateSource(
+		source,
+		TEMPLATE_LIMITS.templateLength
+	);
+	if ( sourceError ) {
+		return [ { code: sourceError } ];
 	}
 
 	const fields = Array.isArray( descriptors ) ? descriptors : [];
 	const beforeIndex = fields.findIndex(
 		( field ) => field.clientId === currentClientId
 	);
+	const boundary = beforeIndex < 0 ? Infinity : beforeIndex;
+	const resolver = createNonPasswordResolver( fields, boundary );
+	const plainResolver =
+		options.allowSensitivePlaceholders === true
+			? createFormulaVariables( fields, new Map(), boundary )
+			: resolver;
+
+	let inspections = [];
+	const placeholders = [];
+	if ( source.startsWith( '=' ) ) {
+		inspections = [ inspectFormula( source.slice( 1 ) ) ];
+	} else {
+		let segments;
+		try {
+			segments = templateSegments( source, plainResolver );
+		} catch ( error ) {
+			return [ { code: error.code || 'formula_syntax_error' } ];
+		}
+		for ( const segment of segments ) {
+			if ( segment.type === 'formula' ) {
+				inspections.push( inspectFormula( segment.value ) );
+			} else if ( segment.type === 'placeholder' ) {
+				placeholders.push( segment.value );
+			}
+		}
+	}
+
+	const seen = new Set();
 	const diagnostics = [];
 	const add = ( code, identifier ) => {
-		const signature = `${ code }:${ identifier || '' }`;
-		if ( ! diagnostics.some( ( item ) => item.signature === signature ) ) {
-			diagnostics.push( { code, identifier, signature } );
+		const key = `${ code }:${ identifier || '' }`;
+		if ( ! seen.has( key ) ) {
+			seen.add( key );
+			diagnostics.push(
+				identifier === undefined ? { code } : { code, identifier }
+			);
 		}
 	};
-	const scope = nonPasswordFormulaScope(
-		fields,
-		beforeIndex < 0 ? Infinity : beforeIndex
-	);
-	const resolver = createFormulaVariables(
-		scope.descriptors,
-		new Map(),
-		scope.beforeIndex
-	);
-	inspected.inspections.forEach( ( inspection ) => {
+
+	for ( const inspection of inspections ) {
 		if ( inspection.error ) {
 			add( inspection.error );
-			return;
+		} else {
+			resolver
+				.canonicalizeDependencies( inspection.dependencies )
+				.errors.forEach( ( item ) =>
+					add( item.error, item.identifier )
+				);
 		}
-		const canonical = resolver.canonicalizeDependencies(
-			inspection.dependencies
-		);
-		canonical.errors.forEach( ( item ) =>
-			add( item.error, item.identifier )
-		);
-	} );
-	const plain = resolver.canonicalizeDependencies( inspected.placeholders );
-	plain.errors.forEach( ( item ) => add( item.error, item.identifier ) );
+	}
+	plainResolver
+		.canonicalizeDependencies( placeholders )
+		.errors.forEach( ( item ) => add( item.error, item.identifier ) );
 
-	return diagnostics.map( ( { signature, ...diagnostic } ) => diagnostic );
+	return diagnostics;
 };

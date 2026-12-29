@@ -1,10 +1,14 @@
 import { __, sprintf } from '@wordpress/i18n';
+import { walkBlocks } from '../utils';
 
 const CHOICE_BLOCKS = new Set( [
 	'pwforms/dropdown',
 	'pwforms/multiple-checkboxes',
 	'pwforms/radio-buttons',
 ] );
+
+export const INVALID_CHOICE_OPTION_TEXT_PATTERN =
+	/[<>\u0000-\u001f\u007f]|%[a-f0-9]{2}/i;
 
 export const normalizeChoiceOptionValue = ( value ) =>
 	String( value ?? '' )
@@ -16,58 +20,72 @@ export const normalizeChoiceOptionLabel = ( value ) =>
 		String( value ?? '' ).replace( /<[^>]*>/gu, ' ' )
 	);
 
-const safeIdPart = ( value ) =>
-	String( value || 'choice' ).replace( /[^A-Za-z0-9_-]/g, '-' );
+const controlIdFor = ( clientId, index, field ) =>
+	`pwforms-choice-${ String( clientId || 'choice' ).replace(
+		/[^A-Za-z0-9_-]/g,
+		'-'
+	) }-option-${ index + 1 }-${ field }`;
 
 export const choiceOptionValueControlId = ( clientId, index ) =>
-	`pwforms-choice-${ safeIdPart( clientId ) }-option-${ index + 1 }-value`;
-
+	controlIdFor( clientId, index, 'value' );
 export const choiceOptionValueErrorId = ( clientId, index ) =>
-	`${ choiceOptionValueControlId( clientId, index ) }-error`;
-
+	`${ controlIdFor( clientId, index, 'value' ) }-error`;
 export const choiceOptionLabelControlId = ( clientId, index ) =>
-	`pwforms-choice-${ safeIdPart( clientId ) }-option-${ index + 1 }-label`;
-
+	controlIdFor( clientId, index, 'label' );
 export const choiceOptionLabelErrorId = ( clientId, index ) =>
-	`${ choiceOptionLabelControlId( clientId, index ) }-error`;
+	`${ controlIdFor( clientId, index, 'label' ) }-error`;
 
-/**
- * Diagnose incomplete rows and duplicate submitted values without mutation.
- *
- * Every colliding row is reported, because fixing only one arbitrarily would
- * make the remaining row appear to be the owner of an identity the author did
- * not deliberately choose.
- *
- * @param {Array<Object>} options Authored choice options.
- * @return {{errors: Object, firstInvalidIndex: number, isValid: boolean}} Diagnostics.
- */
+const checkText = ( normalized, raw, emptyMsg ) => {
+	if ( ! normalized ) {
+		return emptyMsg;
+	}
+	return INVALID_CHOICE_OPTION_TEXT_PATTERN.test( raw )
+		? __(
+				'Remove angle brackets, control characters, and codes like %20.',
+				'presswow-forms'
+			)
+		: '';
+};
+
 export const diagnoseChoiceOptionValues = ( options ) => {
-	const source = Array.isArray( options ) ? options : [];
 	const positionsByValue = new Map();
 	const errors = {};
 	const fields = {};
 
-	source.forEach( ( option, index ) => {
-		const label = normalizeChoiceOptionLabel( option?.label );
-		if ( ! label ) {
-			fields[ index ] = {
-				label: __( 'Enter an option label.', 'presswow-forms' ),
-			};
-			errors[ index ] = fields[ index ].label;
-			return;
+	( Array.isArray( options ) ? options : [] ).forEach( ( option, index ) => {
+		const rawLabel = String( option?.label ?? '' ).replace(
+			/<br\s*\/?>/giu,
+			' '
+		);
+		const labelErr = checkText(
+			normalizeChoiceOptionValue( rawLabel ),
+			rawLabel,
+			__( 'Enter an option label.', 'presswow-forms' )
+		);
+		const rawValue = String( option?.value ?? '' );
+		const value = normalizeChoiceOptionValue( rawValue );
+		const valueErr = checkText(
+			value,
+			rawValue,
+			__( 'Enter an option value.', 'presswow-forms' )
+		);
+
+		if ( ! valueErr ) {
+			const list = positionsByValue.get( value );
+			if ( list ) {
+				list.push( index );
+			} else {
+				positionsByValue.set( value, [ index ] );
+			}
 		}
-		const value = normalizeChoiceOptionValue( option?.value );
-		if ( ! value ) {
+
+		if ( labelErr || valueErr ) {
 			fields[ index ] = {
-				value: __( 'Enter an option value.', 'presswow-forms' ),
+				...( labelErr && { label: labelErr } ),
+				...( valueErr && { value: valueErr } ),
 			};
-			errors[ index ] = fields[ index ].value;
-			return;
+			errors[ index ] = labelErr || valueErr;
 		}
-		positionsByValue.set( value, [
-			...( positionsByValue.get( value ) || [] ),
-			index,
-		] );
 	} );
 
 	positionsByValue.forEach( ( positions, value ) => {
@@ -75,9 +93,9 @@ export const diagnoseChoiceOptionValues = ( options ) => {
 			return;
 		}
 		positions.forEach( ( index ) => {
-			const otherPositions = positions
-				.filter( ( position ) => position !== index )
-				.map( ( position ) => position + 1 )
+			const others = positions
+				.filter( ( p ) => p !== index )
+				.map( ( p ) => p + 1 )
 				.join( ', ' );
 			const message = sprintf(
 				/* translators: 1: duplicate submitted value, 2: other option positions. */
@@ -86,70 +104,55 @@ export const diagnoseChoiceOptionValues = ( options ) => {
 					'presswow-forms'
 				),
 				value,
-				otherPositions
+				others
 			);
-			fields[ index ] = { value: message };
-			errors[ index ] = message;
+			fields[ index ] = { ...fields[ index ], value: message };
+			errors[ index ] = errors[ index ] || message;
 		} );
 	} );
-	const firstInvalidIndex = Object.keys( errors ).length
-		? Number( Object.keys( errors )[ 0 ] )
-		: -1;
+
+	const keys = Object.keys( errors );
+	const firstInvalidIndex = keys.length ? Number( keys[ 0 ] ) : -1;
+	let firstInvalidField = '';
+	if ( firstInvalidIndex >= 0 ) {
+		firstInvalidField = fields[ firstInvalidIndex ].label
+			? 'label'
+			: 'value';
+	}
 
 	return {
 		errors,
 		fields,
-		firstInvalidField:
-			-1 === firstInvalidIndex
-				? ''
-				: Object.keys( fields[ firstInvalidIndex ] )[ 0 ],
+		firstInvalidField,
 		firstInvalidIndex,
-		isValid: 0 === Object.keys( errors ).length,
+		isValid: keys.length === 0,
 	};
 };
 
-/**
- * Recursively collect invalid choice fields in Gutenberg document order.
- *
- * @param {Array<Object>} blocks Gutenberg block forest.
- * @return {Array<Object>} Ordered field diagnostics.
- */
 export const collectChoiceOptionDiagnostics = ( blocks ) => {
 	const diagnostics = [];
-	const visit = ( block ) => {
-		if ( CHOICE_BLOCKS.has( block?.name ) ) {
-			const result = diagnoseChoiceOptionValues(
-				block.attributes?.options
-			);
-			if ( ! result.isValid ) {
-				const firstIndex = result.firstInvalidIndex;
-				diagnostics.push( {
-					blockName: block.name,
-					clientId: String( block.clientId || '' ),
-					controlId: choiceOptionValueControlId(
-						block.clientId,
-						firstIndex
-					),
-					controlField: result.firstInvalidField,
-					firstInvalidIndex: firstIndex,
-					fieldLabel: String(
-						block.attributes?.label ||
-							__( 'Untitled choice field', 'presswow-forms' )
-					),
-					message: result.errors[ firstIndex ],
-				} );
-				if ( 'label' === result.firstInvalidField ) {
-					diagnostics[ diagnostics.length - 1 ].controlId =
-						choiceOptionLabelControlId(
-							block.clientId,
-							firstIndex
-						);
-				}
-			}
+	walkBlocks( blocks, ( block ) => {
+		if ( ! CHOICE_BLOCKS.has( block.name ) ) {
+			return;
 		}
-		( block?.innerBlocks || [] ).forEach( visit );
-	};
-
-	( Array.isArray( blocks ) ? blocks : [] ).forEach( visit );
+		const result = diagnoseChoiceOptionValues( block.attributes?.options );
+		if ( result.isValid ) {
+			return;
+		}
+		const idx = result.firstInvalidIndex;
+		const field = result.firstInvalidField === 'label' ? 'label' : 'value';
+		diagnostics.push( {
+			blockName: block.name,
+			clientId: String( block.clientId || '' ),
+			controlId: controlIdFor( block.clientId, idx, field ),
+			controlField: result.firstInvalidField,
+			firstInvalidIndex: idx,
+			fieldLabel: String(
+				block.attributes?.label ||
+					__( 'Untitled choice field', 'presswow-forms' )
+			),
+			message: result.errors[ idx ],
+		} );
+	} );
 	return diagnostics;
 };

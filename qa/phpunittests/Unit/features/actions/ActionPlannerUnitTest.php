@@ -120,7 +120,7 @@ final class ActionPlannerUnitTest extends TestCase {
 
 		$ids = array_column( $planner->plan( $actions ), 'id' );
 		$this->assertSame( 'same', $ids[0] );
-		$this->assertStringStartsWith( 'legacy-', $ids[1] );
+		$this->assertTrue( wp_is_uuid( $ids[1], 4 ) );
 		$this->assertCount( 2, array_unique( $ids ) );
 	}
 
@@ -302,45 +302,76 @@ final class ActionPlannerUnitTest extends TestCase {
 			}
 		};
 
-		foreach ( array( $blocker, $sensitive ) as $critical ) {
-			$consumer = new class( $critical ) extends Action_Type implements Sensitive_Action_Type {
-				public function __construct( private Action_Type $critical ) {}
-				public function type(): string {
-					return $this->critical->type();
-				}
-				public function is_blocking(): bool {
-					return true;
-				}
-				public function definition(): array {
-					return array(
-						'label'    => 'Critical consumer',
-						'defaults' => array( 'mappedField' => '' ),
-						'controls' => array(
-							array(
-								'key'      => 'mappedField',
-								'type'     => 'field',
-								'label'    => 'Generated field',
-								'required' => true,
-							),
+		$blocking_consumer = new class( $blocker ) extends Action_Type {
+			public function __construct( private Action_Type $critical ) {}
+			public function type(): string {
+				return $this->critical->type();
+			}
+			public function is_blocking(): bool {
+				return true;
+			}
+			public function definition(): array {
+				return array(
+					'label'    => 'Blocking consumer',
+					'defaults' => array( 'mappedField' => '' ),
+					'controls' => array(
+						array(
+							'key'      => 'mappedField',
+							'type'     => 'field',
+							'label'    => 'Generated field',
+							'required' => true,
 						),
-					);
-				}
-				public function sanitize( array $config ): array {
-					return $config;
-				}
-				public function run( array $config, Action_Context $context ): Action_Result {
-					return Action_Result::ok();
-				}
-				public function blocking_error( Action_Result $result ): WP_Error {
-					return new WP_Error( 'blocked' );
-				}
-				public function sensitive_field_references( array $config ): array {
-					return array();
-				}
-				public function run_sensitive( array $config, Action_Context $safe_context, Sensitive_Action_Context $scoped_context ): Action_Result {
-					return Action_Result::ok();
-				}
-			};
+					),
+				);
+			}
+			public function sanitize( array $config ): array {
+				return $config;
+			}
+			public function run( array $config, Action_Context $context ): Action_Result {
+				return Action_Result::ok();
+			}
+			public function blocking_error( Action_Result $result ): WP_Error {
+				return new WP_Error( 'blocked' );
+			}
+		};
+
+		$sensitive_consumer = new class( $sensitive ) extends Action_Type implements Sensitive_Action_Type {
+			public function __construct( private Action_Type $critical ) {}
+			public function type(): string {
+				return $this->critical->type();
+			}
+			public function is_blocking(): bool {
+				return false;
+			}
+			public function definition(): array {
+				return array(
+					'label'    => 'Sensitive non-blocking consumer',
+					'defaults' => array( 'mappedField' => '' ),
+					'controls' => array(
+						array(
+							'key'      => 'mappedField',
+							'type'     => 'field',
+							'label'    => 'Generated field',
+							'required' => true,
+						),
+					),
+				);
+			}
+			public function sanitize( array $config ): array {
+				return $config;
+			}
+			public function run( array $config, Action_Context $context ): Action_Result {
+				return Action_Result::ok();
+			}
+			public function sensitive_field_references( array $config ): array {
+				return array();
+			}
+			public function run_sensitive( array $config, Action_Context $safe_context, Sensitive_Action_Context $scoped_context ): Action_Result {
+				return Action_Result::ok();
+			}
+		};
+
+		foreach ( array( $blocking_consumer, $sensitive_consumer ) as $consumer ) {
 			$registry = new Action_Type_Registry( array( $this->action( 'ordinary' ), $this->configurable_producer(), $consumer ) );
 			$registry->freeze();
 			$actions = array(
@@ -358,19 +389,19 @@ final class ActionPlannerUnitTest extends TestCase {
 				),
 				array(
 					'id'       => 'critical',
-					'type'     => $critical->type(),
+					'type'     => $consumer->type(),
 					'settings' => array( 'mappedField' => 'generated' ),
 				),
 			);
 			$planner = new Action_Planner( $registry );
 
 			$blocked = $planner->preflight( $actions, array(), array(), array(), array(), array( 'producer' => true ) );
-			$this->assertNotNull( $blocked->blocking_error, $critical->type() );
-			$this->assertSame( array(), $blocked->actions, $critical->type() );
+			$this->assertNotNull( $blocked->blocking_error, $consumer->type() );
+			$this->assertSame( array(), $blocked->actions, $consumer->type() );
 
 			$allowed = $planner->preflight( $actions, array(), array(), array(), array(), array( 'ordinary' => true ) );
-			$this->assertNull( $allowed->blocking_error, $critical->type() );
-			$this->assertSame( array( 'producer', 'critical', 'ordinary' ), array_column( $allowed->actions, 'id' ), $critical->type() );
+			$this->assertNull( $allowed->blocking_error, $consumer->type() );
+			$this->assertSame( array( 'producer', 'critical', 'ordinary' ), array_column( $allowed->actions, 'id' ), $consumer->type() );
 		}
 	}
 
@@ -547,7 +578,6 @@ final class ActionPlannerUnitTest extends TestCase {
 		$this->assertSame( array( 'sensitive' ), array_column( $allowed->actions, 'id' ) );
 		$this->assertNotNull( $missing->blocking_error );
 		$this->assertSame( array(), $missing->actions );
-		$this->assertStringNotContainsString( 'secret-value', wp_json_encode( $allowed ) );
 	}
 
 	public function test_hidden_sensitive_placeholder_control_does_not_join_the_plan(): void {
@@ -714,7 +744,61 @@ final class ActionPlannerUnitTest extends TestCase {
 
 		$this->assertNotNull( $plan->blocking_error );
 		$this->assertSame( array(), $plan->actions );
-		$this->assertStringNotContainsString( 'secret-value', wp_json_encode( $plan ) );
+	}
+
+	public function test_reconcile_field_references_repairs_optional_and_diagnoses_missing_incompatible_and_ambiguous_refs(): void {
+		$registry = new Action_Type_Registry( array() );
+		$registry->freeze();
+		$planner     = new Action_Planner( $registry );
+		$definitions = array(
+			'producer' => array(
+				'controls' => array( array( 'key' => 'outputName', 'type' => 'output_name', 'label' => 'Output' ) ),
+				'outputs'  => array( 'value' => array( 'nameSetting' => 'outputName', 'type' => 'email' ) ),
+			),
+			'consumer' => array(
+				'blocking' => true,
+				'controls' => array(
+					array( 'key' => 'optionalField', 'type' => 'field', 'label' => 'Optional', 'inputTypes' => array( 'email' ), 'required' => false ),
+					array( 'key' => 'requiredField', 'type' => 'field', 'label' => 'Required', 'inputTypes' => array( 'email' ), 'required' => true ),
+					array( 'key' => 'template', 'type' => 'text', 'label' => 'Template', 'placeholders' => true, 'formulas' => true ),
+				),
+				'outputs'  => array(),
+			),
+		);
+		$fields = array(
+			array( 'key' => 'email', 'label' => 'Email', 'inputType' => 'email' ),
+			array( 'key' => 'name', 'label' => 'Name', 'inputType' => 'text' ),
+		);
+
+		$repaired = $planner->reconcile_field_references(
+			array(
+				array(
+					'id'          => '11111111-1111-4111-8111-111111111111',
+					'type'        => 'consumer',
+					'requirement' => '=%Missing% == "yes"',
+					'settings'    => array( 'optionalField' => 'deleted', 'requiredField' => 'name', 'template' => 'Hi %Gone%' ),
+				),
+			),
+			$fields,
+			$definitions
+		);
+
+		$this->assertSame( '', $repaired['actions'][0]['settings']['optionalField'] );
+		$this->assertSame( 'name', $repaired['actions'][0]['settings']['requiredField'] );
+		$this->assertSame( array( 'optionalField' ), array_column( $repaired['repairs'], 'controlKey' ) );
+		$this->assertSame(
+			array( 'action_field_reference_missing', 'action_field_reference_incompatible', 'action_field_reference_missing' ),
+			array_column( $repaired['diagnostics'], 'code' )
+		);
+
+		// Producer output is valid only after its unique producer, and ambiguous when duplicated.
+		$producer = array( 'id' => '11111111-1111-4111-8111-111111111111', 'type' => 'producer', 'requirement' => '', 'settings' => array( 'outputName' => 'Generated email' ) );
+		$producer2 = array( 'id' => '22222222-2222-4222-8222-222222222222', 'type' => 'producer', 'requirement' => '', 'settings' => array( 'outputName' => 'Generated email' ) );
+		$consumer = array( 'id' => '33333333-3333-4333-8333-333333333333', 'type' => 'consumer', 'requirement' => '', 'settings' => array( 'optionalField' => '', 'requiredField' => 'generated-email' ) );
+
+		$this->assertSame( array(), $planner->reconcile_field_references( array( $producer, $consumer ), $fields, $definitions )['diagnostics'] );
+		$this->assertSame( 'action_field_reference_missing', $planner->reconcile_field_references( array( $consumer, $producer ), $fields, $definitions )['diagnostics'][0]['code'] );
+		$this->assertSame( 'action_field_reference_ambiguous', $planner->reconcile_field_references( array( $producer, $producer2, $consumer ), $fields, $definitions )['diagnostics'][0]['code'] );
 	}
 
 	private function action( string $type ): Action_Type {

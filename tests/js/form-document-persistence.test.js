@@ -1,92 +1,56 @@
-/**
- * Gutenberg history contract for automatic form-document reconciliation.
- *
- * @package
- */
-
 const React = require( 'react' );
-const { act } = React;
-const { createRoot } = require( 'react-dom/client' );
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-const mockUpdateBlockAttributes = jest.fn();
-const mockMarkNextChangeAsNotPersistent = jest.fn();
-const mockRegisterPlugin = jest.fn();
-let mockBlocks = [];
-let mockHasEditorUndo = false;
-let mockHasEditorRedo = false;
-
-jest.mock(
-	'@wordpress/data',
-	() => ( {
-		useDispatch: () => ( {
-			updateBlockAttributes: mockUpdateBlockAttributes,
-			__unstableMarkNextChangeAsNotPersistent:
-				mockMarkNextChangeAsNotPersistent,
-		} ),
-		useSelect: ( selector ) =>
-			selector( ( store ) => {
-				if ( store === 'core/editor' ) {
-					return {
-						getCurrentPostType: () => 'pwforms_form',
-						hasEditorUndo: () => mockHasEditorUndo,
-						hasEditorRedo: () => mockHasEditorRedo,
-					};
-				}
-				return { getBlocks: () => mockBlocks };
-			} ),
-	} ),
-	{ virtual: true }
-);
-jest.mock(
-	'@wordpress/plugins',
-	() => ( { registerPlugin: mockRegisterPlugin } ),
-	{ virtual: true }
-);
+const data = require( '@wordpress/data' );
+const { registerPlugin } = require( '@wordpress/plugins' );
+const { mount } = require( './helpers/render-react' );
 
 require( '../../src/js/editor/field-keys/persist-field-keys' );
-const StableFieldIdentities = mockRegisterPlugin.mock.calls[ 0 ][ 1 ].render;
+const StableFieldIdentities = registerPlugin.mock.calls[ 0 ][ 1 ].render;
+
+const pageBlock = ( clientId ) => ( {
+	clientId,
+	name: 'pwforms/page',
+	attributes: {},
+	innerBlocks: [],
+} );
 
 describe( 'form document persistence history', () => {
-	let container;
-	let root;
+	let mockBlocks;
+	let hasEditorUndo;
+	let hasEditorRedo;
+	let updateBlockAttributes;
+	let markNotPersistent;
 
 	beforeEach( () => {
 		mockBlocks = [];
-		mockHasEditorUndo = false;
-		mockHasEditorRedo = false;
-		mockUpdateBlockAttributes.mockReset();
-		mockMarkNextChangeAsNotPersistent.mockReset();
-		container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		root = createRoot( container );
-	} );
-
-	afterEach( () => {
-		act( () => root.unmount() );
-		container.remove();
+		hasEditorUndo = false;
+		hasEditorRedo = false;
+		updateBlockAttributes = jest.fn();
+		markNotPersistent = jest.fn();
+		data.__setStores( {
+			'core/block-editor': { getBlocks: () => mockBlocks },
+			'core/editor': {
+				getCurrentPostType: () => 'pwforms_form',
+				hasEditorUndo: () => hasEditorUndo,
+				hasEditorRedo: () => hasEditorRedo,
+			},
+		} );
+		data.__setDispatchers( {
+			'core/block-editor': {
+				updateBlockAttributes,
+				__unstableMarkNextChangeAsNotPersistent: markNotPersistent,
+			},
+		} );
 	} );
 
 	it( 'uses history ignore during initial hydration without undo history', () => {
-		mockBlocks = [
-			{
-				clientId: 'page',
-				name: 'pwforms/page',
-				attributes: {},
-				innerBlocks: [],
-			},
-		];
+		mockBlocks = [ pageBlock( 'page' ) ];
+		mount( React.createElement( StableFieldIdentities ) );
 
-		act( () =>
-			root.render( React.createElement( StableFieldIdentities ) )
-		);
-
-		expect( mockMarkNextChangeAsNotPersistent ).toHaveBeenCalledTimes( 1 );
-		expect( mockMarkNextChangeAsNotPersistent ).toHaveBeenCalledWith( {
+		expect( markNotPersistent ).toHaveBeenCalledTimes( 1 );
+		expect( markNotPersistent ).toHaveBeenCalledWith( {
 			history: 'ignore',
 		} );
-		expect( mockUpdateBlockAttributes ).toHaveBeenCalledWith(
+		expect( updateBlockAttributes ).toHaveBeenCalledWith(
 			[ 'page' ],
 			{ page: { pageIndex: 0 } },
 			{ uniqueByBlock: true }
@@ -94,40 +58,15 @@ describe( 'form document persistence history', () => {
 	} );
 
 	it( 'uses history ignore when redo history exists and merges during authored edits', () => {
-		mockHasEditorUndo = true;
-		mockHasEditorRedo = false;
-		mockBlocks = [
-			{
-				clientId: 'page-merge',
-				name: 'pwforms/page',
-				attributes: {},
-				innerBlocks: [],
-			},
-		];
+		hasEditorUndo = true;
+		mockBlocks = [ pageBlock( 'page-merge' ) ];
+		const view = mount( React.createElement( StableFieldIdentities ) );
+		expect( markNotPersistent ).toHaveBeenLastCalledWith( undefined );
 
-		act( () =>
-			root.render( React.createElement( StableFieldIdentities ) )
-		);
-
-		expect( mockMarkNextChangeAsNotPersistent ).toHaveBeenLastCalledWith(
-			undefined
-		);
-
-		mockHasEditorRedo = true;
-		mockBlocks = [
-			{
-				clientId: 'page-redo',
-				name: 'pwforms/page',
-				attributes: {},
-				innerBlocks: [],
-			},
-		];
-
-		act( () =>
-			root.render( React.createElement( StableFieldIdentities ) )
-		);
-
-		expect( mockMarkNextChangeAsNotPersistent ).toHaveBeenLastCalledWith( {
+		hasEditorRedo = true;
+		mockBlocks = [ pageBlock( 'page-redo' ) ];
+		view.rerender( React.createElement( StableFieldIdentities ) );
+		expect( markNotPersistent ).toHaveBeenLastCalledWith( {
 			history: 'ignore',
 		} );
 	} );

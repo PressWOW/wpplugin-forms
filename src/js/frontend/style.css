@@ -1,73 +1,48 @@
 /**
  * PressWOW Forms — frontend baseline.
  *
- * PressWOW Forms owns structure, interaction states, and accessible validation.
- * Labels and buttons inherit theme and WordPress styles. Native controls
- * receive zero-specificity visual fallbacks so ordinary theme selectors win.
- * See docs/04-theming.md for the public CSS contract.
+ * Shared field and control defaults live in `../shared/controls.css` with zero
+ * specificity so theme selectors win. See docs/04-theming.md.
  */
 
 @import "../shared/tokens.css";
+@import "../shared/controls.css";
 
 .pwforms-form,
 .pwforms-form * {
 	box-sizing: border-box;
 }
 
-.pwforms-form {
-	display: grid;
-	gap: var(--pwforms-field-gap);
-	margin: 1.5rem 0;
-}
-
-.pwforms-form[hidden] {
-	display: none;
-}
-
-.pwforms-form__content {
-	display: grid;
-	gap: var(--pwforms-field-gap);
-}
-
+.pwforms-form,
+.pwforms-form__content,
 .pwforms-page__content {
 	display: grid;
 	gap: var(--pwforms-field-gap);
 }
 
-.pwforms-form__content[hidden] {
+.pwforms-form {
+	margin: 1.5rem 0;
+}
+
+.pwforms-form[hidden],
+.pwforms-form__content[hidden],
+.pwforms-page[hidden],
+.pwforms-field[hidden],
+.pwforms-field__error[hidden],
+.pwforms-form__message:empty,
+.pwforms-form__validation-message:empty {
 	display: none;
 }
 
-/* Fields ----------------------------------------------------------------- */
-.pwforms-field {
-	display: grid;
-	gap: var(--pwforms-label-gap);
-	margin: 0;
+.pwforms-page {
+	margin-block: 0;
 }
 
-.pwforms-field[hidden] {
-	display: none;
+.pwforms-page + .pwforms-page {
+	margin-block-start: 2rem;
 }
 
-/*
- * Neutral control fallback. `:where()` keeps specificity at zero, so a theme
- * rule targeting the element or plugin class wins regardless of load order.
- */
-:where(.pwforms-field__control) {
-	-webkit-appearance: none;
-	appearance: none;
-	width: 100%;
-	min-height: var(--pwforms-control-min-height);
-	margin: 0;
-	background: var(--pwforms-control-bg);
-	color: var(--pwforms-control-color);
-	border: var(--pwforms-control-border);
-	border-radius: var(--pwforms-control-radius);
-	padding: var(--pwforms-control-padding);
-	font: inherit;
-	transition: border-color 0.12s ease, box-shadow 0.12s ease;
-}
-
+/* Currency wrapper ------------------------------------------------------- */
 .pwforms-field__currency-control {
 	display: flex;
 	align-items: center;
@@ -84,11 +59,7 @@
 	flex: 0 0 auto;
 }
 
-:where(textarea.pwforms-field__control) {
-	min-height: var(--pwforms-textarea-min-height);
-	resize: vertical;
-}
-
+/* Interactive states (zero-specificity fallbacks) ------------------------ */
 :where(.pwforms-field__control)::placeholder {
 	color: var(--pwforms-placeholder-color);
 	opacity: 1;
@@ -98,15 +69,7 @@
 	border-color: color-mix(in srgb, var(--pwforms-control-border-color) 60%, var(--pwforms-control-color));
 }
 
-/* Accent focus halo, keyboard-visible. The outline is kept for forced-colors /
- * high-contrast mode where box-shadow is dropped. */
-:where(.pwforms-field__control):focus {
-	border-color: var(--pwforms-focus-color);
-	box-shadow: var(--pwforms-focus-ring);
-	outline: 2px solid transparent;
-	outline-offset: var(--pwforms-focus-offset);
-}
-
+:where(.pwforms-field__control):focus,
 :where(.pwforms-field__control):focus-visible {
 	border-color: var(--pwforms-focus-color);
 	box-shadow: var(--pwforms-focus-ring);
@@ -114,33 +77,10 @@
 	outline-offset: var(--pwforms-focus-offset);
 }
 
-/* Styled <select>: same box as inputs plus a custom chevron so the native
- * arrow doesn't clash. `appearance:none` is set on the shared control box; the
- * chevron
- * is drawn directly on the <select> as a background SVG, positioned on the
- * inline-end of the control via `background-position: right center` — so it
- * stays pinned to the select regardless of a label above or an error line below
- * it. `padding-inline-end` reserves room so the selected text never collides
- * with it. The chevron's stroke matches the default control color.
- *
- * A theme can recolor the chevron through `--pwforms-select-chevron-color` by
- * restyling the select's background (the token is the documented hook); the
- * default baseline keeps the robust, perfectly-positioned background SVG. */
-:where(select.pwforms-field__control) {
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20' fill='none' stroke='%23333' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5 10 12.5 15 7.5'/%3E%3C/svg%3E");
-	background-repeat: no-repeat;
-	background-position: right 0.75rem center;
-	background-size: 1.125rem;
-	padding-inline-end: 2.5rem;
-	cursor: pointer;
-}
-
-:where(select.pwforms-field__control):dir(rtl) {
-	background-position: left 0.75rem center;
-}
-
-/* Invalid-control treatment (set by the plugin's accessible validation). */
-.pwforms-field__control[aria-invalid="true"] {
+/* Invalid-control treatment ---------------------------------------------- */
+.pwforms-field__control[aria-invalid="true"],
+.pwforms-field--multiple-checkboxes[aria-invalid="true"],
+.pwforms-field--radio-buttons[aria-invalid="true"] {
 	border-color: var(--pwforms-error-color);
 }
 
@@ -169,65 +109,13 @@
 	padding-inline-start: 0.125rem;
 }
 
-.pwforms-field__error[hidden] {
-	display: none;
-}
-
 .pwforms-field__required {
 	color: var(--pwforms-required-color);
 	font-weight: 600;
 	margin-inline-start: 0.125rem;
 }
 
-/* Choice groups ---------------------------------------------------------- *
- * Render as <fieldset>. Reset the browser-default border/margin/padding (so the
- * legend never straddles a default border), then give them a consistent,
- * token-driven box that matches the other fields. The legend is styled as a
- * field label via the label tokens. */
-.pwforms-field--multiple-checkboxes,
-.pwforms-field--radio-buttons {
-	margin: 0;
-	min-inline-size: 0;
-	row-gap: var(--pwforms-group-gap);
-}
-
-:where(.pwforms-field--multiple-checkboxes),
-:where(.pwforms-field--radio-buttons) {
-	background: var(--pwforms-group-bg);
-	border: var(--pwforms-group-border);
-	border-radius: var(--pwforms-group-radius);
-	padding: var(--pwforms-group-padding);
-}
-
-.pwforms-field--multiple-checkboxes[aria-invalid="true"],
-.pwforms-field--radio-buttons[aria-invalid="true"] {
-	border-color: var(--pwforms-error-color);
-}
-
-.pwforms-field--multiple-checkboxes > .pwforms-field__label,
-.pwforms-field--radio-buttons > .pwforms-field__label {
-	float: none;
-	margin-bottom: var(--pwforms-label-gap);
-	padding: 0;
-	width: 100%;
-}
-
-/* Options wrapper inside a choice-group fieldset. A grid stacks the individual
- * choices with a consistent row gap and lets the fieldset itself become a
- * two-track grid (legend + choices) in left-label mode (point 12b). */
-.pwforms-field__choices {
-	display: grid;
-	row-gap: var(--pwforms-choice-gap);
-}
-
-.pwforms-field__choice,
-.pwforms-field--single-checkbox {
-	align-items: center;
-	display: flex;
-	gap: var(--pwforms-choice-gap);
-	line-height: 1.4;
-}
-
+/* Choice interaction states ---------------------------------------------- */
 .pwforms-field--single-checkbox {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr);
@@ -235,22 +123,6 @@
 
 .pwforms-field--single-checkbox > .pwforms-field__error {
 	grid-column: 1 / -1;
-}
-
-/* Native checkbox/radio: size them up to read intentionally and tint the
- * checked state with the accent. `accent-color` is widely supported and lets
- * the native control keep its accessible focus + checked semantics. */
-:where(
-	.pwforms-field__choice input[type="checkbox"],
-	.pwforms-field__choice input[type="radio"],
-	.pwforms-field--single-checkbox input[type="checkbox"]
-) {
-	flex: 0 0 auto;
-	width: var(--pwforms-choice-control-size);
-	height: var(--pwforms-choice-control-size);
-	margin: 0;
-	accent-color: var(--pwforms-accent);
-	cursor: pointer;
 }
 
 :where(
@@ -268,116 +140,19 @@
 	cursor: pointer;
 }
 
-/* Visually hidden labels keep accessibility for the `inside` label position. */
-.pwforms-field__label--screen-reader {
-	border: 0;
-	clip-path: inset(50%);
-	height: 1px;
-	margin: -1px;
-	overflow: hidden;
-	padding: 0;
-	position: absolute;
-	width: 1px;
-	overflow-wrap: normal;
-}
-
-/* Label position — left: two-column grid -------------------------------- *
- * Every field row shares the SAME fixed label column (`--pwforms-label-col`) so
- * all controls line up on one vertical edge — the defining trait of a tidy
- * two-column form. Short labels sit close to that edge; long labels wrap inside
- * the column rather than stranding a gutter. A fixed `--pwforms-label-col-gap`
- * separates the two columns. The label gets a small top padding so it optically
- * aligns with the control's first text line, not the control's top border. The
- * single-checkbox keeps its own inline layout; every other field — including
- * the choice-group fieldsets — joins the grid. */
-.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox),
-.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) {
-	align-items: start;
-	grid-template-columns: var(--pwforms-label-col) minmax(0, 1fr);
-	column-gap: var(--pwforms-label-col-gap);
-}
-
-.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label,
-.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
-	padding-top: calc(( var(--pwforms-control-min-height) - 1.35em ) / 2);
-}
-
-/* The per-field error node spans both columns so it reads as a full-width line
- * below the control rather than squeezing into the label column. */
-.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__error,
-.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__error {
+/* Label position — frontend error placement & top/inside overrides ------- */
+:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field:not(.pwforms-field--single-checkbox), .pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__error {
 	grid-column: 2;
 }
 
-/* Choice-group fieldsets in left mode: the legend sits in the label column and
- * the options wrapper in the control column, so a radio / checkbox group's
- * label aligns with the text-field labels above and below it. A `<fieldset>`
- * legend is
- * placed explicitly because the legend's intrinsic box behaviour is unreliable
- * as an implicit grid item across browsers.
- *
- * The boxed-fieldset chrome (border, background, inline padding) is dropped in
- * left mode so the legend lines up exactly with the un-boxed text-field labels;
- * the box is a top/inside-mode treatment. */
-.pwforms-form--label-left .pwforms-field--multiple-checkboxes,
-.pwforms-form--label-left .pwforms-field--radio-buttons,
-.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes,
-.pwforms-form-columns--label-left .pwforms-field--radio-buttons {
-	border: 0;
-	background: transparent;
-	padding: 0;
-}
-
-/* Choice-group labels intentionally follow the shared left-label rule. */
-/* stylelint-disable no-descending-specificity -- Intentional cascade. */
-.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__label,
-.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__label,
-.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__label,
-.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__label {
-	grid-column: 1;
-	margin-bottom: 0;
-}
-/* stylelint-enable no-descending-specificity */
-
-.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__choices,
-.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__choices,
-.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__choices,
-.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__choices {
-	grid-column: 2;
-}
-
-/* Choice-group errors intentionally follow the shared left-label placement. */
-/* stylelint-disable no-descending-specificity -- Intentional cascade. */
-.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__error,
-.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__error,
-.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__error,
-.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__error {
-	grid-column: 2;
-}
-/* stylelint-enable no-descending-specificity */
-
-/* Label position — top / inside: single-column grid (label stacked above
- * control). Targets BOTH the form-level wrapper and the Form Columns override
- * wrapper so the two class families stay in lockstep. Choice-group fieldsets
- * are already single-column, so only the non-choice rows need the explicit
- * single column. */
-.pwforms-form--label-top .pwforms-field:not(.pwforms-field--single-checkbox),
-.pwforms-form--label-inside .pwforms-field:not(.pwforms-field--single-checkbox),
-.pwforms-form-columns--label-top .pwforms-field:not(.pwforms-field--single-checkbox),
-.pwforms-form-columns--label-inside .pwforms-field:not(.pwforms-field--single-checkbox) {
+:is(.pwforms-form--label-top, .pwforms-form--label-inside, .pwforms-form-columns--label-top, .pwforms-form-columns--label-inside) .pwforms-field:not(.pwforms-field--single-checkbox) {
 	grid-template-columns: 1fr;
 }
 
-/* Messages — render success and error states as intentional cards (padding, a
- * token-driven background and an accent border), never as a bare hairline. */
+/* Messages — success and error cards ------------------------------------- */
 .pwforms-form__message,
 .pwforms-form__validation-message {
 	margin: 0;
-}
-
-.pwforms-form__message:empty,
-.pwforms-form__validation-message:empty {
-	display: none;
 }
 
 .pwforms-form__message.is-error,
@@ -440,9 +215,7 @@
 	outline-offset: 2px;
 }
 
-/* Multi-page progress / step indicator. Reads as a small, tasteful caption
- * above the page (used by the embed preview badge and the front-end
- * "Step X of N"). */
+/* Multi-page progress / step indicator ----------------------------------- */
 .pwforms-form__page-badge,
 .pwforms-form__progress {
 	margin: 0 0 var(--pwforms-label-gap);
@@ -472,51 +245,7 @@
 
 @media (max-width: 781px) {
 
-	.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox),
-	.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) {
-		grid-template-columns: 1fr;
-		column-gap: 0;
-	}
-
-	.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label,
-	.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
-		max-width: none;
-		padding-top: 0;
-	}
-
-	.pwforms-form--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__error,
-	.pwforms-form-columns--label-left .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__error {
+	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field:not(.pwforms-field--single-checkbox), .pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__error {
 		grid-column: 1;
 	}
-
-	/* Collapse the choice-group legend + options back to a single stacked column
-	 * on narrow viewports, matching the other fields. Choice labels follow the
-	 * shared responsive left-label rule. */
-	/* stylelint-disable no-descending-specificity -- Intentional cascade. */
-	.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__label,
-	.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__label,
-	.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__label,
-	.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__label {
-		grid-column: 1;
-		margin-bottom: var(--pwforms-label-gap);
-	}
-	/* stylelint-enable no-descending-specificity */
-
-	.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__choices,
-	.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__choices,
-	.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__choices,
-	.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__choices {
-		grid-column: 1;
-	}
-
-	/* Narrow-screen choice errors follow the shared responsive left-label rule. */
-	/* stylelint-disable no-descending-specificity -- Intentional cascade. */
-	.pwforms-form--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__error,
-	.pwforms-form--label-left .pwforms-field--radio-buttons > .pwforms-field__error,
-	.pwforms-form-columns--label-left .pwforms-field--multiple-checkboxes > .pwforms-field__error,
-	.pwforms-form-columns--label-left .pwforms-field--radio-buttons > .pwforms-field__error {
-		grid-column: 1;
-	}
-	/* stylelint-enable no-descending-specificity */
-
 }

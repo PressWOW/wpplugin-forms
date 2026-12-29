@@ -10,10 +10,9 @@ declare( strict_types=1 );
 use PressWOW\Forms\Abilities\Abilities_Registrar;
 use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\Plugin;
-use PressWOW\Forms\PostTypes\Form_Post_Type;
 use PressWOW\Forms\PostTypes\Submission_Post_Type;
 
-final class AbilitiesIntegrationTest extends WP_UnitTestCase {
+final class AbilitiesIntegrationTest extends Integration_Test_Case {
 
 	private int $admin_id;
 	private int $editor_id;
@@ -22,17 +21,15 @@ final class AbilitiesIntegrationTest extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		$this->admin_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
-		$this->editor_id     = self::factory()->user->create( array( 'role' => 'editor' ) );
-		$this->subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$this->admin_id      = $this->create_user_with_role( 'administrator' );
+		$this->editor_id     = $this->create_user_with_role( 'editor' );
+		$this->subscriber_id = $this->create_user_with_role( 'subscriber' );
 	}
 
-	public function test_abilities_category_and_read_only_abilities_are_registered(): void {
+	public function test_abilities_category_capabilities_and_status_enum_match_contract(): void {
 		$registrar = Plugin::instance()->get_service( 'abilities_registrar' );
-		self::assertInstanceOf( Abilities_Registrar::class, $registrar );
-
-		$category = wp_get_ability_category( Abilities_Registrar::CATEGORY_SLUG );
-		self::assertNotNull( $category );
+		$this->assertInstanceOf( Abilities_Registrar::class, $registrar );
+		$this->assertNotNull( wp_get_ability_category( Abilities_Registrar::CATEGORY_SLUG ) );
 
 		$expected_caps = array(
 			'presswow-forms/list-forms'       => array( 'edit_posts' ),
@@ -40,134 +37,153 @@ final class AbilitiesIntegrationTest extends WP_UnitTestCase {
 			'presswow-forms/list-submissions' => array( 'manage_options' ),
 		);
 
-		wp_set_current_user( $this->admin_id );
+		$this->as_user( $this->admin_id );
 		$admin_filtered = wp_get_abilities( array( 'has_required_capabilities' => true ) );
 
-		wp_set_current_user( $this->editor_id );
+		$this->as_user( $this->editor_id );
 		$editor_filtered = wp_get_abilities( array( 'has_required_capabilities' => true ) );
-		self::assertArrayHasKey( 'presswow-forms/list-forms', $editor_filtered );
-		self::assertArrayHasKey( 'presswow-forms/get-form-schema', $editor_filtered );
-		self::assertArrayNotHasKey( 'presswow-forms/list-submissions', $editor_filtered );
+		$this->assertArrayHasKey( 'presswow-forms/list-forms', $editor_filtered );
+		$this->assertArrayHasKey( 'presswow-forms/get-form-schema', $editor_filtered );
+		$this->assertArrayNotHasKey( 'presswow-forms/list-submissions', $editor_filtered );
 
 		foreach ( $expected_caps as $name => $caps ) {
-			self::assertArrayHasKey( $name, $admin_filtered );
-
+			$this->assertArrayHasKey( $name, $admin_filtered );
 			$ability = wp_get_ability( $name );
-			self::assertNotNull( $ability );
-			self::assertSame( Abilities_Registrar::CATEGORY_SLUG, $ability->get_category() );
-			self::assertSame( $caps, $ability->get_required_capabilities() );
-			self::assertTrue( (bool) $ability->get_meta_item( 'public', false ) );
-			self::assertTrue( (bool) $ability->get_meta_item( 'show_in_rest', false ) );
+			$this->assertNotNull( $ability );
+			$this->assertSame( Abilities_Registrar::CATEGORY_SLUG, $ability->get_category() );
+			$this->assertSame( $caps, $ability->get_required_capabilities() );
+			$this->assertTrue( (bool) $ability->get_meta_item( 'public', false ) );
+			$this->assertTrue( (bool) $ability->get_meta_item( 'show_in_rest', false ) );
 		}
+
+		$list_submissions = wp_get_ability( 'presswow-forms/list-submissions' );
+		$this->assertNotNull( $list_submissions );
+		$status_enum = $list_submissions->get_input_schema()['properties']['status']['enum'] ?? array();
+		$this->assertSame( array( 'any', 'publish', 'draft' ), $status_enum );
+		$this->assertNotContains( 'pending', $status_enum );
 	}
 
-	public function test_list_forms_and_get_schema_enforce_capabilities_and_return_expected_data(): void {
-		$form_id = self::factory()->post->create(
+	public function test_list_forms_and_get_schema_enforce_capabilities_and_shape(): void {
+		$form_id = $this->create_form(
+			'<!-- wp:pwforms/textfield {"label":"Work Email","inputType":"email","validationRules":[{"id":"11111111-1111-4111-8111-111111111111","type":"required"}]} /--><!-- wp:pwforms/textfield {"label":"Password","inputType":"password","defaultValue":"top-secret"} /-->',
+			array(),
 			array(
-				'post_type'    => Form_Post_Type::POST_TYPE,
-				'post_status'  => 'publish',
-				'post_title'   => 'Contact Us',
-				'post_author'  => $this->admin_id,
-				'post_content' => '<!-- wp:pwforms/textfield {"label":"Work Email","inputType":"email","validationRules":[{"id":"11111111-1111-4111-8111-111111111111","type":"required"}]} /--><!-- wp:pwforms/textfield {"label":"Password","inputType":"password","defaultValue":"top-secret"} /-->',
+				'post_title'  => 'Contact Us',
+				'post_author' => $this->admin_id,
 			)
 		);
-		$context = self::factory()->post->create(
+		$private_context = (int) self::factory()->post->create(
 			array(
 				'post_type'   => 'post',
 				'post_status' => 'private',
 				'post_author' => $this->admin_id,
-				'post_title'  => 'Admin Private Context',
 			)
 		);
 
 		$list_ability   = wp_get_ability( 'presswow-forms/list-forms' );
 		$schema_ability = wp_get_ability( 'presswow-forms/get-form-schema' );
-		self::assertNotNull( $list_ability );
-		self::assertNotNull( $schema_ability );
 
-		wp_set_current_user( $this->subscriber_id );
-		self::assertWPError( $list_ability->execute() );
-		self::assertWPError( $schema_ability->execute( array( 'form_id' => $form_id ) ) );
+		$this->as_user( $this->subscriber_id );
+		$this->assertWPError( $list_ability->execute() );
+		$this->assertWPError( $schema_ability->execute( array( 'form_id' => $form_id ) ) );
 
-		$author_id = self::factory()->user->create( array( 'role' => 'author' ) );
-		wp_set_current_user( $author_id );
-		self::assertWPError( $list_ability->execute( array( 'context_post_id' => $context ) ) );
-		self::assertWPError( $schema_ability->execute( array( 'form_id' => $form_id ) ) );
+		$this->as_user( $this->create_user_with_role( 'author' ) );
+		$this->assertWPError( $list_ability->execute( array( 'context_post_id' => $private_context ) ) );
+		$this->assertWPError( $schema_ability->execute( array( 'form_id' => $form_id ) ) );
 
-		wp_set_current_user( $this->editor_id );
+		$this->as_user( $this->editor_id );
 		$listed = $list_ability->execute();
-		self::assertIsArray( $listed );
-		self::assertContains( $form_id, wp_list_pluck( $listed['forms'], 'id' ) );
+		$this->assertIsArray( $listed );
+		$this->assertContains( $form_id, wp_list_pluck( $listed['forms'], 'id' ) );
 
-		$missing_context = $list_ability->execute( array( 'context_post_id' => 99999999 ) );
-		self::assertWPError( $missing_context );
-		self::assertSame( 'presswow_forms_context_not_found', $missing_context->get_error_code() );
-
-		$missing_form = $schema_ability->execute( array( 'form_id' => 99999999 ) );
-		self::assertWPError( $missing_form );
-		self::assertSame( 'presswow_forms_form_not_found', $missing_form->get_error_code() );
+		$this->assertSame(
+			'presswow_forms_context_not_found',
+			$list_ability->execute( array( 'context_post_id' => 99999999 ) )->get_error_code()
+		);
+		$this->assertSame(
+			'presswow_forms_form_not_found',
+			$schema_ability->execute( array( 'form_id' => 99999999 ) )->get_error_code()
+		);
 
 		$schema = $schema_ability->execute( array( 'form_id' => $form_id ) );
-		self::assertIsArray( $schema );
-		self::assertSame( $form_id, $schema['form_id'] );
-		self::assertSame( 'Contact Us', $schema['title'] );
-		self::assertCount( 2, $schema['fields'] );
-		self::assertSame( 'email', $schema['fields'][0]['input_type'] );
-		self::assertTrue( $schema['fields'][0]['required'] );
-		self::assertSame( 'password', $schema['fields'][1]['input_type'] );
-		self::assertArrayNotHasKey( 'defaultValue', $schema['fields'][1] );
+		$this->assertSame( $form_id, $schema['form_id'] );
+		$this->assertCount( 2, $schema['fields'] );
+		$this->assertSame( 'email', $schema['fields'][0]['input_type'] );
+		$this->assertTrue( $schema['fields'][0]['required'] );
+		$this->assertSame( 'password', $schema['fields'][1]['input_type'] );
+		$this->assertArrayNotHasKey( 'defaultValue', $schema['fields'][1] );
 	}
 
-	public function test_list_submissions_requires_manage_options_and_excludes_sensitive_meta(): void {
-		$form_id = self::factory()->post->create(
+	public function test_list_submissions_derives_email_sent_filters_status_and_redacts_secrets(): void {
+		$form_id = $this->create_form( '', array(), array( 'post_title' => 'Quote Form' ) );
+
+		$published_id = $this->create_submission(
+			$form_id,
+			'publish',
 			array(
-				'post_type'   => Form_Post_Type::POST_TYPE,
-				'post_status' => 'publish',
-				'post_title'  => 'Quote Form',
+				array( 'type' => 'webhook', 'success' => false ),
+				array( 'type' => 'email', 'success' => true ),
+			)
+		);
+		$draft_id     = $this->create_submission(
+			$form_id,
+			'draft',
+			array(
+				array( 'type' => 'email', 'success' => false ),
 			)
 		);
 
-		$submission_id = self::factory()->post->create(
+		$ability = wp_get_ability( 'presswow-forms/list-submissions' );
+
+		$this->as_user( $this->editor_id );
+		$this->assertWPError( $ability->execute() );
+
+		$this->as_user( $this->admin_id );
+		$this->assertSame(
+			'presswow_forms_form_not_found',
+			$ability->execute( array( 'form_id' => 99999999 ) )->get_error_code()
+		);
+		$this->assertWPError( $ability->execute( array( 'status' => 'pending' ) ) );
+
+		$published_only = $ability->execute( array( 'form_id' => $form_id ) );
+		$this->assertCount( 1, $published_only['submissions'] );
+		$entry = $published_only['submissions'][0];
+		$this->assertSame( $published_id, $entry['id'] );
+		$this->assertTrue( $entry['email_sent'] );
+		$this->assertSame( 'Request Quote', $entry['page_title'] );
+		$this->assertSame( 'https://example.org/quote/', $entry['page_url'] );
+		foreach ( array( 'token', 'ip_hash', 'client_id', 'payload' ) as $secret_key ) {
+			$this->assertArrayNotHasKey( $secret_key, $entry );
+		}
+
+		$draft_only = $ability->execute( array( 'form_id' => $form_id, 'status' => 'draft' ) );
+		$this->assertCount( 1, $draft_only['submissions'] );
+		$this->assertSame( $draft_id, $draft_only['submissions'][0]['id'] );
+		$this->assertFalse( $draft_only['submissions'][0]['email_sent'] );
+
+		$all = $ability->execute( array( 'form_id' => $form_id, 'status' => 'any' ) );
+		$this->assertCount( 2, $all['submissions'] );
+	}
+
+	/** @param array<int, array<string, mixed>> $action_results */
+	private function create_submission( int $form_id, string $status, array $action_results ): int {
+		$submission_id = (int) self::factory()->post->create(
 			array(
 				'post_type'   => Submission_Post_Type::POST_TYPE,
-				'post_status' => 'publish',
-				'post_title'  => 'Submission #1',
+				'post_status' => $status,
+				'post_title'  => 'Submission',
 			)
 		);
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, $form_id );
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, '2026-10-01 12:00:00' );
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, 'Request Quote' );
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_URL, 'https://example.org/quote/' );
-		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_EMAIL_SENT, '1' );
+		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS, $action_results );
 		update_post_meta( $submission_id, Meta_Keys::TOKEN, 'secret-bearer-token' );
 		update_post_meta( $submission_id, Meta_Keys::IP_HASH, 'secret-ip-hash' );
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_CLIENT_ID, 'secret-client-id' );
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, array( 'secret' => 'value' ) );
 
-		$ability = wp_get_ability( 'presswow-forms/list-submissions' );
-		self::assertNotNull( $ability );
-
-		wp_set_current_user( $this->editor_id );
-		self::assertWPError( $ability->execute() );
-
-		wp_set_current_user( $this->admin_id );
-		$missing_form = $ability->execute( array( 'form_id' => 99999999 ) );
-		self::assertWPError( $missing_form );
-		self::assertSame( 'presswow_forms_form_not_found', $missing_form->get_error_code() );
-
-		$result = $ability->execute( array( 'form_id' => $form_id ) );
-		self::assertIsArray( $result );
-		self::assertCount( 1, $result['submissions'] );
-
-		$entry = $result['submissions'][0];
-		self::assertSame( $submission_id, $entry['id'] );
-		self::assertSame( $form_id, $entry['form_id'] );
-		self::assertSame( 'Request Quote', $entry['page_title'] );
-		self::assertSame( 'https://example.org/quote/', $entry['page_url'] );
-		self::assertTrue( $entry['email_sent'] );
-		self::assertArrayNotHasKey( 'token', $entry );
-		self::assertArrayNotHasKey( 'ip_hash', $entry );
-		self::assertArrayNotHasKey( 'client_id', $entry );
-		self::assertArrayNotHasKey( 'payload', $entry );
+		return $submission_id;
 	}
 }

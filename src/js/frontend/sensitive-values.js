@@ -1,30 +1,36 @@
 /**
  * Form-instance-scoped, memory-only Password values.
  *
- * This module deliberately has no storage, history, logging, markup, or formula
- * dependencies. Callers provide the authoritative route after each response.
+ * Deliberately has no storage, history, logging, markup, or formula deps.
  *
  * @package
  */
 
-const normalizedName = ( control ) => {
-	const name = control?.getAttribute?.( 'name' ) || '';
+const PASSWORD_SELECTOR = 'input[type="password"][name]';
+const controllers = new WeakMap();
+const live = new Set();
+let lifecycleBound = false;
+
+const nameOf = ( el ) => {
+	const name = el?.getAttribute?.( 'name' ) || '';
 	return name.endsWith( '[]' ) ? name.slice( 0, -2 ) : name;
 };
 
-const pageIndexOf = ( control, fallback = 0 ) => {
-	const page = control?.closest?.( '.pwforms-page' );
-	const parsed = Number.parseInt( page?.dataset?.pageIndex || '', 10 );
-	return Number.isInteger( parsed ) ? parsed : fallback;
+const pageOf = ( el, fallback = 0 ) => {
+	const n = Number.parseInt(
+		el?.closest?.( '.pwforms-page' )?.dataset?.pageIndex || '',
+		10
+	);
+	return Number.isInteger( n ) ? n : fallback;
 };
 
-const conditionVisible = ( control ) => {
-	const field = control?.closest?.( '.pwforms-field' );
-	const page = control?.closest?.( '.pwforms-page' );
+const isVisible = ( el ) => {
+	const field = el?.closest?.( '.pwforms-field' );
+	const page = el?.closest?.( '.pwforms-page' );
 	return (
-		control?.disabled !== true &&
-		control?.hidden !== true &&
-		control?.getAttribute?.( 'aria-hidden' ) !== 'true' &&
+		el?.disabled !== true &&
+		el?.hidden !== true &&
+		el?.getAttribute?.( 'aria-hidden' ) !== 'true' &&
 		field?.dataset?.pwformsConditionVisible !== 'false' &&
 		field?.getAttribute?.( 'aria-hidden' ) !== 'true' &&
 		! field?.hidden &&
@@ -32,279 +38,211 @@ const conditionVisible = ( control ) => {
 	);
 };
 
-const passwordControls = ( scope ) =>
-	Array.from(
-		scope?.querySelectorAll?.( 'input[type="password"][name]' ) || []
-	);
+const passwordInputs = ( scope ) =>
+	Array.from( scope?.querySelectorAll?.( PASSWORD_SELECTOR ) || [] );
 
-const sensitiveControllers = new WeakMap();
-const liveSensitiveControllers = new Set();
-let sensitiveLifecycleBound = false;
-
-const eachLiveSensitiveController = ( callback ) => {
-	liveSensitiveControllers.forEach( ( reference ) => {
-		const controller =
-			typeof reference?.deref === 'function'
-				? reference.deref()
-				: reference;
-		if ( ! controller ) {
-			liveSensitiveControllers.delete( reference );
-			return;
+const eachLive = ( fn ) => {
+	for ( const ref of live ) {
+		const ctrl = typeof ref?.deref === 'function' ? ref.deref() : ref;
+		if ( ! ctrl ) {
+			live.delete( ref );
+		} else {
+			fn( ctrl );
 		}
-		callback( controller );
-	} );
+	}
 };
 
-const registerSensitiveLifecycle = ( controller ) => {
-	eachLiveSensitiveController( () => {} );
-	liveSensitiveControllers.add(
-		typeof WeakRef === 'function' ? new WeakRef( controller ) : controller
-	);
-	if ( sensitiveLifecycleBound ) {
+const registerLifecycle = ( ctrl ) => {
+	eachLive( () => {} );
+	live.add( typeof WeakRef === 'function' ? new WeakRef( ctrl ) : ctrl );
+	if ( lifecycleBound ) {
 		return;
 	}
-	sensitiveLifecycleBound = true;
-	window.addEventListener( 'pagehide', () => {
-		eachLiveSensitiveController( ( liveController ) => {
-			liveController.clear();
-		} );
-	} );
+	lifecycleBound = true;
+	window.addEventListener( 'pagehide', () => eachLive( ( c ) => c.clear() ) );
 	if (
 		typeof window.MutationObserver === 'function' &&
 		document.documentElement
 	) {
-		const observer = new window.MutationObserver( () => {
-			eachLiveSensitiveController( ( liveController ) => {
-				liveController.syncConnection();
-			} );
-		} );
-		observer.observe( document.documentElement, {
+		new window.MutationObserver( ( list ) => {
+			if (
+				live.size > 0 &&
+				list.some(
+					( m ) =>
+						m.removedNodes.length > 0 || m.addedNodes.length > 0
+				)
+			) {
+				eachLive( ( c ) => c.syncConnection() );
+			}
+		} ).observe( document.documentElement, {
 			childList: true,
 			subtree: true,
 		} );
 	}
 };
 
-/**
- * Create the sensitive controller for one concrete form element.
- *
- * @param {HTMLFormElement} form        Rendered form instance.
- * @param {Array<Object>}   descriptors Authoritative rendered field schema.
- * @return {Object} Sensitive controller.
- */
 export const createSensitiveValuesController = ( form, descriptors = [] ) => {
 	const values = new Map();
-	const descriptorPages = new Map();
+	const pages = new Map();
 	let currentPage = 0;
 	let routePages = new Set( [ 0 ] );
 	let visiblePages = null;
 	let wasConnected = form.isConnected;
 
-	( Array.isArray( descriptors ) ? descriptors : [] ).forEach(
-		( descriptor ) => {
-			if (
-				descriptor?.inputType !== 'password' ||
-				typeof descriptor.key !== 'string'
-			) {
-				return;
-			}
-			descriptorPages.set(
-				descriptor.key,
-				Number.isInteger( descriptor.page ) ? descriptor.page : 0
-			);
+	for ( const d of Array.isArray( descriptors ) ? descriptors : [] ) {
+		if ( d?.inputType === 'password' && typeof d.key === 'string' ) {
+			pages.set( d.key, Number.isInteger( d.page ) ? d.page : 0 );
 		}
-	);
-	passwordControls( form ).forEach( ( control ) => {
-		const key = normalizedName( control );
-		if ( key && ! descriptorPages.has( key ) ) {
-			descriptorPages.set( key, pageIndexOf( control ) );
+	}
+	for ( const el of passwordInputs( form ) ) {
+		const key = nameOf( el );
+		if ( key && ! pages.has( key ) ) {
+			pages.set( key, pageOf( el ) );
 		}
-	} );
+	}
 
-	const controlsForKey = ( key, scope = form ) =>
-		passwordControls( scope ).filter(
-			( control ) => normalizedName( control ) === key
-		);
-
-	const pageForKey = ( key, control = null ) =>
-		descriptorPages.has( key )
-			? descriptorPages.get( key )
-			: pageIndexOf( control );
-
-	const blankKey = ( key ) => {
+	const controlsFor = ( key ) =>
+		passwordInputs( form ).filter( ( el ) => nameOf( el ) === key );
+	const pageFor = ( key, el = null ) =>
+		pages.has( key ) ? pages.get( key ) : pageOf( el );
+	const blank = ( key ) => {
 		values.delete( key );
-		controlsForKey( key ).forEach( ( control ) => {
-			control.value = '';
+		controlsFor( key ).forEach( ( el ) => {
+			el.value = '';
 		} );
 	};
-
-	const keyIsVisible = ( key ) => {
-		const controls = controlsForKey( key );
-		const page = pageForKey( key, controls[ 0 ] );
-		if ( visiblePages && ! visiblePages.has( page ) ) {
-			return false;
-		}
-		return controls.length === 0 || controls.some( conditionVisible );
+	const keyVisible = ( key ) => {
+		const list = controlsFor( key );
+		const page = pageFor( key, list[ 0 ] );
+		return (
+			( ! visiblePages || visiblePages.has( page ) ) &&
+			( list.length === 0 || list.some( isVisible ) )
+		);
 	};
 
-	const captureControl = ( control ) => {
+	const captureControl = ( el ) => {
 		if (
-			! control?.matches?.( 'input[type="password"][name]' ) ||
-			pageIndexOf( control ) !== currentPage ||
+			! el?.matches?.( PASSWORD_SELECTOR ) ||
+			pageOf( el ) !== currentPage ||
 			! routePages.has( currentPage )
 		) {
 			return;
 		}
-		const key = normalizedName( control );
+		const key = nameOf( el );
 		if ( ! key ) {
 			return;
 		}
-		descriptorPages.set( key, pageIndexOf( control ) );
-		if ( ! conditionVisible( control ) || control.value === '' ) {
-			blankKey( key );
-			return;
+		pages.set( key, pageOf( el ) );
+		if ( ! isVisible( el ) || el.value === '' ) {
+			blank( key );
+		} else {
+			values.set( key, el.value );
 		}
-		values.set( key, control.value );
 	};
 
 	const capturePage = ( page = currentPage ) => {
 		if ( page !== currentPage || ! routePages.has( page ) ) {
 			return;
 		}
-		passwordControls( form ).forEach( ( control ) => {
-			if ( pageIndexOf( control ) === page ) {
-				captureControl( control );
+		passwordInputs( form ).forEach( ( el ) => {
+			if ( pageOf( el ) === page ) {
+				captureControl( el );
 			}
 		} );
 	};
 
-	const setNavigation = ( history = [], activePage = currentPage ) => {
-		currentPage = activePage;
-		routePages = new Set( [ ...history, activePage ] );
-	};
-
-	const applyAuthoritativeRoute = ( history, visibleIndexes ) => {
-		if ( Array.isArray( visibleIndexes ) ) {
-			visiblePages = new Set( visibleIndexes );
-		}
-		const authoritative = new Set(
-			Array.isArray( history ) ? history : [ currentPage ]
-		);
-		Array.from( values.keys() ).forEach( ( key ) => {
-			const page = pageForKey( key );
+	const pruneKeys = ( allowed = null ) => {
+		for ( const key of Array.from( values.keys() ) ) {
 			if (
-				! authoritative.has( page ) ||
-				( visiblePages && ! visiblePages.has( page ) ) ||
-				! keyIsVisible( key )
+				( allowed && ! allowed.has( pageFor( key ) ) ) ||
+				! keyVisible( key )
 			) {
-				blankKey( key );
+				blank( key );
 			}
-		} );
-		routePages = new Set( authoritative );
-	};
-
-	const pruneVisibility = () => {
-		Array.from( values.keys() ).forEach( ( key ) => {
-			if ( ! keyIsVisible( key ) ) {
-				blankKey( key );
-			}
-		} );
-	};
-
-	const sensitiveValuesForRoute = ( pages = routePages ) => {
-		pruneVisibility();
-		const allowed = pages instanceof Set ? pages : new Set( pages );
-		const result = Object.create( null );
-		values.forEach( ( value, key ) => {
-			const page = pageForKey( key );
-			if (
-				value !== '' &&
-				allowed.has( page ) &&
-				( ! visiblePages || visiblePages.has( page ) ) &&
-				keyIsVisible( key )
-			) {
-				result[ key ] = value;
-			}
-		} );
-		return result;
-	};
-
-	const valueForValidation = ( key ) => {
-		const page = pageForKey( key );
-		if ( ! routePages.has( page ) || ! keyIsVisible( key ) ) {
-			blankKey( key );
-			return '';
 		}
-		return values.get( key ) || '';
-	};
-
-	const rebind = ( scope ) => {
-		pruneVisibility();
-		passwordControls( scope ).forEach( ( control ) => {
-			const key = normalizedName( control );
-			descriptorPages.set( key, pageIndexOf( control ) );
-			control.value =
-				routePages.has( pageForKey( key, control ) ) &&
-				keyIsVisible( key )
-					? values.get( key ) || ''
-					: '';
-		} );
 	};
 
 	const clear = () => {
 		values.clear();
-		passwordControls( form ).forEach( ( control ) => {
-			control.value = '';
+		passwordInputs( form ).forEach( ( el ) => {
+			el.value = '';
 		} );
-	};
-	const syncConnection = () => {
-		if ( form.isConnected ) {
-			wasConnected = true;
-			return;
-		}
-		if ( wasConnected ) {
-			clear();
-			wasConnected = false;
-		}
 	};
 
 	const controller = {
 		captureControl,
 		capturePage,
-		setNavigation,
-		applyAuthoritativeRoute,
-		pruneVisibility,
-		sensitiveValuesForRoute,
-		valueForValidation,
-		rebind,
+		setNavigation: ( history = [], activePage = currentPage ) => {
+			currentPage = activePage;
+			routePages = new Set( [ ...history, activePage ] );
+		},
+		applyAuthoritativeRoute: ( history, visibleIndexes ) => {
+			if ( Array.isArray( visibleIndexes ) ) {
+				visiblePages = new Set( visibleIndexes );
+			}
+			const auth = new Set(
+				Array.isArray( history ) ? history : [ currentPage ]
+			);
+			pruneKeys( auth );
+			routePages = auth;
+		},
+		pruneVisibility: () => pruneKeys(),
+		sensitiveValuesForRoute: ( route = routePages ) => {
+			pruneKeys();
+			const allowed = route instanceof Set ? route : new Set( route );
+			const out = Object.create( null );
+			for ( const [ key, value ] of values ) {
+				if (
+					value !== '' &&
+					allowed.has( pageFor( key ) ) &&
+					keyVisible( key )
+				) {
+					out[ key ] = value;
+				}
+			}
+			return out;
+		},
+		valueForValidation: ( key ) => {
+			if ( ! routePages.has( pageFor( key ) ) || ! keyVisible( key ) ) {
+				blank( key );
+				return '';
+			}
+			return values.get( key ) || '';
+		},
+		rebind: ( scope ) => {
+			pruneKeys();
+			for ( const el of passwordInputs( scope ) ) {
+				const key = nameOf( el );
+				pages.set( key, pageOf( el ) );
+				el.value =
+					routePages.has( pageFor( key, el ) ) && keyVisible( key )
+						? values.get( key ) || ''
+						: '';
+			}
+		},
 		clear,
-		syncConnection,
+		syncConnection: () => {
+			if ( form.isConnected ) {
+				wasConnected = true;
+			} else if ( wasConnected ) {
+				clear();
+				wasConnected = false;
+			}
+		},
 	};
-	registerSensitiveLifecycle( controller );
+	registerLifecycle( controller );
 	return controller;
 };
 
-/**
- * Bind at most one controller to a concrete form instance.
- *
- * @param {HTMLFormElement} form        Rendered form instance.
- * @param {Array<Object>}   descriptors Authoritative rendered field schema.
- * @return {Object} Sensitive controller.
- */
 export const bindSensitiveValuesController = ( form, descriptors = [] ) => {
-	if ( sensitiveControllers.has( form ) ) {
-		return sensitiveControllers.get( form );
+	if ( ! controllers.has( form ) ) {
+		controllers.set(
+			form,
+			createSensitiveValuesController( form, descriptors )
+		);
 	}
-	const controller = createSensitiveValuesController( form, descriptors );
-	sensitiveControllers.set( form, controller );
-	return controller;
+	return controllers.get( form );
 };
 
-/**
- * Read the controller without creating one.
- *
- * @param {HTMLFormElement} form Rendered form instance.
- * @return {Object|null} Sensitive controller.
- */
 export const sensitiveValuesControllerFor = ( form ) =>
-	sensitiveControllers.get( form ) || null;
+	controllers.get( form ) || null;

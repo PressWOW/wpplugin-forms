@@ -1,9 +1,10 @@
 import { useDispatch, useSelect } from '@wordpress/data';
-import { useEffect, useMemo } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { registerPlugin } from '@wordpress/plugins';
-
+import { useBlockingErrorNotice, usePostSavingLock } from '../save-lock';
 import { EMPTY_EDITOR_BLOCKS } from '../selector-stability';
+import { nextAnimationFrame } from '../utils';
 import { collectFormStructureDiagnostics } from './form-structure-diagnostics';
 
 export const FORM_STRUCTURE_NOTICE = 'pwforms-form-structure';
@@ -11,17 +12,10 @@ export const FORM_STRUCTURE_SAVE_LOCK = 'pwforms-form-structure';
 export const FORM_POST_TYPE =
 	globalThis.pwformsEditorConfig?.formPostType || 'pwforms_form';
 
-const nextFrame = ( callback ) => {
-	if ( 'function' === typeof globalThis.requestAnimationFrame ) {
-		globalThis.requestAnimationFrame( () => {
-			setTimeout( () => {
-				globalThis.requestAnimationFrame( callback );
-			}, 0 );
-		} );
-		return;
-	}
-	setTimeout( callback, 0 );
-};
+const nextFrame = ( callback ) =>
+	nextAnimationFrame( () =>
+		setTimeout( () => nextAnimationFrame( callback ), 0 )
+	);
 
 export const focusFormStructureDiagnostic = (
 	diagnostic,
@@ -61,50 +55,37 @@ export const FormStructureSavingLock = () => {
 			select( 'core/block-editor' ).getBlocks() || EMPTY_EDITOR_BLOCKS,
 		[]
 	);
-	const diagnostics = useMemo(
+	const first = useMemo(
 		() =>
 			FORM_POST_TYPE === postType
-				? collectFormStructureDiagnostics( blocks )
-				: [],
+				? collectFormStructureDiagnostics( blocks )[ 0 ]
+				: null,
 		[ blocks, postType ]
 	);
 	const editor = useDispatch( 'core/editor' );
-	const notices = useDispatch( 'core/notices' );
 	const blockEditor = useDispatch( 'core/block-editor' );
+	const action = useMemo(
+		() =>
+			first
+				? {
+						label: __( 'Fix form structure', 'presswow-forms' ),
+						onClick: () =>
+							focusFormStructureDiagnostic( first, {
+								selectBlock: blockEditor.selectBlock,
+								openListView: () =>
+									editor.setIsListViewOpened?.( true ),
+							} ),
+					}
+				: null,
+		[ blockEditor, editor, first ]
+	);
 
-	useEffect( () => {
-		const first = diagnostics[ 0 ];
-		if ( ! first ) {
-			editor.unlockPostSaving?.( FORM_STRUCTURE_SAVE_LOCK );
-			editor.unlockPostAutosaving?.( FORM_STRUCTURE_SAVE_LOCK );
-			notices.removeNotice?.( FORM_STRUCTURE_NOTICE );
-			return undefined;
-		}
-
-		editor.lockPostSaving?.( FORM_STRUCTURE_SAVE_LOCK );
-		editor.lockPostAutosaving?.( FORM_STRUCTURE_SAVE_LOCK );
-		notices.createErrorNotice?.( first.message, {
-			id: FORM_STRUCTURE_NOTICE,
-			isDismissible: false,
-			actions: [
-				{
-					label: __( 'Fix form structure', 'presswow-forms' ),
-					onClick: () =>
-						focusFormStructureDiagnostic( first, {
-							selectBlock: blockEditor.selectBlock,
-							openListView: () =>
-								editor.setIsListViewOpened?.( true ),
-						} ),
-				},
-			],
-		} );
-
-		return () => {
-			editor.unlockPostSaving?.( FORM_STRUCTURE_SAVE_LOCK );
-			editor.unlockPostAutosaving?.( FORM_STRUCTURE_SAVE_LOCK );
-			notices.removeNotice?.( FORM_STRUCTURE_NOTICE );
-		};
-	}, [ blockEditor, diagnostics, editor, notices ] );
+	usePostSavingLock( FORM_STRUCTURE_SAVE_LOCK, Boolean( first ) );
+	useBlockingErrorNotice(
+		FORM_STRUCTURE_NOTICE,
+		first?.message || '',
+		action
+	);
 
 	return null;
 };

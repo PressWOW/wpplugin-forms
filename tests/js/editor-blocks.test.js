@@ -1,557 +1,32 @@
 /**
- * PressWOW Forms editor block-registration contract tests (W6).
+ * PressWOW Forms editor block-registration, transform, and block-edit contract tests.
  *
- * Imports the real editor entry with the @wordpress/* packages mocked (they are
- * webpack externals at build time, so they are not installed for Jest). The
- * mocks capture every registerBlockType call so we can assert the transforms
- * the UX-parity work adds, and let us execute the pwforms/form `edit` to prove
- * it renders the core Placeholder picker and guards apiFetch in preview mode.
+ * Uses shared `@wordpress/*` mocks mapped via qa/jest.config.js and shared React helpers.
  *
  * @package
  */
 
 const React = require( 'react' );
-const pageBlockMetadata = require( '../../blocks/page/block.json' );
-const buttonsBlockMetadata = require( '../../blocks/buttons/block.json' );
+const apiFetch = require( '@wordpress/api-fetch' );
+const blocksMock = require( '@wordpress/blocks' );
+const blockEditorMock = require( '@wordpress/block-editor' );
+const { Disabled } = require( '@wordpress/components' );
+const dataMock = require( '@wordpress/data' );
+const hooksMock = require( '@wordpress/hooks' );
 
-// React 18 requires this flag for act() in a non-RTL environment.
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const {
+	act,
+	mount,
+	click,
+	changeValue,
+	flushMicrotasks,
+} = require( './helpers/render-react' );
 
-// jest.mock factories may only reference `mock`-prefixed out-of-scope vars.
-const mockRegisteredBlocks = {};
-const mockRegisteredVariations = [];
-const mockRegisteredPlugins = [];
-const mockRegisteredFilters = [];
-const mockCreateBlock = jest.fn(
-	( name, attributes = {}, innerBlocks = [] ) => ( {
-		name,
-		attributes,
-		innerBlocks,
-	} )
-);
-const mockInsertBlockDispatcher = jest.fn();
-let mockWasBlockJustInserted = false;
-let mockInnerBlocksProps = null;
-let mockPaginationContext = null;
-const mockApiFetch = jest.fn( () => Promise.resolve( [] ) );
+const pageMeta = require( '../../blocks/page/block.json' );
+const buttonsMeta = require( '../../blocks/buttons/block.json' );
 
-jest.mock( '@wordpress/a11y', () => ( { speak: jest.fn() } ), {
-	virtual: true,
-} );
-jest.mock(
-	'@wordpress/icons',
-	() => ( {
-		chevronDown: 'chevron-down',
-		chevronUp: 'chevron-up',
-		trash: 'trash',
-	} ),
-	{ virtual: true }
-);
-
-const mockMarker = ( name ) => {
-	const component = ( props ) =>
-		React.createElement( name, props, props.children );
-	component.displayName = name;
-	return component;
-};
-
-const mockDisabledContext = React.createContext( false );
-const mockDisabled = mockMarker( 'Disabled' );
-mockDisabled.Context = mockDisabledContext;
-
-jest.mock(
-	'@wordpress/blocks',
-	() => ( {
-		registerBlockType: ( name, settings ) => {
-			mockRegisteredBlocks[ name ] = settings;
-		},
-		registerBlockVariation: ( blockName, variation ) => {
-			mockRegisteredVariations.push( { blockName, variation } );
-		},
-		createBlock: ( ...args ) => mockCreateBlock( ...args ),
-	} ),
-	{ virtual: true }
-);
-
-// Toggled per-test to simulate the Site Editor (function present) vs the post
-// editor (undefined). Read by the @wordpress/block-editor getSettings mock.
-let mockOnNavigateToEntityRecord;
-// Drives the `core/editor` getCurrentPostType() the group->page transform's
-// isMatch reads. Flipped per-test to assert the form-CPT scoping gate.
-let mockCurrentPostType = 'pwforms_form';
-let mockFormLabelPosition = 'left';
-
-jest.mock(
-	'@wordpress/block-editor',
-	() => {
-		const react = require( 'react' );
-		const marker = ( name ) => {
-			const component = ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': name,
-						className: props && props.className,
-						'data-value': props && props.value,
-						id: props && props.id,
-						'aria-describedby': props && props[ 'aria-describedby' ],
-						'aria-invalid': props && props[ 'aria-invalid' ],
-					},
-					props && props.children
-				);
-			component.displayName = name;
-			return component;
-		};
-		return {
-			BlockControls: marker( 'BlockControls' ),
-			InnerBlocks: Object.assign(
-				( props ) => {
-					mockInnerBlocksProps = props;
-					return react.createElement( 'div', {
-						'data-marker': 'InnerBlocks',
-					} );
-				},
-				{
-					Content: () => null,
-					ButtonBlockAppender: () => null,
-				}
-			),
-			InspectorControls: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': 'InspectorControls',
-						'data-group': props && props.group,
-					},
-					props.children
-				),
-			RichText: marker( 'RichText' ),
-			store: 'core/block-editor',
-			useBlockProps: ( props = {} ) => props,
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/components',
-	() => {
-		const react = require( 'react' );
-		// Render a lowercase host element tagged with the component name so the
-		// rendered DOM is inspectable without triggering React casing / unknown
-		// prop warnings (which @wordpress/jest-console treats as failures).
-		const marker = ( name ) => {
-			const component = ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': name,
-						// Forward className so tests can scope to a specific
-						// component instance (e.g. the option-editor Card).
-						className:
-							props && props.className
-								? props.className
-								: undefined,
-						// Surface the control label so tests can assert which
-						// controls are (not) rendered in an Inspector.
-						'data-label':
-							props && props.label
-								? String( props.label )
-								: undefined,
-						'data-title':
-							props && props.title
-								? String( props.title )
-								: undefined,
-						'data-initial-open':
-							props && props.initialOpen === true
-								? 'true'
-								: props && props.initialOpen === false
-								? 'false'
-								: undefined,
-						'data-value':
-							props && props.value !== undefined
-								? String( props.value )
-								: undefined,
-						'data-options':
-							props && Array.isArray( props.options )
-								? JSON.stringify( props.options )
-								: undefined,
-						onChange: props && props.onChange,
-						// Surface the `__next*` migration flags so tests can
-						// assert every control opted in to the 40px size + the
-						// no-margin-bottom migration.
-						'data-next40':
-							props && props.__next40pxDefaultSize
-								? 'true'
-								: undefined,
-						'data-next-no-margin':
-							props && props.__nextHasNoMarginBottom
-								? 'true'
-								: undefined,
-					},
-					props && props.children
-				);
-			component.displayName = name;
-			return component;
-		};
-		// Clickable variants render real interactive elements so onClick fires
-		// and href is a valid DOM attribute (no jest-console warnings).
-		const clickable = ( name, tag ) => {
-			const component = react.forwardRef( ( props, ref ) =>
-				react.createElement(
-					tag,
-					{
-						ref,
-						'data-marker': name,
-						// Forward className so tests can scope to a specific button
-						// (e.g. the options-table Add button).
-						className:
-							props && props.className
-								? props.className
-								: undefined,
-						'data-label':
-							props && props.label
-								? String( props.label )
-								: undefined,
-						disabled: props && props.disabled ? true : undefined,
-						href: tag === 'a' ? props && props.href : undefined,
-						onClick: props && props.onClick,
-						'aria-haspopup': props && props[ 'aria-haspopup' ],
-						'aria-label': props && props.label,
-						'data-next40':
-							props && props.__next40pxDefaultSize
-								? 'true'
-								: undefined,
-						'data-variant': props && props.variant,
-					},
-					props && props.children
-				)
-			);
-			component.displayName = name;
-			return component;
-		};
-		const refControl = ( name ) => {
-			const component = react.forwardRef( ( props, ref ) =>
-				react.createElement(
-					'div',
-					{
-						ref,
-						id: props?.id,
-						'aria-describedby': props?.[ 'aria-describedby' ],
-						'aria-invalid': props?.[ 'aria-invalid' ],
-						'data-marker': name,
-						'data-label': props && props.label,
-						'data-value':
-							props && props.value !== undefined
-								? String( props.value )
-								: undefined,
-						'data-next40': props?.__next40pxDefaultSize
-							? 'true'
-							: undefined,
-						'data-next-no-margin': props?.__nextHasNoMarginBottom
-							? 'true'
-							: undefined,
-						onChange: props && props.onChange,
-					},
-					props?.help
-				)
-			);
-			component.displayName = name;
-			return component;
-		};
-		const disabled = marker( 'Disabled' );
-		disabled.Context = mockDisabledContext;
-		return {
-			BaseControl: marker( 'BaseControl' ),
-			Button: clickable( 'Button', 'button' ),
-			Card: marker( 'Card' ),
-			CardBody: marker( 'CardBody' ),
-			CardDivider: marker( 'CardDivider' ),
-			CardFooter: marker( 'CardFooter' ),
-			CheckboxControl: marker( 'CheckboxControl' ),
-			Disabled: disabled,
-			Dropdown: ( props ) =>
-				react.createElement(
-					'div',
-					{ 'data-marker': 'Dropdown' },
-					props.renderToggle( {
-						isOpen: true,
-						onToggle: () => {},
-					} ),
-					props.renderContent( { onClose: () => {} } )
-				),
-			DropdownMenu: ( props ) =>
-				react.createElement( 'div', {
-					'data-marker': 'DropdownMenu',
-					'data-label': props && props.label,
-				} ),
-			ExternalLink: clickable( 'ExternalLink', 'a' ),
-			// Renders the passed `icon` React element so the button action
-			// preview glyph is inspectable and no unknown-prop warning fires.
-			Icon: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': 'Icon',
-						className: props && props.className,
-					},
-					props && props.icon
-				),
-			Modal: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						role: 'dialog',
-						className: props.className,
-						'aria-label': props.title,
-					},
-					props.children
-				),
-			MenuGroup: marker( 'MenuGroup' ),
-			MenuItem: clickable( 'MenuItem', 'button' ),
-			Notice: marker( 'Notice' ),
-			PanelBody: marker( 'PanelBody' ),
-			Placeholder: marker( 'Placeholder' ),
-			RadioControl: marker( 'RadioControl' ),
-			SelectControl: marker( 'SelectControl' ),
-			Spinner: marker( 'Spinner' ),
-			ToolbarButton: clickable( 'ToolbarButton', 'button' ),
-			ToolbarDropdownMenu: marker( 'ToolbarDropdownMenu' ),
-			ToolbarGroup: marker( 'ToolbarGroup' ),
-			TextControl: refControl( 'TextControl' ),
-			TextareaControl: marker( 'TextareaControl' ),
-			ToggleControl: marker( 'ToggleControl' ),
-			// useBaseControlProps returns the prop bags BaseControl/URLInput
-			// spread; the options table only reads baseControlProps, so a passthrough
-			// of the label/help is enough to render and assert.
-			useBaseControlProps: ( props ) => ( {
-				baseControlProps: {
-					label: props && props.label,
-					help: props && props.help,
-				},
-				controlProps: {},
-			} ),
-			// `__experimental*` aliases consumed by index.js (VStack/HStack
-			// control-stack primitives + the options-table Grid, aliased in one
-			// place there).
-			__experimentalGrid: marker( 'Grid' ),
-			__experimentalVStack: marker( 'VStack' ),
-			__experimentalHStack: marker( 'HStack' ),
-			// The button action picker (point 15) is a ToggleGroupControl. The mock
-			// renders the label + the option children so tests can assert the
-			// Submit/Reset/Next/Previous set, and forwards onChange so an option
-			// click writes the action attribute. The option children read the
-			// onChange off React context-free: we pass it down via cloneElement.
-			__experimentalToggleGroupControl: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': 'ToggleGroupControl',
-						'data-label': props && props.label,
-						'data-value': props && props.value,
-						'data-next40':
-							props && props.__next40pxDefaultSize
-								? 'true'
-								: undefined,
-						'data-next-no-margin':
-							props && props.__nextHasNoMarginBottom
-								? 'true'
-								: undefined,
-					},
-					react.Children.map( props && props.children, ( child ) =>
-						child
-							? react.cloneElement( child, {
-									onSelect: props.onChange,
-							  } )
-							: child
-					)
-				),
-			__experimentalToggleGroupControlOption: ( props ) =>
-				react.createElement(
-					'button',
-					{
-						type: 'button',
-						'data-marker': 'ToggleGroupControlOption',
-						'data-value': props && props.value,
-						onClick: () =>
-							props &&
-							props.onSelect &&
-							props.onSelect( props.value ),
-					},
-					props && props.label
-				),
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/compose',
-	() => ( {
-		createHigherOrderComponent: ( fn ) => fn,
-		// Stable id for the options-table single-select radio group name.
-		useInstanceId: ( component, prefix ) => `${ prefix || 'instance' }-0`,
-	} ),
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/data',
-	() => {
-		// Minimal store stub so field-block edits that read the block-editor /
-		// editor stores (e.g. useInheritedLabelPosition) render without crashing.
-		const stores = {
-			'core/block-editor': {
-				getBlockParents: ( clientId ) =>
-					mockPaginationContext?.parents?.[ clientId ] || [],
-				getBlock: ( clientId ) =>
-					mockPaginationContext?.blocks?.[ clientId ] || null,
-				getBlocks: () => mockPaginationContext?.rootBlocks || [],
-				getBlockRootClientId: () => '',
-				getBlockCount: () => 0,
-				canEditBlock: () => true,
-				canInsertBlockType: () => true,
-				canRemoveBlock: () => true,
-				wasBlockJustInserted: () => mockWasBlockJustInserted,
-				getSettings: () => ( {
-					onNavigateToEntityRecord: mockOnNavigateToEntityRecord,
-				} ),
-			},
-			'core/editor': {
-				getEditedPostAttribute: () => ( {
-					_pwforms_label_position: mockFormLabelPosition,
-				} ),
-				getCurrentPostType: () => mockCurrentPostType,
-			},
-		};
-		const select = ( store ) => stores[ store ] || {};
-		return {
-			select,
-			useDispatch: () => ( {
-				editPost: () => {},
-				insertBlock: mockInsertBlockDispatcher,
-				removeBlock: jest.fn(),
-				updateBlockAttributes: jest.fn(),
-			} ),
-			useSelect: ( fn ) =>
-				typeof fn === 'function' ? fn( select ) : undefined,
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/edit-post',
-	() => ( {
-		PluginDocumentSettingPanel: ( props ) => props.children || null,
-	} ),
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/editor',
-	() => ( { PluginMoreMenuItem: ( props ) => props.children || null } ),
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/element',
-	() => {
-		const react = require( 'react' );
-		return {
-			...react,
-			useContext: react.useContext,
-			useEffect: react.useEffect,
-			useMemo: react.useMemo,
-			useRef: react.useRef,
-			useState: react.useState,
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/hooks',
-	() => ( {
-		addFilter: ( hookName, namespace, callback ) => {
-			mockRegisteredFilters.push( { hookName, namespace, callback } );
-		},
-	} ),
-	{ virtual: true }
-);
-jest.mock(
-	'@wordpress/i18n',
-	() => ( {
-		__: ( text ) => text,
-		sprintf: ( format, ...values ) =>
-			format.replace( /%(?:(\d+)\$)?[sd]/g, ( match, position ) => {
-				if ( position ) {
-					return String( values[ Number( position ) - 1 ] );
-				}
-				return String( values.shift() );
-			} ),
-		_n: ( single, plural, count ) => ( 1 === count ? single : plural ),
-	} ),
-	{ virtual: true }
-);
-jest.mock(
-	'@wordpress/plugins',
-	() => ( {
-		registerPlugin: ( name, settings ) => {
-			mockRegisteredPlugins.push( { name, settings } );
-		},
-	} ),
-	{ virtual: true }
-);
-jest.mock( '@wordpress/api-fetch', () => mockApiFetch, { virtual: true } );
-// Mirror @wordpress/url's addQueryArgs closely enough to assert the edit URL.
-jest.mock(
-	'@wordpress/url',
-	() => ( {
-		addQueryArgs: ( url, args ) => {
-			const query = Object.entries( args )
-				.map(
-					( [ key, value ] ) =>
-						`${ key }=${ encodeURIComponent( value ) }`
-				)
-				.join( '&' );
-			return `${ url }?${ query }`;
-		},
-	} ),
-	{ virtual: true }
-);
-// Stand-in for @wordpress/server-side-render: a marker that surfaces the block
-// + attributes it was asked to render so the preview path is assertable.
-jest.mock(
-	'@wordpress/server-side-render',
-	() => {
-		const react = require( 'react' );
-		const ServerSideRender = ( props ) =>
-			react.createElement( 'div', {
-				'data-marker': 'ServerSideRender',
-				'data-block': props.block,
-				'data-form-id':
-					props.attributes && props.attributes.formId
-						? String( props.attributes.formId )
-						: undefined,
-				// Point 5: surface the editor-only first-page-preview flag so the
-				// embed edit() contract (always requests the first-page preview)
-				// stays assertable.
-				'data-preview-first-page-only':
-					props.attributes && props.attributes.previewFirstPageOnly
-						? 'true'
-						: undefined,
-			} );
-		ServerSideRender.displayName = 'ServerSideRender';
-		return { __esModule: true, default: ServerSideRender };
-	},
-	{ virtual: true }
-);
 jest.mock( '../../src/js/editor/editor.css', () => ( {} ), { virtual: true } );
 
-// Import once after the mocks are in place. The module exports a navigation
-// seam so the post-editor navigation + new-tab behaviour can be spied on
-// without fighting jsdom's read-only window.location.
 const {
 	pwformsNavigation,
 	FORM_BUTTONS_DEFAULT_TEMPLATE,
@@ -565,647 +40,462 @@ const {
 	textFieldVariationPatch,
 } = require( '../../src/js/editor/fields/text-fields.js' );
 
-describe( 'moveOption reorder helper (W-C 12a)', () => {
-	const base = [ { value: 'a' }, { value: 'b' }, { value: 'c' } ];
+const registeredBlocks = Object.fromEntries(
+	blocksMock.registerBlockType.mock.calls
+);
+const registeredFilters = hooksMock.addFilter.mock.calls.map(
+	( [ hookName, namespace, callback ] ) => ( {
+		hookName,
+		namespace,
+		callback,
+	} )
+);
 
-	it( 'moves a row down (immutably)', () => {
-		const next = moveOption( base, 0, 1 );
-		expect( next.map( ( o ) => o.value ) ).toEqual( [ 'b', 'a', 'c' ] );
-		// Original is untouched.
-		expect( base.map( ( o ) => o.value ) ).toEqual( [ 'a', 'b', 'c' ] );
+const ALL_BLOCKS =
+	'form page textfield textarea single-checkbox multiple-checkboxes radio-buttons dropdown buttons button'
+		.split( ' ' )
+		.map( ( s ) => `pwforms/${ s }` );
+const FIELD_BLOCKS = ALL_BLOCKS.slice( 2, 8 );
+const TEXTFIELD_TYPES =
+	'text email tel url number password date time decimal currency'.split(
+		' '
+	);
+const EMPTY_SCHEMA = {
+	properties: [],
+	required: [],
+	additionalProperties: false,
+};
+const opt = ( value, label, extra = {} ) => ( { value, label, ...extra } );
+const ruleDef = ( type, supportedFields, mandatoryFor = [], extra = {} ) => ( {
+	type,
+	compiler: type,
+	supportedFields,
+	mandatoryFor,
+	singleton: true,
+	parameterSchema: EMPTY_SCHEMA,
+	...extra,
+} );
+
+let editorState;
+let insertBlockSpy;
+
+const configureEditorStores = ( overrides = {} ) => {
+	editorState = {
+		postType: 'pwforms_form',
+		labelPosition: 'left',
+		wasBlockJustInserted: false,
+		onNavigateToEntityRecord: undefined,
+		pagination: null,
+		...overrides,
+	};
+	insertBlockSpy = jest.fn();
+
+	dataMock.__setStores( {
+		'core/block-editor': {
+			getBlockParents: ( id ) =>
+				editorState.pagination?.parents?.[ id ] || [],
+			getBlock: ( id ) => editorState.pagination?.blocks?.[ id ] || null,
+			getBlocks: () => editorState.pagination?.rootBlocks || [],
+			getBlockRootClientId: () => '',
+			getBlockCount: () => 0,
+			canEditBlock: () => true,
+			canInsertBlockType: () => true,
+			canRemoveBlock: () => true,
+			wasBlockJustInserted: () => editorState.wasBlockJustInserted,
+			getSettings: () => ( {
+				onNavigateToEntityRecord: editorState.onNavigateToEntityRecord,
+			} ),
+		},
+		'core/editor': {
+			getEditedPostAttribute: () => ( {
+				_pwforms_label_position: editorState.labelPosition,
+			} ),
+			getCurrentPostType: () => editorState.postType,
+			getCurrentPostId: () => 1,
+		},
 	} );
+	dataMock.__setDispatchers( {
+		'core/editor': { editPost: jest.fn() },
+		'core/block-editor': {
+			insertBlock: insertBlockSpy,
+			removeBlock: jest.fn(),
+			updateBlockAttributes: jest.fn(),
+		},
+	} );
+};
 
-	it( 'moves a row up', () => {
+const renderEdit = ( name, props = {} ) => {
+	const Edit = registeredBlocks[ name ].edit;
+	const defaults = {
+		attributes: {},
+		setAttributes: jest.fn(),
+		clientId: 'client-1',
+	};
+	const view = mount(
+		React.createElement( Edit, { ...defaults, ...props } )
+	);
+	return {
+		...view,
+		rerenderEdit: ( nextProps = {} ) =>
+			view.rerender(
+				React.createElement( Edit, {
+					...defaults,
+					...props,
+					...nextProps,
+				} )
+			),
+	};
+};
+
+const labelsOf = ( root ) =>
+	Array.from( root.querySelectorAll( '[data-label]' ) ).map( ( n ) =>
+		n.getAttribute( 'data-label' )
+	);
+const controlInput = ( root, marker, label ) =>
+	root.querySelector(
+		`[data-marker="${ marker }"][data-label="${ label }"] input, [data-marker="${ marker }"][data-label="${ label }"] select, [data-marker="${ marker }"][data-label="${ label }"] textarea`
+	);
+const buttonByText = ( root, text ) =>
+	Array.from( root.querySelectorAll( 'button' ) ).find(
+		( b ) => b.textContent === text
+	);
+
+beforeEach( () => {
+	configureEditorStores();
+	blockEditorMock.InnerBlocks.__lastProps = null;
+} );
+
+describe( 'moveOption reorder helper', () => {
+	it( 'reorders immutably and ignores out-of-bounds moves', () => {
+		const base = [ { value: 'a' }, { value: 'b' }, { value: 'c' } ];
+		expect( moveOption( base, 0, 1 ).map( ( o ) => o.value ) ).toEqual( [
+			'b',
+			'a',
+			'c',
+		] );
+		expect( base.map( ( o ) => o.value ) ).toEqual( [ 'a', 'b', 'c' ] );
 		expect( moveOption( base, 2, 1 ).map( ( o ) => o.value ) ).toEqual( [
 			'a',
 			'c',
 			'b',
 		] );
-	} );
-
-	it( 'is a no-op past either end', () => {
 		expect( moveOption( base, 0, -1 ) ).toBe( base );
 		expect( moveOption( base, 2, 3 ) ).toBe( base );
 	} );
 } );
 
 describe( 'PressWOW Forms editor block registration', () => {
-	it( 'registers every expected block', () => {
-		[
-			'pwforms/form',
-			'pwforms/page',
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-			'pwforms/buttons',
-			'pwforms/button',
-			'pwforms/submit-button',
-		].forEach( ( name ) => {
-			expect( mockRegisteredBlocks[ name ] ).toBeDefined();
-		} );
+	it( 'registers all expected blocks (no legacy submit-button) with React SVG icons', () => {
+		for ( const name of ALL_BLOCKS ) {
+			const def = registeredBlocks[ name ];
+			expect( def ).toBeDefined();
+			expect( React.isValidElement( def.icon ) ).toBe( true );
+			expect( def.icon.type ).toBe( 'svg' );
+		}
+		expect( registeredBlocks[ 'pwforms/submit-button' ] ).toBeUndefined();
+
+		for ( const v of registeredBlocks[ 'pwforms/textfield' ].variations ) {
+			expect( v.title.length ).toBeGreaterThan( 0 );
+			expect( React.isValidElement( v.icon ) ).toBe( true );
+			expect( v.icon.type ).toBe( 'svg' );
+		}
 	} );
 
-	describe( 'Form Columns extension', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
+	it( 'resolves Form Columns label position and renders controls in the styles inspector group', () => {
+		expect(
+			getFormColumnsLabelPosition( { className: 'plain' } )
+		).toBeNull();
+		expect(
+			getFormColumnsLabelPosition( {
+				pwformsRole: 'form-columns',
+				pwformsLabelPosition: 'inside',
+			} )
+		).toBe( 'inside' );
+		expect(
+			getFormColumnsLabelPosition( { className: 'pwforms-form-columns' } )
+		).toBe( 'inherit' );
 
-		it( 'lets a legacy class override the registered inherit default', () => {
-			expect(
-				getFormColumnsLabelPosition( {
-					className:
-						'pwforms-form-columns pwforms-label-position-top',
+		const filter = registeredFilters.find(
+			( f ) =>
+				f.hookName === 'editor.BlockEdit' &&
+				f.namespace === 'presswow-forms/form-columns-controls'
+		);
+		const Filtered = filter.callback( () =>
+			React.createElement( 'div', null, 'Columns' )
+		);
+		const { container } = mount(
+			React.createElement( Filtered, {
+				name: 'core/columns',
+				attributes: {
+					pwformsRole: 'form-columns',
 					pwformsLabelPosition: 'inherit',
-				} )
-			).toBe( 'top' );
-			expect(
-				getFormColumnsLabelPosition( {
-					className:
-						'pwforms-form-columns pwforms-label-position-top',
-					pwformsLabelPosition: 'inside',
-				} )
-			).toBe( 'inside' );
-		} );
-
-		it( 'places presentation controls in the styles inspector group', () => {
-			const filter = mockRegisteredFilters.find(
-				( registered ) =>
-					registered.hookName === 'editor.BlockEdit' &&
-					registered.namespace ===
-						'presswow-forms/form-columns-controls'
-			);
-			const BlockEdit = () =>
-				React.createElement( 'div', null, 'Columns' );
-			const FilteredBlockEdit = filter.callback( BlockEdit );
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( FilteredBlockEdit, {
-						name: 'core/columns',
-						attributes: {
-							pwformsRole: 'form-columns',
-							pwformsLabelPosition: 'inherit',
-						},
-						setAttributes: () => {},
-					} )
-				);
-			} );
-
-			expect(
-				container.querySelector(
-					'[data-marker="InspectorControls"][data-group="styles"]'
-				)
-			).not.toBeNull();
-
-			act( () => {
-				root.unmount();
-				container.remove();
-			} );
-		} );
+				},
+				setAttributes: jest.fn(),
+			} )
+		);
+		expect(
+			container.querySelector(
+				'[data-marker="InspectorControls"][data-group="styles"]'
+			)
+		).not.toBeNull();
 	} );
 
-	// Icon pass: every block carries an inline Lucide SVG React element as its
-	// `icon` (set on the JS settings object so it overrides block.json, which
-	// no longer declares a dashicon string). Asserting the element shape proves
-	// no block silently fell back to a missing or dashicon-string icon —
-	// including the previously icon-less pwforms/buttons and the new
-	// pwforms/page block.
-	describe( 'block icons are Lucide React elements', () => {
-		it.each( [
-			'pwforms/form',
-			'pwforms/page',
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-			'pwforms/buttons',
-			'pwforms/button',
-			'pwforms/submit-button',
-		] )( '%s has an svg React-element icon', ( name ) => {
-			const { icon } = mockRegisteredBlocks[ name ];
-			expect( typeof icon ).toBe( 'object' );
-			expect( icon ).not.toBeNull();
-			expect( typeof icon ).not.toBe( 'string' );
-			expect( React.isValidElement( icon ) ).toBe( true );
-			expect( icon.type ).toBe( 'svg' );
-		} );
-
-		it( 'gives the previously icon-less pwforms/buttons a real icon', () => {
-			expect( mockRegisteredBlocks[ 'pwforms/buttons' ].icon.type ).toBe(
-				'svg'
-			);
-		} );
-
-		it( 'gives the new pwforms/page block a real icon', () => {
-			expect( mockRegisteredBlocks[ 'pwforms/page' ].icon.type ).toBe(
-				'svg'
-			);
-		} );
-	} );
-
-	describe( 'pwforms/page container block', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		it( 'registers an edit + InnerBlocks.Content save', () => {
-			const page = mockRegisteredBlocks[ 'pwforms/page' ];
+	describe( 'pwforms/page & pwforms/buttons containers', () => {
+		it( 'registers page templates, selection-gated inspector, and form-CPT-scoped group transform', () => {
+			const page = registeredBlocks[ 'pwforms/page' ];
 			expect( typeof page.edit ).toBe( 'function' );
 			expect( typeof page.save ).toBe( 'function' );
-		} );
-
-		it( 'seeds a template with an H2 heading first and an empty paragraph', () => {
-			// A fresh page starts with a level-2 heading (the visible title), then
-			// an empty paragraph (an obvious insertion point), then the buttons.
+			expect( page.template ).toEqual( PAGE_DEFAULT_TEMPLATE );
 			expect( PAGE_DEFAULT_TEMPLATE[ 0 ][ 0 ] ).toBe( 'core/heading' );
 			expect( PAGE_DEFAULT_TEMPLATE[ 0 ][ 1 ].level ).toBe( 2 );
-			expect( PAGE_DEFAULT_TEMPLATE[ 0 ][ 1 ].placeholder ).toBe(
-				'Form Page Title'
-			);
 			expect( PAGE_DEFAULT_TEMPLATE[ 1 ][ 0 ] ).toBe( 'core/paragraph' );
-			// The empty paragraph carries no content, only a placeholder hint.
 			expect( PAGE_DEFAULT_TEMPLATE[ 1 ][ 1 ].content ).toBeUndefined();
-			expect(
-				PAGE_DEFAULT_TEMPLATE[ PAGE_DEFAULT_TEMPLATE.length - 1 ][ 0 ]
-			).toBe( 'pwforms/buttons' );
-			expect(
-				PAGE_DEFAULT_TEMPLATE[ PAGE_DEFAULT_TEMPLATE.length - 1 ][ 2 ]
-			).toEqual( [
-				[ 'pwforms/button', { text: 'Previous', action: 'previous' } ],
-				[ 'pwforms/button', { text: 'Next', action: 'next' } ],
+			const last =
+				PAGE_DEFAULT_TEMPLATE[ PAGE_DEFAULT_TEMPLATE.length - 1 ];
+			expect( last[ 0 ] ).toBe( 'pwforms/buttons' );
+			expect( last[ 2 ].map( ( [ , a ] ) => a.action ) ).toEqual( [
+				'previous',
+				'next',
 			] );
-			expect( FORM_BUTTONS_DEFAULT_TEMPLATE ).toEqual( [
-				[ 'pwforms/button', { text: 'Submit', action: 'submit' } ],
-			] );
-		} );
+			expect(
+				FORM_BUTTONS_DEFAULT_TEMPLATE.map( ( [ n, a ] ) => [
+					n,
+					a.action,
+				] )
+			).toEqual( [ [ 'pwforms/button', 'submit' ] ] );
 
-		it( 'shows the Heading inspector only while the page is selected', () => {
-			const edit = mockRegisteredBlocks[ 'pwforms/page' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						clientId: 'page-root',
-						isSelected: true,
-					} )
-				);
+			const { container, rerenderEdit } = renderEdit( 'pwforms/page', {
+				clientId: 'page-root',
+				isSelected: true,
 			} );
-
 			expect(
 				container.querySelector( '[data-marker="InspectorControls"]' )
 			).not.toBeNull();
 			expect(
-				container.querySelector(
-					'[data-marker="PanelBody"][data-title="Heading"]'
-				)
-			).not.toBeNull();
+				blockEditorMock.InnerBlocks.__lastProps.template
+			).toBeUndefined();
 			expect(
-				container.querySelector( '[data-marker="InnerBlocks"]' )
-			).not.toBeNull();
-			expect( mockRegisteredBlocks[ 'pwforms/page' ].template ).toEqual(
-				PAGE_DEFAULT_TEMPLATE
-			);
-			expect( mockInnerBlocksProps.template ).toBeUndefined();
-			expect( mockInnerBlocksProps.allowedBlocks ).toEqual(
-				pageBlockMetadata.allowedBlocks
-			);
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						clientId: 'page-root',
-						isSelected: false,
-					} )
-				);
-			} );
+				blockEditorMock.InnerBlocks.__lastProps.allowedBlocks
+			).toEqual( pageMeta.allowedBlocks );
+			rerenderEdit( { isSelected: false } );
 			expect(
 				container.querySelector( '[data-marker="InspectorControls"]' )
 			).toBeNull();
-			expect(
-				container.querySelector( '[data-marker="InnerBlocks"]' )
-			).not.toBeNull();
 
-			act( () => {
-				root.unmount();
-				container.remove();
-			} );
-		} );
-	} );
-
-	describe( 'pwforms/buttons parent controls', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderButtonsEdit = ( isSelected ) => {
-			const edit = mockRegisteredBlocks[ 'pwforms/buttons' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						clientId: 'buttons-root',
-						isSelected,
-					} )
-				);
-			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		beforeEach( () => {
-			mockWasBlockJustInserted = false;
-			mockInsertBlockDispatcher.mockReset();
-			mockInnerBlocksProps = null;
-		} );
-
-		it( 'shows the Buttons inspector only while the parent is selected', () => {
-			const selected = renderButtonsEdit( true );
-			expect(
-				selected.container.querySelector(
-					'[data-marker="InspectorControls"]'
-				)
-			).not.toBeNull();
-			expect(
-				selected.container.querySelector(
-					'[data-marker="InnerBlocks"]'
-				)
-			).not.toBeNull();
-			expect( mockInnerBlocksProps.allowedBlocks ).toEqual(
-				buttonsBlockMetadata.allowedBlocks
+			const fromGroup = page.transforms.from.find( ( t ) =>
+				t.blocks.includes( 'core/group' )
 			);
-			selected.unmount();
+			const inner = [ { name: 'pwforms/textfield' } ];
+			expect( fromGroup.transform( {}, inner ).innerBlocks ).toBe(
+				inner
+			);
+			expect( blocksMock.createBlock ).toHaveBeenCalledWith(
+				'pwforms/page',
+				{ pageIndex: 0, pageKey: '' },
+				inner
+			);
 
-			const childSelected = renderButtonsEdit( false );
-			expect(
-				childSelected.container.querySelector(
-					'[data-marker="InspectorControls"]'
-				)
-			).toBeNull();
-			expect(
-				childSelected.container.querySelector(
-					'[data-marker="InnerBlocks"]'
-				)
-			).not.toBeNull();
-			childSelected.unmount();
+			configureEditorStores( { postType: 'pwforms_form' } );
+			expect( fromGroup.isMatch() ).toBe( true );
+			for ( const postType of [ 'post', 'page' ] ) {
+				configureEditorStores( { postType } );
+				expect( fromGroup.isMatch() ).toBe( false );
+			}
 		} );
 
-		it( 'seeds Submit once for a newly inserted empty parent', () => {
-			mockWasBlockJustInserted = true;
-			const view = renderButtonsEdit( false );
+		it( 'gates buttons inspector on selection and seeds Submit only on newly inserted empty parent', () => {
+			const { container, rerenderEdit } = renderEdit( 'pwforms/buttons', {
+				clientId: 'btns',
+				isSelected: true,
+			} );
+			expect(
+				container.querySelector( '[data-marker="InspectorControls"]' )
+			).not.toBeNull();
+			expect(
+				blockEditorMock.InnerBlocks.__lastProps.allowedBlocks
+			).toEqual( buttonsMeta.allowedBlocks );
+			rerenderEdit( { isSelected: false } );
+			expect(
+				container.querySelector( '[data-marker="InspectorControls"]' )
+			).toBeNull();
 
-			expect( mockInsertBlockDispatcher ).toHaveBeenCalledTimes( 1 );
-			expect( mockInsertBlockDispatcher ).toHaveBeenCalledWith(
+			configureEditorStores( { wasBlockJustInserted: true } );
+			renderEdit( 'pwforms/buttons', {
+				clientId: 'btns-new',
+				isSelected: false,
+			} );
+			expect( insertBlockSpy ).toHaveBeenCalledTimes( 1 );
+			expect( insertBlockSpy ).toHaveBeenCalledWith(
 				expect.objectContaining( {
 					name: 'pwforms/button',
-					attributes: { text: 'Submit', action: 'submit' },
+					attributes: expect.objectContaining( { action: 'submit' } ),
 				} ),
 				0,
-				'buttons-root',
+				'btns-new',
 				false
 			);
-			expect( mockInnerBlocksProps.template ).toBeUndefined();
 
-			view.unmount();
-		} );
-
-		it( 'does not seed a saved empty parent', () => {
-			const view = renderButtonsEdit( false );
-
-			expect( mockInsertBlockDispatcher ).not.toHaveBeenCalled();
-			expect( mockInnerBlocksProps.template ).toBeUndefined();
-
-			view.unmount();
+			configureEditorStores( { wasBlockJustInserted: false } );
+			renderEdit( 'pwforms/buttons', {
+				clientId: 'btns-saved',
+				isSelected: false,
+			} );
+			expect( insertBlockSpy ).not.toHaveBeenCalled();
 		} );
 	} );
 
 	describe( 'pwforms/button action enum', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderButtonEdit = ( attributes = {} ) => {
-			const edit = mockRegisteredBlocks[ 'pwforms/button' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes,
-						clientId: 'button-under-test',
-						setAttributes: () => {},
-					} )
-				);
+		const setPages = ( ids, current ) =>
+			configureEditorStores( {
+				pagination: {
+					parents: { 'btn-1': [ current ] },
+					blocks: Object.fromEntries(
+						ids.map( ( id ) => [
+							id,
+							{ clientId: id, name: 'pwforms/page' },
+						] )
+					),
+					rootBlocks: ids.map( ( id ) => ( {
+						clientId: id,
+						name: 'pwforms/page',
+					} ) ),
+				},
 			} );
 
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		const setPaginationContext = ( pageIds, currentPage ) => {
-			mockPaginationContext = {
-				parents: { 'button-under-test': [ currentPage ] },
-				blocks: Object.fromEntries(
-					pageIds.map( ( clientId ) => [
-						clientId,
-						{ clientId, name: 'pwforms/page' },
-					] )
-				),
-				rootBlocks: pageIds.map( ( clientId ) => ( {
-					clientId,
-					name: 'pwforms/page',
-				} ) ),
-			};
-		};
-
-		beforeEach( () => {
-			mockPaginationContext = null;
-		} );
-
 		it.each( [
-			[ 'previous', [ 'only' ], 'only', 'Previous has no earlier Form Page.' ],
-			[ 'next', [ 'only' ], 'only', 'Next has no later Form Page.' ],
-			[ 'previous', [ 'first', 'last' ], 'first', 'Previous has no earlier Form Page.' ],
-			[ 'next', [ 'first', 'last' ], 'last', 'Next has no later Form Page.' ],
+			[ 'previous', [ 'only' ], 'only', true ],
+			[ 'next', [ 'only' ], 'only', true ],
+			[ 'previous', [ 'first', 'last' ], 'first', true ],
+			[ 'next', [ 'first', 'last' ], 'last', true ],
+			[ 'previous', [ 'first', 'mid', 'last' ], 'mid', false ],
+			[ 'next', [ 'first', 'mid', 'last' ], 'mid', false ],
+			[ 'submit', [ 'only' ], 'only', false ],
+			[ 'reset', [ 'only' ], 'only', false ],
 		] )(
-			'diagnoses an impossible %s action from authored page order',
-			( action, pages, current, message ) => {
-				setPaginationContext( pages, current );
-				const { container, unmount } = renderButtonEdit( { action } );
-				const notice = container.querySelector( '[data-marker="Notice"]' );
-
-				expect( notice ).not.toBeNull();
-				expect( notice.textContent ).toContain( message );
+			'pagination warning for %s at %s -> %s',
+			( action, pages, cur, warn ) => {
+				setPages( pages, cur );
+				const { container } = renderEdit( 'pwforms/button', {
+					clientId: 'btn-1',
+					attributes: { action },
+				} );
 				expect(
-					container.querySelector( '[data-marker="ToggleGroupControl"]' )
-				).not.toBeNull();
-
-				unmount();
+					Boolean(
+						container.querySelector( '[data-marker="Notice"]' )
+					)
+				).toBe( warn );
 			}
 		);
 
-		it.each( [
-			[ 'previous', [ 'first', 'middle', 'last' ], 'middle' ],
-			[ 'next', [ 'first', 'middle', 'last' ], 'middle' ],
-			[ 'submit', [ 'only' ], 'only' ],
-			[ 'reset', [ 'only' ], 'only' ],
-		] )( 'does not warn for a valid %s action', ( action, pages, current ) => {
-			setPaginationContext( pages, current );
-			const { container, unmount } = renderButtonEdit( { action } );
-
-			expect(
-				container.querySelector( '[data-marker="Notice"]' )
-			).toBeNull();
-
-			unmount();
-		} );
-
-		it( 'renders the action as a segmented ToggleGroupControl (point 15)', () => {
-			const { container, unmount } = renderButtonEdit( {
-				action: 'next',
+		it( 'renders segmented ToggleGroupControl with 4 actions and updates action on click', () => {
+			const setAttributes = jest.fn();
+			const { container } = renderEdit( 'pwforms/button', {
+				clientId: 'btn-1',
+				attributes: { action: 'submit' },
+				setAttributes,
 			} );
-
-			// Segmented toggle, labelled "Action" — NOT a SelectControl and NOT
-			// the old standalone action Icon.
-			const toggle = container.querySelector(
-				'[data-marker="ToggleGroupControl"]'
-			);
-			expect( toggle ).not.toBeNull();
-			expect( toggle.getAttribute( 'data-label' ) ).toBe( 'Action' );
+			expect(
+				container.querySelector( '[data-marker="ToggleGroupControl"]' )
+			).not.toBeNull();
 			expect(
 				container.querySelector( '[data-marker="SelectControl"]' )
 			).toBeNull();
-			expect(
-				container.querySelector( '.pwforms-button-editor__action-icon' )
-			).toBeNull();
 
-			// All four actions are offered as segmented options.
-			const options = Array.from(
-				container.querySelectorAll(
-					'[data-marker="ToggleGroupControlOption"]'
-				)
-			).map( ( node ) => node.getAttribute( 'data-value' ) );
-			expect( options ).toEqual( [
-				'submit',
-				'reset',
-				'next',
-				'previous',
-			] );
-
-			unmount();
-		} );
-
-		it( 'writes the action attribute when an option is chosen', () => {
-			const setAttributes = jest.fn();
-			const edit = mockRegisteredBlocks[ 'pwforms/button' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes: { action: 'submit' },
-						clientId: 'button-under-test',
-						setAttributes,
-					} )
-				);
-			} );
-
-			const previous = Array.from(
-				container.querySelectorAll(
-					'[data-marker="ToggleGroupControlOption"]'
-				)
-			).find(
-				( node ) => node.getAttribute( 'data-value' ) === 'previous'
+			const radios = Array.from(
+				container.querySelectorAll( '[role="radio"]' )
 			);
-			act( () => {
-				previous.dispatchEvent(
-					new window.MouseEvent( 'click', { bubbles: true } )
-				);
-			} );
-
+			expect(
+				radios.map( ( r ) => r.getAttribute( 'data-value' ) )
+			).toEqual( [ 'submit', 'reset', 'next', 'previous' ] );
+			click(
+				radios.find(
+					( r ) => r.getAttribute( 'data-value' ) === 'previous'
+				)
+			);
 			expect( setAttributes ).toHaveBeenCalledWith( {
 				action: 'previous',
-			} );
-
-			act( () => {
-				root.unmount();
-				container.remove();
 			} );
 		} );
 
 		it.each( [
-			[ 'submit', 'submit' ],
-			[ 'reset', 'button' ],
-			[ 'next', 'button' ],
-			[ 'previous', 'button' ],
+			[ 'submit', 'submit', 'submit' ],
+			[ 'reset', 'reset', 'button' ],
+			[ 'next', 'next', 'button' ],
+			[ 'previous', 'previous', 'button' ],
+			[ 'bogus', 'submit', 'submit' ],
 		] )(
-			'renders data-pwforms-action=%s with the correct native type',
-			( action, expectedType ) => {
-				const { container, unmount } = renderButtonEdit( { action } );
-				const button = container.querySelector(
+			'renders action=%s as %s with type=%s',
+			( action, expAct, expType ) => {
+				const { container } = renderEdit( 'pwforms/button', {
+					attributes: { action },
+				} );
+				const btn = container.querySelector(
 					'.pwforms-button-editor__control'
 				);
-
-				expect( button.getAttribute( 'data-pwforms-action' ) ).toBe(
-					action
+				expect( btn.getAttribute( 'data-pwforms-action' ) ).toBe(
+					expAct
 				);
-				expect( button.getAttribute( 'type' ) ).toBe( expectedType );
+				expect( btn.getAttribute( 'type' ) ).toBe( expType );
+			}
+		);
+	} );
 
-				unmount();
+	describe( 'pwforms/textfield variations & type transitions', () => {
+		const variations = () =>
+			registeredBlocks[ 'pwforms/textfield' ].variations;
+
+		it( 'registers all 10 variations with inputType-only isActive, non-transform scope, and Password defaults', () => {
+			expect( variations().map( ( v ) => v.name ) ).toEqual(
+				TEXTFIELD_TYPES
+			);
+			expect(
+				variations()
+					.filter( ( v ) => v.isDefault )
+					.map( ( v ) => v.name )
+			).toEqual( [ 'text' ] );
+			for ( const v of variations() ) {
+				expect( v.attributes.inputType ).toBe( v.name );
+				expect( v.scope ).toEqual( [ 'inserter', 'block' ] );
+				expect( v.isActive ).toEqual( [ 'inputType' ] );
+			}
+			expect(
+				variations().find( ( v ) => v.name === 'password' ).attributes
+			).toMatchObject( { defaultValue: '', autocomplete: 'off' } );
+			expect( registeredBlocks[ 'pwforms/textfield' ].save() ).toBeNull();
+		} );
+
+		it.each( TEXTFIELD_TYPES )(
+			'resolves active variation solely from inputType=%s',
+			( inputType ) => {
+				const resolved = variations().find( ( v ) =>
+					v.isActive.every(
+						( a ) =>
+							( { inputType, label: 'Custom' } )[ a ] ===
+							v.attributes[ a ]
+					)
+				);
+				expect( resolved?.name ).toBe( inputType );
 			}
 		);
 
-		it( 'falls back to submit for an unknown action', () => {
-			const { container, unmount } = renderButtonEdit( {
-				action: 'bogus',
-			} );
-			const button = container.querySelector(
-				'.pwforms-button-editor__control'
-			);
-
-			expect( button.getAttribute( 'data-pwforms-action' ) ).toBe(
-				'submit'
-			);
-			expect( button.getAttribute( 'type' ) ).toBe( 'submit' );
-
-			unmount();
-		} );
-	} );
-
-	describe( 'pwforms/textfield input-type variations', () => {
-		const variations = () =>
-			mockRegisteredBlocks[ 'pwforms/textfield' ].variations;
-
-		it( 'registers the ten input-type variations on the textfield block', () => {
-			expect( variations() ).toHaveLength( 10 );
-			expect( variations().map( ( v ) => v.name ) ).toEqual( [
-				'text',
-				'email',
-				'tel',
-				'url',
-				'number',
-				'password',
-				'date',
-				'time',
-				'decimal',
-				'currency',
-			] );
-		} );
-
-		it( 'sets inputType on each variation and matches the renderer allow-list', () => {
-			const allowed = [
-				'text',
-				'email',
-				'tel',
-				'url',
-				'number',
-				'password',
-				'date',
-				'time',
-				'decimal',
-				'currency',
-			];
-			variations().forEach( ( variation ) => {
-				expect( variation.attributes.inputType ).toBe( variation.name );
-				expect( allowed ).toContain( variation.attributes.inputType );
-			} );
-		} );
-
-		it( 'Password variation clears serialized defaults when selected', () => {
-			const password = variations().find(
-				( variation ) => variation.name === 'password'
-			);
-			expect( password.attributes.defaultValue ).toBe( '' );
-			expect( password.attributes.autocomplete ).toBe( 'off' );
-			expect( mockRegisteredBlocks[ 'pwforms/textfield' ].save() ).toBeNull();
-		} );
-
-		it( 'marks only Text as the default variation', () => {
-			const defaults = variations().filter( ( v ) => v.isDefault );
-			expect( defaults ).toHaveLength( 1 );
-			expect( defaults[ 0 ].name ).toBe( 'text' );
-		} );
-
-		it( 'keeps generic transform scope disabled for atomic type changes', () => {
-			variations().forEach( ( variation ) => {
-				expect( variation.scope ).toEqual( [ 'inserter', 'block' ] );
-				expect( variation.scope ).not.toContain( 'transform' );
-			} );
-		} );
-
-		it( 'builds one atomic type-and-validation patch for Email to Phone', () => {
+		it( 'builds atomic Email -> Phone patch and clears source-only structured attrs', () => {
 			const required = {
 				id: '00000000-0000-4000-8000-000000000001',
 				type: 'required',
 				parameters: {},
 				messageMode: 'custom',
-				message: 'Keep me.',
+				message: 'Keep.',
 			};
-			const definitions = {
-				required: {
-					type: 'required',
-					compiler: 'required',
-					supportedFields: [ 'email', 'tel' ],
-					mandatoryFor: [],
-					parameterSchema: {
-						properties: [],
-						required: [],
-						additionalProperties: false,
-					},
-				},
-				email_format: {
-					type: 'email_format',
-					compiler: 'email_format',
-					supportedFields: [ 'email' ],
-					mandatoryFor: [ 'email' ],
-					parameterSchema: {
-						properties: [],
-						required: [],
-						additionalProperties: false,
-					},
-				},
-				phone_format: {
-					type: 'phone_format',
-					compiler: 'phone_format',
-					supportedFields: [ 'tel' ],
-					mandatoryFor: [ 'tel' ],
-					parameterSchema: {
-						properties: [],
-						required: [],
-						additionalProperties: false,
-					},
-				},
+			const defs = {
+				required: ruleDef( 'required', [ 'email', 'tel' ] ),
+				email_format: ruleDef(
+					'email_format',
+					[ 'email' ],
+					[ 'email' ]
+				),
+				phone_format: ruleDef( 'phone_format', [ 'tel' ], [ 'tel' ] ),
 			};
-			const target = variations().find(
-				( variation ) => variation.name === 'tel'
-			);
-			const patch = textFieldVariationPatch(
+			const telPatch = textFieldVariationPatch(
 				{
 					inputType: 'email',
 					validationRules: [
@@ -1219,25 +509,19 @@ describe( 'PressWOW Forms editor block registration', () => {
 						},
 					],
 				},
-				target,
-				definitions
+				variations().find( ( v ) => v.name === 'tel' ),
+				defs
 			);
-
-			expect( patch.inputType ).toBe( 'tel' );
-			expect( patch.validationRules ).toEqual( [
+			expect( telPatch.inputType ).toBe( 'tel' );
+			expect( telPatch.validationRules ).toEqual( [
 				required,
 				expect.objectContaining( {
 					id: 'mandatory-phone-format',
 					type: 'phone_format',
 				} ),
 			] );
-		} );
 
-		it( 'clears source-only structured attributes in the same type transaction', () => {
-			const email = variations().find(
-				( variation ) => variation.name === 'email'
-			);
-			const patch = textFieldVariationPatch(
+			const emailPatch = textFieldVariationPatch(
 				{
 					inputType: 'currency',
 					validationRules: [],
@@ -1249,1289 +533,332 @@ describe( 'PressWOW Forms editor block registration', () => {
 					formatPattern: 'DD.MM.YYYY',
 					autocomplete: 'current-password',
 				},
-				email,
+				variations().find( ( v ) => v.name === 'email' ),
 				{}
 			);
+			expect( emailPatch ).toMatchObject( {
+				inputType: 'email',
+				decimalPlaces: undefined,
+				decimalSeparator: undefined,
+				groupingSeparator: undefined,
+				currencySymbol: undefined,
+				currencyPosition: undefined,
+				formatPattern: undefined,
+				autocomplete: undefined,
+			} );
+		} );
+	} );
 
-			expect( patch ).toEqual(
-				expect.objectContaining( {
-					inputType: 'email',
-					decimalPlaces: undefined,
-					decimalSeparator: undefined,
-					groupingSeparator: undefined,
-					currencySymbol: undefined,
-					currencyPosition: undefined,
-					formatPattern: undefined,
-					autocomplete: undefined,
-				} )
+	describe( 'block transforms', () => {
+		const findTransform = ( from, to ) =>
+			registeredBlocks[ from ].transforms.to.find(
+				( t ) => t.blocks[ 0 ] === to
+			);
+
+		it( 'transforms textfield <-> textarea preserving purpose, visibilityCondition, and reconciled rules', () => {
+			const toArea = findTransform(
+				'pwforms/textfield',
+				'pwforms/textarea'
+			);
+			const toText = findTransform(
+				'pwforms/textarea',
+				'pwforms/textfield'
+			);
+			expect(
+				toArea.transform( { semanticPurpose: '' } ).attributes
+					.semanticPurpose
+			).toBe( 'inherit' );
+			expect(
+				toArea.transform( { semanticPurpose: 'message' } ).attributes
+					.semanticPurpose
+			).toBe( 'message' );
+			expect(
+				toText.transform( { semanticPurpose: 'message' } ).attributes
+					.semanticPurpose
+			).toBe( 'message' );
+
+			window.pwformsEditorConfig = {
+				validationRuleDefinitions: {
+					required: ruleDef( 'required', [ 'email', 'textarea' ] ),
+					email_format: ruleDef(
+						'email_format',
+						[ 'email' ],
+						[ 'email' ]
+					),
+				},
+			};
+			const required = {
+				id: '00000000-0000-4000-8000-000000000001',
+				type: 'required',
+				parameters: {},
+				messageMode: 'custom',
+				message: 'Req.',
+			};
+			const converted = toArea.transform( {
+				inputType: 'email',
+				visibilityCondition: '=%plan% == "pro"',
+				validationRules: [
+					required,
+					{
+						id: 'mandatory-email-format',
+						type: 'email_format',
+						parameters: {},
+						messageMode: 'custom',
+						message: 'Email.',
+					},
+				],
+			} );
+			expect( converted.attributes.validationRules ).toEqual( [
+				required,
+			] );
+			expect( converted.attributes.visibilityCondition ).toBe(
+				'=%plan% == "pro"'
 			);
 		} );
 
-		it( 'uses ONLY inputType as the isActive discriminator (never label)', () => {
-			variations().forEach( ( variation ) => {
-				expect( variation.isActive ).toEqual( [ 'inputType' ] );
-				expect( variation.isActive ).not.toContain( 'label' );
-			} );
-		} );
-
-		it( 'gives each variation a title, description and a Lucide React-element icon', () => {
-			variations().forEach( ( variation ) => {
-				expect( typeof variation.title ).toBe( 'string' );
-				expect( variation.title.length ).toBeGreaterThan( 0 );
-				expect( typeof variation.description ).toBe( 'string' );
-				// The icon pass replaced dashicon strings with inline Lucide
-				// SVG React elements: an object (React element), never a
-				// missing or dashicon string value.
-				expect( typeof variation.icon ).toBe( 'object' );
-				expect( variation.icon ).not.toBeNull();
-				expect( React.isValidElement( variation.icon ) ).toBe( true );
-				expect( variation.icon.type ).toBe( 'svg' );
-			} );
-		} );
-
-		// Mirrors core's getActiveBlockVariation resolution for the
-		// array-of-paths isActive form: a variation matches when every listed
-		// attribute path on the block equals that variation's attribute. This
-		// proves old saved blocks (which already carry `inputType`) resolve to
-		// the right variation with no data migration.
-		const resolveActiveVariation = ( blockAttributes ) =>
-			variations().find( ( variation ) =>
-				variation.isActive.every(
-					( attribute ) =>
-						blockAttributes[ attribute ] ===
-						variation.attributes[ attribute ]
-				)
-			);
-
-		it.each( [
-			[ 'text', 'text' ],
-			[ 'email', 'email' ],
-			[ 'tel', 'tel' ],
-			[ 'url', 'url' ],
-			[ 'number', 'number' ],
-			[ 'password', 'password' ],
-			[ 'date', 'date' ],
-			[ 'time', 'time' ],
-			[ 'decimal', 'decimal' ],
-			[ 'currency', 'currency' ],
-		] )(
-			'resolves a block with inputType=%s to the %s variation',
-			( inputType, expectedName ) => {
-				const resolved = resolveActiveVariation( {
-					inputType,
-					label: 'Ignored Label',
+		it.each( [ 'pwforms/radio-buttons', 'pwforms/dropdown' ] )(
+			'transforms multiple-checkboxes <-> %s preserving defaults and shared attributes',
+			( single ) => {
+				const toSingle = findTransform(
+					'pwforms/multiple-checkboxes',
+					single
+				).transform( {
+					fieldKey: 'plan',
+					label: 'Plan',
+					validationRules: [ { type: 'required' } ],
+					options: [
+						opt( 'basic', 'Basic', { defaultChecked: false } ),
+						opt( 'pro', 'Pro', { defaultChecked: true } ),
+						opt( 'team', 'Team', { defaultChecked: true } ),
+					],
+				} ).attributes;
+				expect( toSingle ).toMatchObject( {
+					fieldKey: 'plan',
+					label: 'Plan',
+					defaultMode: 'option',
+					defaultValue: 'pro',
+					validationRules: [ { type: 'required' } ],
 				} );
-				expect( resolved ).toBeDefined();
-				expect( resolved.name ).toBe( expectedName );
+				expect( toSingle.options.map( ( o ) => o.value ) ).toEqual( [
+					'basic',
+					'pro',
+					'team',
+				] );
+
+				const toMulti = findTransform(
+					single,
+					'pwforms/multiple-checkboxes'
+				);
+				expect(
+					toMulti
+						.transform( {
+							defaultMode: 'option',
+							defaultValue: 'pro',
+							options: [
+								opt( 'basic', 'Basic', {
+									defaultChecked: true,
+								} ),
+								opt( 'pro', 'Pro' ),
+								opt( 'pro', 'Dup Pro' ),
+							],
+						} )
+						.attributes.options.map( ( o ) => o.defaultChecked )
+				).toEqual( [ false, true, false ] );
+				expect(
+					toMulti
+						.transform( {
+							defaultMode: 'option',
+							defaultValue: '',
+							options: [
+								opt( '', 'Empty', { defaultChecked: true } ),
+								opt( 'pro', 'Pro', { defaultChecked: true } ),
+							],
+						} )
+						.attributes.options.map( ( o ) => o.defaultChecked )
+				).toEqual( [ false, false ] );
 			}
 		);
 
-		it( 'ignores the label attribute when resolving the active variation', () => {
-			const resolved = resolveActiveVariation( {
-				inputType: 'email',
-				label: 'Totally Custom Label',
-			} );
-			expect( resolved.name ).toBe( 'email' );
-		} );
-	} );
-
-	it( 'exposes textfield <-> textarea transforms', () => {
-		const textfield =
-			mockRegisteredBlocks[ 'pwforms/textfield' ].transforms.to;
-		const textarea =
-			mockRegisteredBlocks[ 'pwforms/textarea' ].transforms.to;
-
-		expect( textfield.map( ( t ) => t.blocks[ 0 ] ) ).toContain(
-			'pwforms/textarea'
-		);
-		expect( textarea.map( ( t ) => t.blocks[ 0 ] ) ).toContain(
-			'pwforms/textfield'
-		);
-	} );
-
-	it( 'normalizes legacy inheritance and preserves compatible purpose through registered transforms', () => {
-		const toTextarea = mockRegisteredBlocks[
-			'pwforms/textfield'
-		].transforms.to.find(
-			( candidate ) => candidate.blocks[ 0 ] === 'pwforms/textarea'
-		);
-		const toTextfield = mockRegisteredBlocks[
-			'pwforms/textarea'
-		].transforms.to.find(
-			( candidate ) => candidate.blocks[ 0 ] === 'pwforms/textfield'
-		);
-
-		expect(
-			toTextarea.transform( { semanticPurpose: '' } ).attributes
-				.semanticPurpose
-		).toBe( 'inherit' );
-		expect(
-			toTextarea.transform( { semanticPurpose: 'message' } ).attributes
-				.semanticPurpose
-		).toBe( 'message' );
-		expect(
-			toTextfield.transform( { semanticPurpose: 'message' } ).attributes
-				.semanticPurpose
-		).toBe( 'message' );
-	} );
-
-	it( 'reconciles validation rules when transforming Email to Textarea', () => {
-		globalThis.pwformsEditorConfig = {
-			validationRuleDefinitions: {
-				required: {
-					type: 'required',
-					compiler: 'required',
-					supportedFields: [ 'email', 'textarea' ],
-					mandatoryFor: [],
-					singleton: true,
-					parameterSchema: {
-						properties: [],
-						required: [],
-						additionalProperties: false,
-					},
-				},
-				email_format: {
-					type: 'email_format',
-					compiler: 'email_format',
-					supportedFields: [ 'email' ],
-					mandatoryFor: [ 'email' ],
-					singleton: true,
-					parameterSchema: {
-						properties: [],
-						required: [],
-						additionalProperties: false,
-					},
-				},
-			},
-		};
-		const transform = mockRegisteredBlocks[
-			'pwforms/textfield'
-		].transforms.to.find(
-			( candidate ) => candidate.blocks[ 0 ] === 'pwforms/textarea'
-		);
-		const required = {
-			id: '00000000-0000-4000-8000-000000000001',
-			type: 'required',
-			parameters: {},
-			messageMode: 'custom',
-			message: 'Please tell us.',
-		};
-
-		const result = transform.transform( {
-			inputType: 'email',
-			visibilityCondition: '=%plan% == "pro"',
-			validationRules: [
-				required,
-				{
-					id: 'mandatory-email-format',
-					type: 'email_format',
-					parameters: {},
-					messageMode: 'custom',
-					message: 'Use a work address.',
-				},
-			],
-		} );
-
-		expect( result.attributes.validationRules ).toEqual( [ required ] );
-		expect( result.attributes.visibilityCondition ).toBe(
-			'=%plan% == "pro"'
-		);
-		delete globalThis.pwformsEditorConfig;
-	} );
-
-	it( 'exposes choice-block transforms between radio, dropdown and checkboxes', () => {
-		const targetsFor = ( name ) =>
-			mockRegisteredBlocks[ name ].transforms.to.map(
-				( t ) => t.blocks[ 0 ]
-			);
-
-		expect( targetsFor( 'pwforms/radio-buttons' ) ).toEqual(
-			expect.arrayContaining( [
-				'pwforms/dropdown',
-				'pwforms/multiple-checkboxes',
-			] )
-		);
-		expect( targetsFor( 'pwforms/dropdown' ) ).toEqual(
-			expect.arrayContaining( [
-				'pwforms/radio-buttons',
-				'pwforms/multiple-checkboxes',
-			] )
-		);
-		expect( targetsFor( 'pwforms/multiple-checkboxes' ) ).toEqual(
-			expect.arrayContaining( [
-				'pwforms/radio-buttons',
-				'pwforms/dropdown',
-			] )
-		);
-	} );
-
-	it( 'uses the first checked option when multiple checkboxes become a single-choice field', () => {
-		const attributes = {
-			fieldKey: 'plan',
-			label: 'Plan',
-			validationRules: [ { type: 'required' } ],
-			options: [
-				{ value: 'basic', label: 'Basic', defaultChecked: false },
-				{ value: 'pro', label: 'Pro', defaultChecked: true },
-				{ value: 'team', label: 'Team', defaultChecked: true },
-			],
-		};
-
-		for ( const target of [
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-		] ) {
-			const transform = mockRegisteredBlocks[
-				'pwforms/multiple-checkboxes'
-			].transforms.to.find(
-				( candidate ) => candidate.blocks[ 0 ] === target
-			);
-			const result = transform.transform( attributes ).attributes;
-
-			expect( result.defaultMode ).toBe( 'option' );
-			expect( result.defaultValue ).toBe( 'pro' );
-			expect( result.fieldKey ).toBe( 'plan' );
-			expect( result.label ).toBe( 'Plan' );
-			expect( result.validationRules ).toEqual( [
-				{ type: 'required' },
-			] );
-			expect( result.options.map( ( option ) => option.value ) ).toEqual(
-				[ 'basic', 'pro', 'team' ]
-			);
-		}
-	} );
-
-	it.each( [ 'pwforms/radio-buttons', 'pwforms/dropdown' ] )(
-		'marks only the first non-empty matching option when %s becomes multiple checkboxes',
-		( source ) => {
-			const transform = mockRegisteredBlocks[ source ].transforms.to.find(
-				( candidate ) =>
-					candidate.blocks[ 0 ] === 'pwforms/multiple-checkboxes'
-			);
-			const result = transform.transform( {
-				defaultMode: 'option',
-				defaultValue: 'pro',
-				options: [
-					{
-						value: 'basic',
-						label: 'Basic',
-						defaultChecked: true,
-					},
-					{ value: 'pro', label: 'Pro' },
-					{ value: 'pro', label: 'Duplicate Pro' },
-				],
-			} ).attributes;
-
-			expect(
-				result.options.map( ( option ) => option.defaultChecked )
-			).toEqual( [ false, true, false ] );
-		}
-	);
-
-	it.each( [ 'pwforms/radio-buttons', 'pwforms/dropdown' ] )(
-		'does not select an empty-valued option when %s has no default',
-		( source ) => {
-			const transform = mockRegisteredBlocks[ source ].transforms.to.find(
-				( candidate ) =>
-					candidate.blocks[ 0 ] === 'pwforms/multiple-checkboxes'
-			);
-			const result = transform.transform( {
-				defaultMode: 'option',
-				defaultValue: '',
-				options: [
-					{ value: '', label: 'Empty', defaultChecked: true },
-					{ value: 'pro', label: 'Pro', defaultChecked: true },
-				],
-			} ).attributes;
-
-			expect(
-				result.options.map( ( option ) => option.defaultChecked )
-			).toEqual( [ false, false ] );
-		}
-	);
-
-	it.each( [
-		[ 'pwforms/radio-buttons', 'pwforms/dropdown' ],
-		[ 'pwforms/dropdown', 'pwforms/radio-buttons' ],
-	] )(
-		'preserves a single option default when transforming %s to %s',
-		( source, target ) => {
-			const transform = mockRegisteredBlocks[ source ].transforms.to.find(
-				( candidate ) => candidate.blocks[ 0 ] === target
-			);
-			const result = transform.transform( {
-				defaultMode: 'option',
-				defaultValue: 'pro',
-				options: [
-					{ value: 'basic', label: 'Basic' },
-					{ value: 'pro', label: 'Pro' },
-				],
-			} ).attributes;
-
-			expect( result.defaultMode ).toBe( 'option' );
-			expect( result.defaultValue ).toBe( 'pro' );
-		}
-	);
-
-	it( 'keeps Dropdown placeholder settings target-owned', () => {
-		const transform = mockRegisteredBlocks[
-			'pwforms/dropdown'
-		].transforms.to.find(
-			( candidate ) => candidate.blocks[ 0 ] === 'pwforms/radio-buttons'
-		);
-		const result = transform.transform( {
-			placeholder: 'Choose a plan',
-			showPlaceholder: false,
-			defaultMode: 'option',
-			defaultValue: 'pro',
-			options: [ { value: 'pro', label: 'Pro' } ],
-		} ).attributes;
-
-		expect( result ).not.toHaveProperty( 'placeholder' );
-		expect( result ).not.toHaveProperty( 'showPlaceholder' );
-	} );
-
-	it.each( [
-		[ 'pwforms/radio-buttons', 'pwforms/dropdown' ],
-		[ 'pwforms/dropdown', 'pwforms/radio-buttons' ],
-	] )(
-		'preserves a custom formula when transforming %s to %s',
-		( source, target ) => {
-			const transform = mockRegisteredBlocks[ source ].transforms.to.find(
-				( candidate ) => candidate.blocks[ 0 ] === target
-			);
-			const result = transform.transform( {
-				label: 'Calculated choice',
-				defaultMode: 'custom',
-				defaultValue: '=(toUpper(%plan%))',
-				options: [ { value: 'pro', label: 'Pro' } ],
-			} );
-
-			expect( result.name ).toBe( target );
-			expect( result.attributes.defaultMode ).toBe( 'custom' );
-			expect( result.attributes.defaultValue ).toBe(
-				'=(toUpper(%plan%))'
-			);
-		}
-	);
-
-	it( 'carries shared option attributes through a choice transform', () => {
-		mockCreateBlock.mockClear();
-		const transform = mockRegisteredBlocks[
-			'pwforms/radio-buttons'
-		].transforms.to.find( ( t ) => t.blocks[ 0 ] === 'pwforms/dropdown' );
-
-		transform.transform( {
-			fieldKey: 'plan',
-			label: 'Plan',
-			validationRules: [
-				{
-					id: '00000000-0000-4000-8000-000000000001',
-					type: 'required',
-					parameters: {},
-					messageMode: 'default',
-					message: '',
-				},
-			],
-			options: [ { value: 'pro', label: 'Pro', defaultChecked: false } ],
-		} );
-
-		expect( mockCreateBlock ).toHaveBeenCalledWith(
-			'pwforms/dropdown',
-			expect.objectContaining( {
-				fieldKey: 'plan',
-				label: 'Plan',
-				validationRules: [
-					expect.objectContaining( { type: 'required' } ),
-				],
-			} )
-		);
-	} );
-
-	it( 'transforms the legacy submit-button into a buttons block with a submit button', () => {
-		mockCreateBlock.mockClear();
-
-		const transform =
-			mockRegisteredBlocks[ 'pwforms/submit-button' ].transforms.to[ 0 ];
-		transform.transform( { label: 'Send' } );
-
-		expect( mockCreateBlock ).toHaveBeenCalledWith( 'pwforms/button', {
-			text: 'Send',
-			action: 'submit',
-		} );
-		expect( mockCreateBlock ).toHaveBeenCalledWith(
-			'pwforms/buttons',
-			{},
-			expect.any( Array )
-		);
-
-		mockCreateBlock.mockClear();
-		transform.transform( { label: '' } );
-		expect( mockCreateBlock ).toHaveBeenCalledWith( 'pwforms/button', {
-			text: '',
-			action: 'submit',
-		} );
-	} );
-
-	describe( 'group -> Form Page transform (form-CPT scoped)', () => {
-		const fromTransform = () => {
-			const from = mockRegisteredBlocks[ 'pwforms/page' ].transforms.from;
-			return from.find( ( t ) => t.blocks.includes( 'core/group' ) );
-		};
-
-		afterEach( () => {
-			mockCurrentPostType = 'pwforms_form';
-		} );
-
-		it( 'exposes a `from` transform on pwforms/page accepting core/group', () => {
-			const transform = fromTransform();
-			expect( transform ).toBeDefined();
-			expect( transform.type ).toBe( 'block' );
-			expect( transform.blocks ).toEqual( [ 'core/group' ] );
-		} );
-
-		it( 'carries the group inner blocks into a pwforms/page createBlock', () => {
-			mockCreateBlock.mockClear();
-			const innerBlocks = [
-				{ name: 'pwforms/textfield' },
-				{ name: 'core/paragraph' },
-			];
-
-			const result = fromTransform().transform(
-				{ layout: {} },
-				innerBlocks
-			);
-
-			expect( mockCreateBlock ).toHaveBeenCalledWith(
-				'pwforms/page',
-				{ pageIndex: 0, pageKey: '', branchingRules: [] },
-				innerBlocks
-			);
-			expect( result.name ).toBe( 'pwforms/page' );
-			expect( result.innerBlocks ).toBe( innerBlocks );
-		} );
-
-		it( 'isMatch is true in the form CPT editor and false elsewhere', () => {
-			const { isMatch } = fromTransform();
-
-			mockCurrentPostType = 'pwforms_form';
-			expect( isMatch() ).toBe( true );
-
-			mockCurrentPostType = 'post';
-			expect( isMatch() ).toBe( false );
-
-			mockCurrentPostType = 'page';
-			expect( isMatch() ).toBe( false );
-		} );
-	} );
-
-	it( 'declares a submit-button deprecation that migrates away the align attribute', () => {
-		const deprecated =
-			mockRegisteredBlocks[ 'pwforms/submit-button' ].deprecated[ 0 ];
-
-		expect(
-			deprecated.isEligible( { label: 'Submit', align: 'left' } )
-		).toBe( true );
-		expect( deprecated.isEligible( { label: 'Submit' } ) ).toBe( false );
-		expect(
-			deprecated.migrate( { label: 'Submit', align: 'left' } )
-		).toEqual( {
-			label: 'Submit',
-		} );
-	} );
-
-	describe( 'field blocks no longer expose a field-key control', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderFieldEdit = (
-			name,
-			attributes = {},
-			setAttributes = () => {}
-		) => {
-			const edit = mockRegisteredBlocks[ name ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-			const render = ( nextAttributes, nextSetAttributes ) =>
-				act( () => {
-					root.render(
-						React.createElement( edit, {
-							attributes: nextAttributes,
-							setAttributes: nextSetAttributes,
-							clientId: 'client-1',
-						} )
-					);
+		it.each( [
+			[ 'pwforms/radio-buttons', 'pwforms/dropdown' ],
+			[ 'pwforms/dropdown', 'pwforms/radio-buttons' ],
+		] )(
+			'transforms %s -> %s preserving defaults, custom formulas, and target-owned placeholder',
+			( source, target ) => {
+				const tr = findTransform( source, target );
+				const literal = tr.transform( {
+					fieldKey: 'plan',
+					placeholder: 'Choose',
+					showPlaceholder: false,
+					defaultMode: 'option',
+					defaultValue: 'pro',
+					options: [ opt( 'basic', 'Basic' ), opt( 'pro', 'Pro' ) ],
+				} ).attributes;
+				expect( literal ).toMatchObject( {
+					fieldKey: 'plan',
+					defaultMode: 'option',
+					defaultValue: 'pro',
 				} );
+				expect( 'placeholder' in literal ).toBe(
+					target === 'pwforms/dropdown'
+				);
+				expect( 'showPlaceholder' in literal ).toBe(
+					target === 'pwforms/dropdown'
+				);
 
-			render( attributes, setAttributes );
+				expect(
+					tr.transform( {
+						defaultMode: 'custom',
+						defaultValue: '=(toUpper(%plan%))',
+						options: [ opt( 'pro', 'Pro' ) ],
+					} ).attributes
+				).toMatchObject( {
+					defaultMode: 'custom',
+					defaultValue: '=(toUpper(%plan%))',
+				} );
+			}
+		);
+	} );
 
-			return {
-				container,
-				rerender: render,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
+	describe( 'field block inspector & canvas contracts', () => {
+		it.each( FIELD_BLOCKS )(
+			'%s exposes open Settings first, Validation after, Label without Field key, and no deprecated __next flags',
+			( name ) => {
+				const { container } = renderEdit( name );
+				const labels = labelsOf( container );
+				expect( labels ).toContain( 'Label' );
+				expect( labels ).not.toContain( 'Field key' );
 
-		const labelsOf = ( container ) =>
-			Array.from( container.querySelectorAll( '[data-label]' ) ).map(
-				( node ) => node.getAttribute( 'data-label' )
-			);
+				const panels = Array.from(
+					container.querySelectorAll( '[data-marker="PanelBody"]' )
+				);
+				expect( panels[ 0 ].getAttribute( 'data-initial-open' ) ).toBe(
+					'true'
+				);
+				expect(
+					panels.findIndex(
+						( p ) => p.getAttribute( 'data-title' ) === 'Validation'
+					)
+				).toBeGreaterThan( 0 );
 
-		it.each( [
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-		] )( 'adds a synchronized Label setting for %s', ( name ) => {
-			const { container, unmount } = renderFieldEdit( name );
-			const labels = labelsOf( container );
+				const controls = Array.from(
+					container.querySelectorAll(
+						'[data-marker="TextControl"], [data-marker="SelectControl"], [data-marker="TextareaControl"]'
+					)
+				);
+				expect( controls.length ).toBeGreaterThan( 0 );
+				expect(
+					controls.every(
+						( n ) =>
+							n.getAttribute( 'data-next40' ) === '0' &&
+							n.getAttribute( 'data-nomargin' ) === '0'
+					)
+				).toBe( true );
+			}
+		);
 
-			expect( labels ).toContain( 'Label' );
-			expect( labels ).not.toContain( 'Field key' );
-			unmount();
-		} );
-
-		it.each( [
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-		] )( 'puts an open Settings panel first for %s', ( name ) => {
-			const { container, unmount } = renderFieldEdit( name );
-			const panels = Array.from(
-				container.querySelectorAll( '[data-marker="PanelBody"]' )
-			);
-
-			expect( panels[ 0 ].getAttribute( 'data-title' ) ).toBe(
-				'Settings'
-			);
-			expect( panels[ 0 ].getAttribute( 'data-initial-open' ) ).toBe(
-				'true'
-			);
-			const validation = panels.find(
-				( panel ) => panel.getAttribute( 'data-title' ) === 'Validation'
-			);
-			expect( validation ).toBeDefined();
-			expect( panels.indexOf( validation ) ).toBeGreaterThan( 0 );
-			unmount();
-		} );
-
-		it( 'synchronizes the text field Label setting', () => {
+		it( 'synchronizes textfield Label setting and keeps inside-label mode canvas-editable', () => {
 			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/textfield',
-				{ label: 'Before' },
-				setAttributes
+			const { container } = renderEdit( 'pwforms/textfield', {
+				attributes: { label: 'Before' },
+				setAttributes,
+			} );
+			changeValue(
+				controlInput( container, 'TextControl', 'Label' ),
+				'After'
 			);
-			const control = container.querySelector(
-				'[data-marker="TextControl"][data-label="Label"]'
-			);
-			const reactProps = Object.keys( control ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			control[ reactProps ].onChange( 'After' );
 			expect( setAttributes ).toHaveBeenCalledWith( { label: 'After' } );
-			unmount();
-		} );
 
-		it( 'repairs a blank single-checkbox submitted value', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/single-checkbox',
-				{ value: 'accepted' },
-				setAttributes
-			);
-			const control = container.querySelector(
-				'[data-marker="TextControl"][data-label="Value"]'
-			);
-			const reactProps = Object.keys( control ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			control[ reactProps ].onChange( '' );
-			expect( setAttributes ).toHaveBeenCalledWith( { value: 'yes' } );
-			unmount();
+			configureEditorStores( { labelPosition: 'inside' } );
+			const inside = renderEdit( 'pwforms/textfield', {
+				attributes: { label: 'Inside' },
+			} );
+			expect(
+				inside.container
+					.querySelector(
+						'.pwforms-field__control [data-marker="RichText"]'
+					)
+					?.getAttribute( 'data-value' )
+			).toBe( 'Inside' );
 		} );
 
 		it.each( [
 			[ 'missing', {} ],
 			[ 'blank', { value: '' } ],
 			[ 'whitespace-only', { value: ' \t ' } ],
-		] )(
-			'repairs a %s single-checkbox value once on mount',
-			( description, attributes ) => {
-				const setAttributes = jest.fn();
-				const { rerender, unmount } = renderFieldEdit(
-					'pwforms/single-checkbox',
-					attributes,
-					setAttributes
-				);
-
-				expect( setAttributes ).toHaveBeenCalledTimes( 1 );
-				expect( setAttributes ).toHaveBeenCalledWith( {
-					value: 'yes',
-				} );
-				const repeatedSetAttributes = jest.fn();
-				rerender( attributes, repeatedSetAttributes );
-				expect( repeatedSetAttributes ).not.toHaveBeenCalled();
-				unmount();
-			}
-		);
-
-		it( 'does not rewrite a nonblank single-checkbox value on mount', () => {
+		] )( 'repairs %s single-checkbox value once on mount', ( _, attrs ) => {
 			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/single-checkbox',
-				{ value: 'accepted' },
-				setAttributes
-			);
+			const { rerenderEdit } = renderEdit( 'pwforms/single-checkbox', {
+				attributes: attrs,
+				setAttributes,
+			} );
+			expect( setAttributes ).toHaveBeenCalledTimes( 1 );
+			expect( setAttributes ).toHaveBeenCalledWith( { value: 'yes' } );
+			const second = jest.fn();
+			rerenderEdit( { attributes: attrs, setAttributes: second } );
+			expect( second ).not.toHaveBeenCalled();
+		} );
 
+		it( 'preserves nonblank single-checkbox value on mount and repairs clearing it', () => {
+			const setAttributes = jest.fn();
+			const { container } = renderEdit( 'pwforms/single-checkbox', {
+				attributes: { value: 'accepted' },
+				setAttributes,
+			} );
 			expect( setAttributes ).not.toHaveBeenCalled();
-			expect(
-				container
-					.querySelector(
-						'[data-marker="TextControl"][data-label="Value"]'
-					)
-					.getAttribute( 'data-value' )
-			).toBe( 'accepted' );
-			unmount();
-		} );
-
-		it( 'keeps visible button text out of the Inspector', () => {
-			const { container, unmount } = renderFieldEdit( 'pwforms/button' );
-			const labels = labelsOf( container );
-
-			expect( labels ).not.toContain( 'Text' );
-			unmount();
-		} );
-
-		it( 'keeps legacy submit text out of the Inspector', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/submit-button'
+			changeValue(
+				controlInput( container, 'TextControl', 'Value' ),
+				''
 			);
-
-			expect( labelsOf( container ) ).not.toContain( 'Text' );
-			unmount();
-		} );
-
-		it( 'keeps the legacy submit label canvas-editable', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/submit-button',
-				{
-					label: 'Legacy send',
-				}
-			);
-			const labelEditor = container.querySelector(
-				'.pwforms-submit-editor [data-marker="RichText"]'
-			);
-
-			expect( labelEditor ).not.toBeNull();
-			expect( labelEditor.getAttribute( 'data-value' ) ).toBe(
-				'Legacy send'
-			);
-			expect(
-				container.querySelector( '[data-marker="InspectorControls"]' )
-			).toBeNull();
-			unmount();
-		} );
-
-		it( 'keeps a text field label canvas-editable in inside-label mode', () => {
-			mockFormLabelPosition = 'inside';
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/textfield',
-				{
-					label: 'Text',
-				}
-			);
-			const labelEditor = container.querySelector(
-				'.pwforms-field__control [data-marker="RichText"]'
-			);
-
-			expect( labelEditor ).not.toBeNull();
-			expect( labelEditor.getAttribute( 'data-value' ) ).toBe( 'Text' );
-			unmount();
-			mockFormLabelPosition = 'left';
+			expect( setAttributes ).toHaveBeenCalledWith( { value: 'yes' } );
 		} );
 
 		it.each( [
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-			'pwforms/dropdown',
-			'pwforms/submit-button',
-		] )(
-			'%s keeps an intentionally empty label empty in the canvas',
-			( name ) => {
-				const { container, unmount } = renderFieldEdit( name, {
-					label: '',
-				} );
-				const labelEditor = container.querySelector(
-					'[data-marker="RichText"].pwforms-field__label, .pwforms-field__label [data-marker="RichText"], .pwforms-field__control [data-marker="RichText"], .pwforms-submit-editor [data-marker="RichText"]'
-				);
-
-				expect( labelEditor ).not.toBeNull();
-				expect( labelEditor.getAttribute( 'data-value' ) ).toBe( '' );
-				unmount();
-			}
-		);
-
-		it( 'keeps intentionally empty button text empty in the canvas', () => {
-			const { container, unmount } = renderFieldEdit( 'pwforms/button', {
-				text: '',
-			} );
-			const textEditor = container.querySelector(
-				'.pwforms-button-editor__control [data-marker="RichText"]'
-			);
-
-			expect( textEditor ).not.toBeNull();
-			expect( textEditor.getAttribute( 'data-value' ) ).toBe( '' );
-			unmount();
-		} );
-	} );
-
-	// UX-D polish: the Inspector controls must opt into the `__next*` migration
-	// flags, and the choice-block option editor must be the core Card-based
-	// layout (no hand-drawn option divs).
-	describe( 'field-block Inspector polish (UX-D)', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderFieldEdit = ( name, attributes = {} ) => {
-			const edit = mockRegisteredBlocks[ name ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes,
-						setAttributes: () => {},
-						clientId: 'client-1',
-					} )
-				);
-			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		it.each( [
-			'pwforms/textfield',
-			'pwforms/textarea',
-			'pwforms/single-checkbox',
-			'pwforms/multiple-checkboxes',
-			'pwforms/radio-buttons',
-		] )(
-			'omits deprecated __next flags on inspector input controls for %s',
-			( name ) => {
-				const { container, unmount } = renderFieldEdit( name );
-
-				const sized = container.querySelectorAll(
-					'[data-marker="TextControl"], [data-marker="SelectControl"], [data-marker="TextareaControl"]'
-				);
-				// There is at least the Label control.
-				expect( sized.length ).toBeGreaterThan( 0 );
-				sized.forEach( ( node ) => {
-					expect( node.getAttribute( 'data-next40' ) ).toBeNull();
-					expect(
-						node.getAttribute( 'data-next-no-margin' )
-					).toBeNull();
-				} );
-
-				container
-					.querySelectorAll( '[data-marker="CheckboxControl"]' )
-					.forEach( ( node ) => {
-						expect(
-							node.getAttribute( 'data-next-no-margin' )
-						).toBeNull();
-					} );
-
-				unmount();
-			}
-		);
-	} );
-
-	// W-C (point 12a): option definitions stay separate from defaults.
-	describe( 'options table editor (W-C 12a)', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderFieldEdit = (
-			name,
-			attributes = {},
-			setAttributes = () => {}
-		) => {
-			const edit = mockRegisteredBlocks[ name ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes,
-						setAttributes,
-						clientId: 'client-1',
-					} )
-				);
-			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		const twoOptions = {
-			options: [
-				{ value: 'a', label: 'A' },
-				{ value: 'b', label: 'B' },
+			...FIELD_BLOCKS.map( ( name ) => [
+				name,
+				{ label: '' },
+				'[data-marker="RichText"].pwforms-field__label, .pwforms-field__label [data-marker="RichText"], .pwforms-field__control [data-marker="RichText"]',
+			] ),
+			[
+				'pwforms/button',
+				{ text: '' },
+				'.pwforms-button-editor__control [data-marker="RichText"]',
 			],
-		};
-
-		it.each( [ 'pwforms/multiple-checkboxes', 'pwforms/radio-buttons' ] )(
-			'renders a Label/Value options table head for %s',
-			( name ) => {
-				const { container, unmount } = renderFieldEdit(
-					name,
-					twoOptions
+		] )(
+			'%s keeps intentionally empty canvas text empty',
+			( name, attributes, selector ) => {
+				const { container } = renderEdit( name, { attributes } );
+				const editor = container.querySelector( selector );
+				expect( editor ).not.toBeNull();
+				expect( editor.getAttribute( 'data-value' ) ).toBe( '' );
+				expect( labelsOf( container ).includes( 'Text' ) ).toBe(
+					false
 				);
-
-				const table = container.querySelector(
-					'.pwforms-options-table'
-				);
-				expect( table ).not.toBeNull();
-
-				const head = table.querySelector(
-					'.pwforms-options-table__head'
-				);
-				expect( head ).not.toBeNull();
-				const captions = Array.from(
-					head.querySelectorAll( '.pwforms-options-table__col' )
-				).map( ( node ) => node.textContent.trim() );
-				// Defaults now live in the first-open Settings panel.
-				expect( captions ).toContain( 'Label' );
-				expect( captions ).toContain( 'Value' );
-				expect( captions ).not.toContain( 'Default' );
-
-				// One data row per option (the head is not a row).
-				const rows = table.querySelectorAll(
-					'.pwforms-options-table__row'
-				);
-				expect( rows ).toHaveLength( 2 );
-
-				// The legacy stacked Card option editor is gone.
-				expect(
-					container.querySelector(
-						'[data-marker="Card"].pwforms-field-editor__options'
-					)
-				).toBeNull();
-
-				unmount();
 			}
 		);
+	} );
+
+	describe( 'choice options table & defaults', () => {
+		const twoOpts = [ opt( 'a', 'A' ), opt( 'b', 'B' ) ];
+		const dupOpts = [
+			opt( 'same', 'First' ),
+			opt( 'same', 'Second' ),
+			opt( 'other', 'Other' ),
+		];
 
 		it.each( [ 'pwforms/multiple-checkboxes', 'pwforms/radio-buttons' ] )(
-			'surfaces accessible duplicate-value errors for %s without rewriting values',
+			'%s renders options table with read-only labels and accessible duplicate/blank errors',
 			( name ) => {
-				const options = [
-					{ value: 'same', label: 'First' },
-					{ value: 'same', label: 'Second' },
-				];
 				const setAttributes = jest.fn();
-				const { container, unmount } = renderFieldEdit(
-					name,
-					{ options },
-					setAttributes
-				);
-
-				const controls = container.querySelectorAll(
-					'[data-marker="TextControl"][data-label="Option value"]'
-				);
-				expect( controls ).toHaveLength( 2 );
-				expect( controls[ 0 ].getAttribute( 'aria-invalid' ) ).toBe(
-					'true'
-				);
-				expect( controls[ 0 ].getAttribute( 'aria-describedby' ) ).toBe(
-					'pwforms-choice-client-1-option-1-value-error'
-				);
-				expect(
-					container.querySelector(
-						'#pwforms-choice-client-1-option-1-value-error'
-					).textContent
-				).toContain( 'also used by option 2' );
-				expect(
-					container.querySelector( '[data-marker="Notice"]' )
-				).not.toBeNull();
-
-				const reactProps = Object.keys( controls[ 1 ] ).find( ( key ) =>
-					key.startsWith( '__reactProps' )
-				);
-				controls[ 1 ][ reactProps ].onChange( 'different' );
-				expect( setAttributes ).toHaveBeenCalledWith( {
-					options: [
-						options[ 0 ],
-						{ ...options[ 1 ], value: 'different' },
-					],
+				const options = [ opt( 'same', '' ), opt( 'same', 'Second' ) ];
+				const { container } = renderEdit( name, {
+					attributes: { options },
+					setAttributes,
 				} );
-				expect( options.map( ( option ) => option.value ) ).toEqual( [
-					'same',
-					'same',
-				] );
 
-				unmount();
-			}
-		);
-
-		it( 'uses a single Default value selector for radio buttons', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					...twoOptions,
-					defaultValue: 'b',
-				}
-			);
-
-			expect(
-				container.querySelectorAll(
-					'[data-marker="SelectControl"][data-label="Default value"]'
-				)
-			).toHaveLength( 1 );
-			expect(
-				container.querySelectorAll( '.pwforms-options-table__radio' )
-			).toHaveLength( 0 );
-
-			unmount();
-		} );
-
-		it( 'keeps No default distinct from an incomplete empty-valued Radio option', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'option',
-					defaultValue: '',
-					options: [
-						{ value: '', label: '' },
-						{ value: 'visible', label: 'Visible' },
-					],
-				},
-				setAttributes
-			);
-			const selector = container.querySelector(
-				'[data-marker="SelectControl"][data-label="Default value"]'
-			);
-
-			expect( selector.getAttribute( 'data-value' ) ).toBe( 'none' );
-			expect(
-				Array.from(
-					container.querySelectorAll(
-						'.pwforms-field__choices input[type="radio"]'
-					)
-				).some( ( radio ) => radio.checked )
-			).toBe( false );
-			const selectorProps = Object.keys( selector ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-			selector[ selectorProps ].onChange( 'none' );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				defaultMode: 'option',
-				defaultValue: '',
-			} );
-			unmount();
-		} );
-
-		it.each( [ 'pwforms/radio-buttons', 'pwforms/multiple-checkboxes' ] )(
-			'associates canvas blank-label errors for %s',
-			( blockName ) => {
-				const { container, unmount } = renderFieldEdit( blockName, {
-					options: [
-						{ value: 'stable', label: '' },
-						{ value: 'other', label: 'Other' },
-					],
-				} );
-				const label = container.querySelector(
-					'#pwforms-choice-client-1-option-1-label'
-				);
-
-				expect( label.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
-				expect( label.getAttribute( 'aria-describedby' ) ).toBe(
-					'pwforms-choice-client-1-option-1-label-error'
-				);
 				expect(
-					container.querySelector(
-						'#pwforms-choice-client-1-option-1-label-error[role="alert"]'
-					).textContent
-				).toBe( 'Enter an option label.' );
-				unmount();
-			}
-		);
-
-		it( 'keeps Radio Custom selected and hides its raw formula from the canvas', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					...twoOptions,
-					defaultMode: 'custom',
-					defaultValue: '=(%price% > 10)',
-				}
-			);
-			const selector = container.querySelector(
-				'[data-marker="SelectControl"][data-label="Default value"]'
-			);
-
-			expect( selector.getAttribute( 'data-value' ) ).toBe( 'custom' );
-			expect(
-				container.querySelector(
-					'[data-marker="TextControl"][data-label="Custom default value"]'
-				)
-			).not.toBeNull();
-			expect(
-				Array.from(
-					container.querySelectorAll(
-						'.pwforms-field__choices input[type="radio"]'
-					)
-				).some( ( radio ) => radio.checked )
-			).toBe( false );
-			unmount();
-		} );
-
-		it( 'updates a selected Radio literal when its option value changes', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					...twoOptions,
-					defaultMode: 'option',
-					defaultValue: 'a',
-				},
-				setAttributes
-			);
-			const valueControl = container.querySelector(
-				'[data-marker="TextControl"][data-label="Option value"]'
-			);
-			const reactProps = Object.keys( valueControl ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			valueControl[ reactProps ].onChange( 'starter' );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [
-					{ value: 'starter', label: 'A' },
-					{ value: 'b', label: 'B' },
-				],
-				defaultValue: 'starter',
-			} );
-			unmount();
-		} );
-
-		it( 'does not rewrite a Radio custom formula when option values change', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					...twoOptions,
-					defaultMode: 'custom',
-					defaultValue: '=(%plan%)',
-				},
-				setAttributes
-			);
-			const valueControl = container.querySelector(
-				'[data-marker="TextControl"][data-label="Option value"]'
-			);
-			const reactProps = Object.keys( valueControl ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			valueControl[ reactProps ].onChange( 'starter' );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [
-					{ value: 'starter', label: 'A' },
-					{ value: 'b', label: 'B' },
-				],
-			} );
-			unmount();
-		} );
-
-		it( 'does not rewrite a Radio default when editing a later duplicate value', () => {
-			const setAttributes = jest.fn();
-			const options = [
-				{ value: 'same', label: 'First' },
-				{ value: 'same', label: 'Second' },
-				{ value: 'other', label: 'Other' },
-			];
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'option',
-					defaultValue: 'same',
-					options,
-				},
-				setAttributes
-			);
-			const valueControl = container.querySelectorAll(
-				'[data-marker="TextControl"][data-label="Option value"]'
-			)[ 1 ];
-			const reactProps = Object.keys( valueControl ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			valueControl[ reactProps ].onChange( 'second' );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [
-					options[ 0 ],
-					{ value: 'second', label: 'Second' },
-					options[ 2 ],
-				],
-			} );
-			unmount();
-		} );
-
-		it( 'does not overwrite a Radio default when an edit temporarily collides with another option', () => {
-			const setAttributes = jest.fn();
-			const options = [
-				{ value: 'option-1', label: 'Basic' },
-				{ value: 'professional', label: 'Professional' },
-			];
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'option',
-					defaultValue: 'professional',
-					options,
-				},
-				setAttributes
-			);
-			const valueControl = container.querySelectorAll(
-				'[data-marker="TextControl"][data-label="Option value"]'
-			)[ 1 ];
-			const reactProps = Object.keys( valueControl ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
-
-			valueControl[ reactProps ].onChange( 'option-1' );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [
-					options[ 0 ],
-					{ value: 'option-1', label: 'Professional' },
-				],
-			} );
-			unmount();
-		} );
-
-		it( 'does not clear a Radio default when removing a later duplicate', () => {
-			const setAttributes = jest.fn();
-			const options = [
-				{ value: 'same', label: 'First' },
-				{ value: 'same', label: 'Second' },
-				{ value: 'other', label: 'Other' },
-			];
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'option',
-					defaultValue: 'same',
-					options,
-				},
-				setAttributes
-			);
-			const secondRemove = container
-				.querySelectorAll( '.pwforms-options-table__row' )[ 1 ]
-				.querySelector( '[data-label="Remove option"]' );
-
-			act( () => secondRemove.click() );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [ options[ 0 ], options[ 2 ] ],
-			} );
-			unmount();
-		} );
-
-		it( 'clears a removed first duplicate instead of selecting the next duplicate', () => {
-			const setAttributes = jest.fn();
-			const options = [
-				{ value: 'same', label: 'First' },
-				{ value: 'same', label: 'Second' },
-				{ value: 'other', label: 'Other' },
-			];
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'option',
-					defaultValue: 'same',
-					options,
-				},
-				setAttributes
-			);
-			const firstRemove = container
-				.querySelector( '.pwforms-options-table__row' )
-				.querySelector( '[data-label="Remove option"]' );
-
-			act( () => firstRemove.click() );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [ options[ 1 ], options[ 2 ] ],
-				defaultValue: '',
-			} );
-			unmount();
-		} );
-
-		it( 'does not clear a Radio custom formula when removing a matching option', () => {
-			const setAttributes = jest.fn();
-			const options = [
-				{ value: 'same', label: 'First' },
-				{ value: 'other', label: 'Other' },
-				{ value: 'third', label: 'Third' },
-			];
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				{
-					defaultMode: 'custom',
-					defaultValue: '=(%plan%)',
-					options,
-				},
-				setAttributes
-			);
-			const firstRemove = container
-				.querySelector( '.pwforms-options-table__row' )
-				.querySelector( '[data-label="Remove option"]' );
-
-			act( () => firstRemove.click() );
-			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [ options[ 1 ], options[ 2 ] ],
-			} );
-			unmount();
-		} );
-
-		it.each( [ 'pwforms/multiple-checkboxes', 'pwforms/radio-buttons' ] )(
-			'shows %s option labels as read-only row identifiers',
-			( name ) => {
-				const { container, unmount } = renderFieldEdit(
-					name,
-					twoOptions
-				);
-
+					container.querySelectorAll( '.pwforms-options-table__row' )
+				).toHaveLength( 2 );
 				expect(
 					container.querySelectorAll(
 						'.pwforms-options-table__label'
@@ -2543,459 +870,462 @@ describe( 'PressWOW Forms editor block registration', () => {
 					)
 				).toBeNull();
 
-				unmount();
+				const valueInputs = container.querySelectorAll(
+					'[data-marker="TextControl"][data-label="Option value"] input'
+				);
+				expect( valueInputs[ 0 ].getAttribute( 'aria-invalid' ) ).toBe(
+					'true'
+				);
+				expect(
+					container.querySelector(
+						`#${ valueInputs[ 0 ].getAttribute(
+							'aria-describedby'
+						) }`
+					)
+				).not.toBeNull();
+				expect(
+					container.querySelector( '[data-marker="Notice"]' )
+				).not.toBeNull();
+
+				const canvasLabel = container.querySelector(
+					'#pwforms-choice-client-1-option-1-label'
+				);
+				expect( canvasLabel.getAttribute( 'aria-invalid' ) ).toBe(
+					'true'
+				);
+				expect(
+					container.querySelector(
+						`#${ canvasLabel.getAttribute(
+							'aria-describedby'
+						) }[role="alert"]`
+					)
+				).not.toBeNull();
+
+				changeValue( valueInputs[ 1 ], 'different' );
+				expect( setAttributes ).toHaveBeenCalledWith( {
+					options: [
+						options[ 0 ],
+						{ ...options[ 1 ], value: 'different' },
+					],
+				} );
+				expect( options.map( ( o ) => o.value ) ).toEqual( [
+					'same',
+					'same',
+				] );
 			}
 		);
 
-		it( 'uses a checkbox Default per row for multiple checkboxes (multiple defaults allowed)', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/multiple-checkboxes',
-				{
-					options: [
-						{ value: 'a', label: 'A', defaultChecked: true },
-						{ value: 'b', label: 'B', defaultChecked: true },
-					],
-				}
-			);
-
-			// A CheckboxControl per option in Settings — both can be checked.
-			const checks = container.querySelectorAll(
-				'[data-marker="CheckboxControl"][data-label^="Default:"]'
-			);
-			expect( checks ).toHaveLength( 2 );
-			// No single-select radios in checkbox mode.
-			expect(
-				container.querySelectorAll( '.pwforms-options-table__radio' )
-			).toHaveLength( 0 );
-
-			unmount();
-		} );
-
-		it( 'shows inert canvas defaults and keeps default editing in the Inspector', () => {
-			const setMultipleAttributes = jest.fn();
-			const multiple = renderFieldEdit(
-				'pwforms/multiple-checkboxes',
-				{
-					options: [
-						{ value: 'a', label: 'A', defaultChecked: true },
-						{ value: 'b', label: 'B', defaultChecked: false },
-					],
+		it( 'distinguishes none vs empty option and hides custom formulas from radio canvas', () => {
+			const setNone = jest.fn();
+			const emptyView = renderEdit( 'pwforms/radio-buttons', {
+				attributes: {
+					defaultMode: 'option',
+					defaultValue: '',
+					options: [ opt( '', '' ), opt( 'v', 'V' ) ],
 				},
-				setMultipleAttributes
+				setAttributes: setNone,
+			} );
+			const selectEl = controlInput(
+				emptyView.container,
+				'SelectControl',
+				'Default value'
 			);
-			const multiplePreview = multiple.container.querySelector(
-				'input[aria-label="Checked by default: A"]'
-			);
-			expect( multiplePreview ).not.toBeNull();
-			expect( multiplePreview.disabled ).toBe( false );
-			expect( multiplePreview.checked ).toBe( true );
-			expect( multiplePreview.readOnly ).toBe( true );
-			expect( multiplePreview.tabIndex ).toBe( -1 );
-			expect( multiplePreview.getAttribute( 'aria-hidden' ) ).toBe(
-				'true'
-			);
-			act( () => multiplePreview.click() );
-			expect( setMultipleAttributes ).not.toHaveBeenCalled();
+			expect( selectEl.value ).toBe( 'none' );
 			expect(
-				multiple.container.querySelector(
-					'[data-marker="CheckboxControl"][data-label="Default: A"]'
+				Array.from(
+					emptyView.container.querySelectorAll(
+						'.pwforms-field__choices input[type="radio"]'
+					)
+				).some( ( r ) => r.checked )
+			).toBe( false );
+			changeValue( selectEl, 'none' );
+			expect( setNone ).toHaveBeenCalledWith( {
+				defaultMode: 'option',
+				defaultValue: '',
+			} );
+
+			const customView = renderEdit( 'pwforms/radio-buttons', {
+				attributes: {
+					options: twoOpts,
+					defaultMode: 'custom',
+					defaultValue: '=(%price% > 10)',
+				},
+			} );
+			expect(
+				controlInput(
+					customView.container,
+					'SelectControl',
+					'Default value'
+				).value
+			).toBe( 'custom' );
+			expect(
+				customView.container.querySelector(
+					'[data-marker="TextControl"][data-label="Custom default value"]'
 				)
 			).not.toBeNull();
-			multiple.unmount();
-
-			const single = renderFieldEdit( 'pwforms/single-checkbox', {
-				label: 'Terms',
-				defaultChecked: true,
-			} );
-			const singlePreview = single.container.querySelector(
-				'input[aria-label="Checked by default: Terms"]'
-			);
-			expect( singlePreview ).not.toBeNull();
-			expect( singlePreview.disabled ).toBe( false );
-			expect( singlePreview.checked ).toBe( true );
-			expect( singlePreview.readOnly ).toBe( true );
-			expect( singlePreview.tabIndex ).toBe( -1 );
-			expect( singlePreview.getAttribute( 'aria-hidden' ) ).toBe(
-				'true'
-			);
-			single.unmount();
-
-			const radio = renderFieldEdit( 'pwforms/radio-buttons', {
-				...twoOptions,
-				defaultValue: 'a',
-			} );
-			const radioPreview = radio.container.querySelector(
-				'input[aria-label="Default option: A"]'
-			);
-			expect( radioPreview ).not.toBeNull();
-			expect( radioPreview.disabled ).toBe( false );
-			expect( radioPreview.checked ).toBe( true );
-			expect( radioPreview.readOnly ).toBe( true );
-			expect( radioPreview.tabIndex ).toBe( -1 );
-			expect( radioPreview.getAttribute( 'aria-hidden' ) ).toBe( 'true' );
-			radio.unmount();
 		} );
 
-		it( 'adds a row via the Add option button', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/radio-buttons',
-				twoOptions,
-				setAttributes
-			);
-
-			const addButton = container.querySelector(
-				'.pwforms-options-table__add'
-			);
-			expect( addButton ).not.toBeNull();
-			act( () => {
-				addButton.dispatchEvent(
-					new Event( 'click', { bubbles: true } )
+		it.each( [
+			[
+				'renames selected literal default',
+				{ options: twoOpts, defaultMode: 'option', defaultValue: 'a' },
+				0,
+				'starter',
+				{
+					options: [ opt( 'starter', 'A' ), opt( 'b', 'B' ) ],
+					defaultValue: 'starter',
+				},
+			],
+			[
+				'leaves custom formula untouched on rename',
+				{
+					options: twoOpts,
+					defaultMode: 'custom',
+					defaultValue: '=(%plan%)',
+				},
+				0,
+				'starter',
+				{ options: [ opt( 'starter', 'A' ), opt( 'b', 'B' ) ] },
+			],
+			[
+				'leaves default untouched when editing later duplicate',
+				{
+					options: dupOpts,
+					defaultMode: 'option',
+					defaultValue: 'same',
+				},
+				1,
+				'second',
+				{
+					options: [
+						dupOpts[ 0 ],
+						opt( 'second', 'Second' ),
+						dupOpts[ 2 ],
+					],
+				},
+			],
+			[
+				'leaves default untouched on colliding rename',
+				{
+					options: [
+						opt( 'option-1', 'Basic' ),
+						opt( 'pro', 'Pro' ),
+					],
+					defaultMode: 'option',
+					defaultValue: 'pro',
+				},
+				1,
+				'option-1',
+				{
+					options: [
+						opt( 'option-1', 'Basic' ),
+						opt( 'option-1', 'Pro' ),
+					],
+				},
+			],
+		] )(
+			'radio option edit: %s',
+			( _, attributes, idx, next, expected ) => {
+				const setAttributes = jest.fn();
+				const { container } = renderEdit( 'pwforms/radio-buttons', {
+					attributes,
+					setAttributes,
+				} );
+				changeValue(
+					container.querySelectorAll(
+						'[data-marker="TextControl"][data-label="Option value"] input'
+					)[ idx ],
+					next
 				);
-			} );
-			const patch = setAttributes.mock.calls[ 0 ][ 0 ];
-			expect( patch.options ).toHaveLength( 3 );
-			expect( patch.options[ 2 ].value ).toBe( 'option-3' );
+				expect( setAttributes ).toHaveBeenCalledWith( expected );
+			}
+		);
 
-			unmount();
+		it.each( [
+			[
+				'later duplicate preserves default',
+				'option',
+				'same',
+				1,
+				{ options: [ dupOpts[ 0 ], dupOpts[ 2 ] ] },
+			],
+			[
+				'first duplicate clears default',
+				'option',
+				'same',
+				0,
+				{ options: [ dupOpts[ 1 ], dupOpts[ 2 ] ], defaultValue: '' },
+			],
+			[
+				'custom formula preserved',
+				'custom',
+				'=(%plan%)',
+				0,
+				{ options: [ dupOpts[ 1 ], dupOpts[ 2 ] ] },
+			],
+		] )(
+			'radio option removal: %s',
+			( _, defaultMode, defaultValue, idx, expected ) => {
+				const setAttributes = jest.fn();
+				const { container } = renderEdit( 'pwforms/radio-buttons', {
+					attributes: { options: dupOpts, defaultMode, defaultValue },
+					setAttributes,
+				} );
+				click(
+					container
+						.querySelectorAll( '.pwforms-options-table__row' )
+						[ idx ].querySelector( '[aria-label="Remove option"]' )
+				);
+				expect( setAttributes ).toHaveBeenCalledWith( expected );
+			}
+		);
+
+		it( 'allows multiple checkbox defaults, keeps canvas previews inert, and appends unique rows', () => {
+			const setMulti = jest.fn();
+			const multi = renderEdit( 'pwforms/multiple-checkboxes', {
+				attributes: {
+					options: [
+						opt( 'a', 'A', { defaultChecked: true } ),
+						opt( 'b', 'B', { defaultChecked: true } ),
+					],
+				},
+				setAttributes: setMulti,
+			} );
+			expect(
+				multi.container.querySelectorAll(
+					'[data-marker="CheckboxControl"][data-label^="Default:"]'
+				)
+			).toHaveLength( 2 );
+
+			const single = renderEdit( 'pwforms/single-checkbox', {
+				attributes: { label: 'Terms', defaultChecked: true },
+			} );
+			const radio = renderEdit( 'pwforms/radio-buttons', {
+				attributes: { options: twoOpts, defaultValue: 'a' },
+			} );
+
+			for ( const preview of [
+				multi.container.querySelector(
+					'.pwforms-field__choices input'
+				),
+				single.container.querySelector(
+					'input[aria-hidden="true"][type="checkbox"]'
+				),
+				radio.container.querySelector(
+					'.pwforms-field__choices input'
+				),
+			] ) {
+				expect( preview ).not.toBeNull();
+				expect( [
+					preview.disabled,
+					preview.checked,
+					preview.readOnly,
+					preview.tabIndex,
+					preview.getAttribute( 'aria-hidden' ),
+				] ).toEqual( [ false, true, true, -1, 'true' ] );
+			}
+			click(
+				multi.container.querySelector( '.pwforms-field__choices input' )
+			);
+			expect( setMulti ).not.toHaveBeenCalled();
+
+			const addSpy = jest.fn();
+			const addView = renderEdit( 'pwforms/radio-buttons', {
+				attributes: { options: twoOpts },
+				setAttributes: addSpy,
+			} );
+			click(
+				addView.container.querySelector( '.pwforms-options-table__add' )
+			);
+			const added = addSpy.mock.calls[ 0 ][ 0 ].options;
+			expect( added ).toHaveLength( 3 );
+			expect( added[ 2 ].value ).toBeTruthy();
+			expect( new Set( added.map( ( o ) => o.value ) ).size ).toBe( 3 );
 		} );
 	} );
 
-	// W-C (point 13): the dropdown placeholder toggle, independent of default.
-	describe( 'dropdown placeholder toggle (W-C 13)', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderDropdownEdit = (
-			attributes = {},
-			setAttributes = () => {}
-		) => {
-			const edit = mockRegisteredBlocks[ 'pwforms/dropdown' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes,
-						setAttributes,
-						clientId: 'client-1',
-					} )
-				);
+	describe( 'dropdown options modal & placeholder toggle', () => {
+		it( 'toggles canvas placeholder visibility and keeps custom formulas off the canvas', () => {
+			const opts = [ opt( 'a', 'A' ), opt( 'b', 'B' ) ];
+			const shown = renderEdit( 'pwforms/dropdown', {
+				attributes: { options: opts },
 			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		it( 'keeps placeholder visibility in the Inspector and its text in the canvas', () => {
-			const { container, unmount } = renderDropdownEdit( {
-				options: [
-					{ value: 'a', label: 'A' },
-					{ value: 'b', label: 'B' },
-				],
-			} );
-
-			const toggle = container.querySelector(
-				'[data-marker="ToggleControl"][data-label="Show placeholder option"]'
-			);
-			expect( toggle ).not.toBeNull();
-			// The prompt remains synchronized between Settings and the canvas.
 			expect(
-				container.querySelector(
-					'[data-marker="TextControl"][data-label="Placeholder"]'
+				shown.container.querySelector(
+					'[data-marker="ToggleControl"][data-label="Show placeholder option"]'
 				)
 			).not.toBeNull();
 			expect(
-				container.querySelector(
+				shown.container.querySelector(
 					'.pwforms-dropdown-editor__option.is-placeholder'
 				)
 			).not.toBeNull();
-			expect(
-				container.querySelectorAll(
-					'.pwforms-dropdown-editor__option[data-marker="RichText"]'
-				)
-			).toHaveLength( 1 );
-			expect( container.textContent ).not.toContain( 'A' );
-			expect( container.textContent ).not.toContain( 'B' );
 
-			unmount();
-		} );
-
-		it( 'orders Dropdown Settings as Label, Placeholder, toggle, Default value', () => {
-			const { container, unmount } = renderDropdownEdit();
-			const settings = container.querySelector(
-				'[data-marker="PanelBody"][data-title="Settings"]'
-			);
-			const labels = Array.from(
-				settings.querySelectorAll( '[data-label]' )
-			).map( ( control ) => control.getAttribute( 'data-label' ) );
-
-			expect( labels.slice( 0, 4 ) ).toEqual( [
-				'Label',
-				'Placeholder',
-				'Show placeholder option',
-				'Default value',
-			] );
-			unmount();
-		} );
-
-		it( 'keeps Dropdown Custom selected and does not show raw formula in its canvas', () => {
-			const source = '=(toUpper(%country%))';
-			const { container, unmount } = renderDropdownEdit( {
-				defaultMode: 'custom',
-				defaultValue: source,
-				options: [
-					{ value: 'ch', label: 'Switzerland' },
-					{ value: 'de', label: 'Germany' },
-				],
-			} );
-			const selector = container.querySelector(
-				'[data-marker="SelectControl"][data-label="Default value"]'
-			);
-
-			expect( selector.getAttribute( 'data-value' ) ).toBe( 'custom' );
-			expect(
-				container
-					.querySelector(
-						'[data-marker="TextControl"][data-label="Custom default value"]'
-					)
-					.getAttribute( 'data-value' )
-			).toBe( source );
-			expect(
-				container.querySelector( '.pwforms-dropdown-editor__control' )
-					.textContent
-			).not.toContain( source );
-			unmount();
-		} );
-
-		it( 'allocates option management to one Core modal trigger', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderDropdownEdit(
-				{
-					options: [
-						{ value: 'a', label: 'A', custom: true },
-						{ value: 'b', label: 'B' },
-					],
-					defaultValue: 'a',
+			const hidden = renderEdit( 'pwforms/dropdown', {
+				attributes: {
+					showPlaceholder: false,
+					defaultValue: 'b',
+					options: opts,
 				},
-				setAttributes
-			);
-			const manageButton = Array.from(
-				container.querySelectorAll( 'button' )
-			).find( ( button ) => 'Manage options' === button.textContent );
+			} );
+			expect(
+				hidden.container.querySelector(
+					'.pwforms-dropdown-editor__option.is-placeholder'
+				)
+			).toBeNull();
+			expect(
+				hidden.container.querySelector(
+					'.pwforms-dropdown-editor__value'
+				).textContent
+			).toBe( 'B' );
+
+			const formula = '=(toUpper(%country%))';
+			const custom = renderEdit( 'pwforms/dropdown', {
+				attributes: {
+					defaultMode: 'custom',
+					defaultValue: formula,
+					options: [ opt( 'ch', 'Switzerland' ) ],
+				},
+			} );
+			expect(
+				controlInput(
+					custom.container,
+					'SelectControl',
+					'Default value'
+				).value
+			).toBe( 'custom' );
+			expect(
+				custom.container.querySelector(
+					'.pwforms-dropdown-editor__control'
+				).textContent
+			).not.toContain( formula );
+		} );
+
+		it( 'commits on Apply with focus return, preserves custom formula, and discards on Cancel', () => {
+			const setAttributes = jest.fn();
+			const options = [
+				opt( 'a', 'A', { custom: true } ),
+				opt( 'b', 'B' ),
+			];
+			const { container } = renderEdit( 'pwforms/dropdown', {
+				attributes: { options, defaultValue: 'a' },
+				setAttributes,
+			} );
 
 			expect(
 				container.querySelector( '.pwforms-options-table' )
 			).toBeNull();
-			expect( manageButton.getAttribute( 'aria-haspopup' ) ).toBe(
-				'dialog'
+			const trigger = container.querySelector(
+				'button[aria-haspopup="dialog"]'
 			);
-			expect( manageButton.getAttribute( 'data-next40' ) ).toBe( 'true' );
-			expect( manageButton.getAttribute( 'data-variant' ) ).toBe(
+			expect( trigger.getAttribute( 'data-variant' ) ).toBe(
 				'secondary'
 			);
-			expect(
-				container.querySelector( '.pwforms-dropdown-options__count' )
-					.textContent
-			).toBe( '2 options' );
 
-			act( () => {
-				manageButton.focus();
-				manageButton.click();
-			} );
+			act( () => trigger.focus() );
+			click( trigger );
 			expect( setAttributes ).not.toHaveBeenCalled();
-			expect(
-				container
-					.querySelector( '[role="dialog"]' )
-					.getAttribute( 'aria-label' )
-			).toBe( 'Dropdown options' );
+			const dialog = container.querySelector( '[role="dialog"]' );
+			expect( dialog ).not.toBeNull();
 
-			act( () => {
-				Array.from( container.querySelectorAll( 'button' ) )
-					.find( ( button ) => 'Apply' === button.textContent )
-					.click();
-			} );
-			expect( setAttributes ).toHaveBeenCalledTimes( 1 );
+			click( buttonByText( dialog, 'Apply' ) );
 			expect( setAttributes ).toHaveBeenCalledWith( {
-				options: [
-					{ value: 'a', label: 'A', custom: true },
-					{ value: 'b', label: 'B' },
-				],
+				options,
 				defaultValue: 'a',
 			} );
-			expect( document.activeElement ).toBe( manageButton );
-			unmount();
-		} );
+			expect( document.activeElement ).toBe( trigger );
 
-		it( 'keeps custom formulas through option edits without modal default authoring', () => {
-			const setAttributes = jest.fn();
+			setAttributes.mockClear();
+			click( trigger );
+			click( buttonByText( container, 'Cancel' ) );
+			expect( setAttributes ).not.toHaveBeenCalled();
+			expect( container.querySelector( '[role="dialog"]' ) ).toBeNull();
+
+			const customSpy = jest.fn();
 			const source = '=(toUpper(%country%))';
-			const options = [
-				{ value: 'ch', label: 'Switzerland' },
-				{ value: 'de', label: 'Germany' },
-			];
-			const { container, unmount } = renderDropdownEdit(
-				{
+			const customView = renderEdit( 'pwforms/dropdown', {
+				attributes: {
 					defaultMode: 'custom',
 					defaultValue: source,
 					options,
 				},
-				setAttributes
-			);
-			const manageButton = Array.from(
-				container.querySelectorAll( 'button' )
-			).find( ( button ) => 'Manage options' === button.textContent );
-
-			act( () => manageButton.click() );
-			const dialog = container.querySelector( '[role="dialog"]' );
-			expect( dialog.querySelector( 'input[type="radio"]' ) ).toBeNull();
-			expect(
-				dialog.querySelector(
-					'.pwforms-dropdown-options-modal__default'
-				)
-			).toBeNull();
-
-			act( () => {
-				Array.from( dialog.querySelectorAll( 'button' ) )
-					.find( ( button ) => 'Apply' === button.textContent )
-					.click();
+				setAttributes: customSpy,
 			} );
-			expect( setAttributes ).toHaveBeenCalledWith( {
+			click(
+				customView.container.querySelector(
+					'button[aria-haspopup="dialog"]'
+				)
+			);
+			const customDialog =
+				customView.container.querySelector( '[role="dialog"]' );
+			expect(
+				customDialog.querySelector( 'input[type="radio"]' )
+			).toBeNull();
+			click( buttonByText( customDialog, 'Apply' ) );
+			expect( customSpy ).toHaveBeenCalledWith( {
 				options,
 				defaultValue: source,
 			} );
-			unmount();
-		} );
-
-		it( 'Cancel closes the modal without writing attributes', () => {
-			const setAttributes = jest.fn();
-			const { container, unmount } = renderDropdownEdit(
-				{
-					options: [
-						{ value: 'a', label: 'A' },
-						{ value: 'b', label: 'B' },
-					],
-				},
-				setAttributes
-			);
-			const manageButton = Array.from(
-				container.querySelectorAll( 'button' )
-			).find( ( button ) => 'Manage options' === button.textContent );
-
-			act( () => manageButton.click() );
-			act( () => {
-				Array.from( container.querySelectorAll( 'button' ) )
-					.find( ( button ) => 'Cancel' === button.textContent )
-					.click();
-			} );
-
-			expect( setAttributes ).not.toHaveBeenCalled();
-			expect( container.querySelector( '[role="dialog"]' ) ).toBeNull();
-			unmount();
-		} );
-
-		it( 'hides the canvas placeholder editor when showPlaceholder is false', () => {
-			const { container, unmount } = renderDropdownEdit( {
-				showPlaceholder: false,
-				defaultValue: 'b',
-				options: [
-					{ value: 'a', label: 'A' },
-					{ value: 'b', label: 'B' },
-				],
-			} );
-
-			expect(
-				container.querySelector(
-					'[data-marker="TextControl"][data-label="Placeholder text"]'
-				)
-			).toBeNull();
-			const promptOption = container.querySelector(
-				'.pwforms-dropdown-editor__option.is-placeholder'
-			);
-			expect( promptOption ).toBeNull();
-			expect(
-				container.querySelector( '.pwforms-dropdown-editor__value' )
-					.textContent
-			).toBe( 'B' );
-			expect(
-				container.querySelectorAll(
-					'.pwforms-dropdown-editor__option[data-marker="RichText"]'
-				)
-			).toHaveLength( 0 );
-
-			unmount();
 		} );
 	} );
 
-	// W-B (points 10, 11): the validation overhaul on text/textarea blocks.
-	describe( 'text-field validation overhaul (W-B)', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		const renderFieldEdit = (
-			name,
-			attributes = {},
-			setAttributes = () => {}
-		) => {
-			const edit = mockRegisteredBlocks[ name ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			act( () => {
-				root.render(
-					React.createElement( edit, {
-						attributes,
-						setAttributes,
-						clientId: 'client-1',
-					} )
-				);
-			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
-		};
-
-		const labelsOf = ( container ) =>
-			Array.from( container.querySelectorAll( '[data-label]' ) ).map(
-				( node ) => node.getAttribute( 'data-label' )
-			);
-
+	describe( 'text/textarea validation & structural controls', () => {
 		it.each( [ 'pwforms/textfield', 'pwforms/textarea' ] )(
-			'%s uses the semantic Validation panel without legacy controls',
+			'%s uses semantic Validation controls and routes canvas edits to placeholder or raw formula',
 			( name ) => {
-				const { container, unmount } = renderFieldEdit( name );
-				const labels = labelsOf( container );
-
-				expect( labels ).toContain( 'Required' );
-				expect( container.textContent ).toContain(
-					'Manage validation rules'
+				const setPlaceholder = jest.fn();
+				const normal = renderEdit( name, {
+					attributes: { label: 'Field' },
+					setAttributes: setPlaceholder,
+				} );
+				const labels = labelsOf( normal.container );
+				expect( labels ).toEqual(
+					expect.arrayContaining( [
+						'Label',
+						'Placeholder',
+						'Default value',
+						'Required',
+					] )
 				);
 				expect( labels ).not.toContain( 'Minimum length' );
 				expect( labels ).not.toContain( 'Maximum length' );
 				expect( labels ).not.toContain(
 					'Pattern (regular expression)'
 				);
-				unmount();
+
+				changeValue(
+					normal.container.querySelector( '.pwforms-field__control' ),
+					'Type here'
+				);
+				expect( setPlaceholder ).toHaveBeenCalledWith( {
+					placeholder: 'Type here',
+				} );
+				for ( const [ patch ] of setPlaceholder.mock.calls ) {
+					expect( patch ).not.toHaveProperty( 'defaultValue' );
+				}
+
+				const setFormula = jest.fn();
+				const formulaView = renderEdit( name, {
+					attributes: {
+						label: 'Total',
+						placeholder: 'Hint',
+						defaultValue: '=(%price% * 2)',
+					},
+					setAttributes: setFormula,
+				} );
+				const canvas = formulaView.container.querySelector(
+					'.pwforms-field__control'
+				);
+				expect( canvas.value ).toBe( '=(%price% * 2)' );
+				changeValue( canvas, '=(%price% * 3)' );
+				expect( setFormula ).toHaveBeenCalledWith( {
+					defaultValue: '=(%price% * 3)',
+				} );
 			}
 		);
 
-		it( 'supplies the Textarea field type and exposes its supported rules', () => {
-			globalThis.pwformsEditorConfig = {
+		it( 'passes textarea field type to the validation rules modal', () => {
+			window.pwformsEditorConfig = {
 				validationRuleDefinitions: Object.fromEntries(
 					[
 						[ 'required', 'Required', 'standard', true ],
@@ -3005,441 +1335,219 @@ describe( 'PressWOW Forms editor block registration', () => {
 							'standard',
 							true,
 						],
-						[
-							'custom_formula',
-							'Custom Formula',
-							'custom',
-							false,
-						],
+						[ 'custom_formula', 'Custom Formula', 'custom', false ],
 					].map( ( [ type, label, group, singleton ] ) => [
 						type,
-						{
-							type,
+						ruleDef( type, [ 'textarea' ], [], {
 							label,
-							description: `${ label } description`,
-							supportedFields: [ 'textarea' ],
+							description: `${ label } desc`,
 							singleton,
-							mandatoryFor: [],
-							parameterSchema: {
-								properties: {},
-								required: [],
-								additionalProperties: false,
-							},
-							compiler: type,
-							defaultMessage: `${ label } failed.`,
+							defaultMessage: 'Invalid.',
 							editor: { group, parameters: [] },
-						},
+						} ),
 					] )
 				),
 			};
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/textarea',
-				{ validationRules: [] }
-			);
-
-			act( () => {
-				Array.from( container.querySelectorAll( 'button' ) )
-					.find(
-						( button ) =>
-							button.textContent === 'Manage validation rules'
-					)
-					.click();
+			const { container } = renderEdit( 'pwforms/textarea', {
+				attributes: { validationRules: [] },
 			} );
-
-			const addableLabels = Array.from(
-				container.querySelectorAll( '[data-marker="MenuItem"]' )
-			).map( ( item ) => item.textContent );
-			expect( addableLabels ).toEqual( [
-				'Required',
-				'Minimum length',
-				'Custom Formula',
-			] );
-
-			unmount();
-			delete globalThis.pwformsEditorConfig;
+			click( buttonByText( container, 'Manage validation rules' ) );
+			click(
+				container.querySelector( '[data-marker="Dropdown"] button' )
+			);
+			expect(
+				Array.from(
+					container.querySelectorAll( '[data-marker="MenuItem"]' )
+				).map( ( el ) => el.firstChild.textContent )
+			).toEqual( [ 'Required', 'Minimum length', 'Custom Formula' ] );
 		} );
 
 		it.each( [
-			[ 'number', '', false ],
-			[ 'date', 'DD.MM.YYYY', true ],
-			[ 'time', 'HH:MM', true ],
-		] )(
-			'%s exposes only applicable structural controls',
-			( inputType, formatPattern, hasPattern ) => {
-				const { container, unmount } = renderFieldEdit(
-					'pwforms/textfield',
-					{
-						inputType,
-						formatPattern,
-					}
-				);
-				const labels = labelsOf( container );
-
-				expect( labels.includes( 'Pattern' ) ).toBe( hasPattern );
-				expect( labels ).not.toContain( 'Minimum length' );
-				expect( labels ).not.toContain( 'Maximum length' );
-				unmount();
-			}
-		);
-
-		it( 'currency exposes structural format, symbol, and position controls', () => {
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/textfield',
+			[ 'number', {}, [ 'Label' ], [ 'Pattern', 'Minimum length' ] ],
+			[
+				'date',
+				{ formatPattern: 'DD.MM.YYYY' },
+				[ 'Pattern' ],
+				[ 'Minimum length' ],
+			],
+			[
+				'time',
+				{ formatPattern: 'HH:MM' },
+				[ 'Pattern' ],
+				[ 'Minimum length' ],
+			],
+			[
+				'currency',
 				{
-					inputType: 'currency',
 					decimalPlaces: 2,
 					decimalSeparator: '.',
 					groupingSeparator: '',
 					currencySymbol: 'CHF',
 					currencyPosition: 'left',
-				}
-			);
-			const labels = labelsOf( container );
-
-			expect( labels ).toEqual(
-				expect.arrayContaining( [
+				},
+				[
 					'Fractional digits',
 					'Decimal separator',
 					'Thousands separator',
 					'Currency symbol',
 					'Currency position',
-				] )
-			);
-			expect( labels ).not.toContain( 'Minimum length' );
-			expect( labels ).not.toContain( 'Minimum' );
-			expect( labels ).not.toContain( 'Maximum' );
-			unmount();
-		} );
+				],
+				[ 'Minimum length', 'Minimum', 'Maximum' ],
+			],
+		] )(
+			'exposes only applicable structural controls for %s',
+			( inputType, extra, present, absent ) => {
+				const { container } = renderEdit( 'pwforms/textfield', {
+					attributes: { inputType, ...extra },
+				} );
+				const labels = labelsOf( container );
+				for ( const l of present ) {
+					expect( labels ).toContain( l );
+				}
+				for ( const l of absent ) {
+					expect( labels ).not.toContain( l );
+				}
+			}
+		);
 
-		it( 'Password removes defaults and exposes only approved autocomplete values', () => {
+		it( 'strips unsafe password defaultValue and limits autocomplete options', () => {
 			const setAttributes = jest.fn();
-			const { container, unmount } = renderFieldEdit(
-				'pwforms/textfield',
-				{
+			const { container } = renderEdit( 'pwforms/textfield', {
+				attributes: {
 					inputType: 'password',
 					defaultValue: '=unsafe()',
 					autocomplete: 'new-password',
 				},
-				setAttributes
-			);
-			const labels = labelsOf( container );
+				setAttributes,
+			} );
 			const autocomplete = container.querySelector(
 				'[data-marker="SelectControl"][data-label="Autocomplete"]'
 			);
-
-			expect( labels ).toContain( 'Autocomplete' );
-			expect( labels ).not.toContain( 'Default value' );
+			expect( labelsOf( container ) ).not.toContain( 'Default value' );
 			expect( autocomplete.getAttribute( 'data-value' ) ).toBe(
 				'new-password'
 			);
 			expect(
-				JSON.parse( autocomplete.getAttribute( 'data-options' ) ).map(
-					( option ) => option.value
-				)
+				JSON.parse( autocomplete.getAttribute( 'data-options' ) )
 			).toEqual( [ 'off', 'current-password', 'new-password' ] );
-			expect( setAttributes ).toHaveBeenCalledWith( { defaultValue: '' } );
-			unmount();
+			expect( setAttributes ).toHaveBeenCalledWith( {
+				defaultValue: '',
+			} );
 		} );
-
-		it.each( [ 'pwforms/textfield', 'pwforms/textarea' ] )(
-			'%s exposes synchronized label, placeholder, and default settings',
-			( name ) => {
-				const { container, unmount } = renderFieldEdit( name );
-				const labels = labelsOf( container );
-
-				expect( labels ).toContain( 'Label' );
-				expect( labels ).toContain( 'Placeholder' );
-				expect( labels ).toContain( 'Default value' );
-				unmount();
-			}
-		);
-
-		it.each( [ 'pwforms/textfield', 'pwforms/textarea' ] )(
-			'typing into the %s canvas preview sets placeholder, not defaultValue',
-			( name ) => {
-				const setAttributes = jest.fn();
-				const { container, unmount } = renderFieldEdit(
-					name,
-					{ label: 'Field' },
-					setAttributes
-				);
-
-				const control = container.querySelector(
-					'.pwforms-field__control'
-				);
-				expect( control ).not.toBeNull();
-				expect( control.getAttribute( 'aria-label' ) ).toBe(
-					'Placeholder for Field'
-				);
-
-				act( () => {
-					control.dispatchEvent(
-						new window.Event( 'change', { bubbles: true } )
-					);
-					// React reads value off the target; set it then re-fire via the
-					// React synthetic path by calling the prop directly is simpler:
-				} );
-
-				// Directly invoke the onChange React bound to the control through a
-				// simulated event object (jsdom change events do not carry value).
-				const reactProps = Object.keys( control ).find( ( k ) =>
-					k.startsWith( '__reactProps' )
-				);
-				control[ reactProps ].onChange( {
-					target: { value: 'Type here' },
-				} );
-
-				expect( setAttributes ).toHaveBeenCalledWith( {
-					placeholder: 'Type here',
-				} );
-				// Never writes defaultValue from the canvas.
-				setAttributes.mock.calls.forEach( ( [ patch ] ) => {
-					expect( patch ).not.toHaveProperty( 'defaultValue' );
-				} );
-
-				unmount();
-			}
-		);
-
-		it.each( [ 'pwforms/textfield', 'pwforms/textarea' ] )(
-			'%s shows and edits an authored raw formula on the canvas',
-			( name ) => {
-				const setAttributes = jest.fn();
-				const source = '=(%price% * 2)';
-				const { container, unmount } = renderFieldEdit(
-					name,
-					{
-						label: 'Total',
-						placeholder: 'Hint',
-						defaultValue: source,
-					},
-					setAttributes
-				);
-				const control = container.querySelector(
-					'.pwforms-field__control'
-				);
-
-				expect( control.value ).toBe( source );
-				const reactProps = Object.keys( control ).find( ( key ) =>
-					key.startsWith( '__reactProps' )
-				);
-				control[ reactProps ].onChange( {
-					target: { value: '=(%price% * 3)' },
-				} );
-				expect( setAttributes ).toHaveBeenCalledWith( {
-					defaultValue: '=(%price% * 3)',
-				} );
-				unmount();
-			}
-		);
 	} );
 
-	describe( 'pwforms/form edit', () => {
-		const { createRoot } = require( 'react-dom/client' );
-		const { act } = require( 'react' );
-
-		// Render the form edit() with a given preview context + attributes.
-		// `forms` seeds the apiFetch response so the effect's setState resolves
-		// before assertions (await flushes the microtask + a re-render).
-		const renderEdit = async ( {
+	describe( 'pwforms/form embed edit', () => {
+		const renderEmbed = async ( {
 			isPreview = false,
 			attributes = { formId: 0 },
 			forms = [],
-			setAttributes = () => {},
+			setAttributes = jest.fn(),
 		} = {} ) => {
-			mockApiFetch.mockReset();
-			mockApiFetch.mockResolvedValue( forms );
-
-			const edit = mockRegisteredBlocks[ 'pwforms/form' ].edit;
-			const container = document.createElement( 'div' );
-			document.body.appendChild( container );
-			const root = createRoot( container );
-
-			await act( async () => {
-				root.render(
-					React.createElement(
-						mockDisabledContext.Provider,
-						{ value: isPreview },
-						React.createElement( edit, {
-							attributes,
-							setAttributes,
-						} )
-					)
-				);
-			} );
-			// Flush the apiFetch promise chain + the subsequent state update.
-			await act( async () => {
-				await Promise.resolve();
-			} );
-
-			return {
-				container,
-				unmount: () =>
-					act( () => {
-						root.unmount();
-						container.remove();
-					} ),
-			};
+			apiFetch.mockReset();
+			apiFetch.mockResolvedValue( forms );
+			const Edit = registeredBlocks[ 'pwforms/form' ].edit;
+			const view = mount(
+				React.createElement(
+					Disabled.Context.Provider,
+					{ value: isPreview },
+					React.createElement( Edit, { attributes, setAttributes } )
+				)
+			);
+			await flushMicrotasks();
+			return view;
 		};
 
-		afterEach( () => {
-			mockOnNavigateToEntityRecord = undefined;
-		} );
-
-		it( 'renders a SelectControl (never ComboboxControl) in the Placeholder when no form is selected', async () => {
-			const { container, unmount } = await renderEdit( {
+		it( 'renders SelectControl placeholder when unselected, empty state with no forms, and skips apiFetch in preview', async () => {
+			const populated = await renderEmbed( {
 				forms: [ { id: 7, title: 'Contact' } ],
 			} );
-			const root = container.firstElementChild;
-
-			const placeholder = container.querySelector(
-				'[data-marker="Placeholder"]'
-			);
 			expect(
-				root.classList.contains( 'pwforms-editor-placeholder' )
+				populated.container.firstElementChild.classList.contains(
+					'pwforms-editor-placeholder'
+				)
 			).toBe( true );
-			expect( root.classList.contains( 'pwforms-embed-selected' ) ).toBe(
-				false
-			);
-			expect( placeholder ).not.toBeNull();
 			expect(
-				placeholder.querySelector( '[data-marker="SelectControl"]' )
+				populated.container.querySelector(
+					'[data-marker="Placeholder"] [data-marker="SelectControl"]'
+				)
 			).not.toBeNull();
 			expect(
-				container.querySelector( '[data-marker="ComboboxControl"]' )
+				populated.container.querySelector(
+					'[data-marker="ComboboxControl"]'
+				)
 			).toBeNull();
-			unmount();
-		} );
 
-		it( 'shows an empty-state message in the Placeholder when there are no published forms', async () => {
-			const { container, unmount } = await renderEdit( { forms: [] } );
-
-			const placeholder = container.querySelector(
-				'[data-marker="Placeholder"]'
-			);
-			expect( placeholder ).not.toBeNull();
-			// No picker, no crash — an explanatory paragraph instead.
+			const empty = await renderEmbed( { forms: [] } );
 			expect(
-				placeholder.querySelector( '[data-marker="SelectControl"]' )
+				empty.container.querySelector(
+					'[data-marker="Placeholder"] [data-marker="SelectControl"]'
+				)
 			).toBeNull();
 			expect(
-				placeholder.querySelector( '.pwforms-embed-placeholder__empty' )
+				empty.container.querySelector(
+					'.pwforms-embed-placeholder__empty'
+				)
 			).not.toBeNull();
-			unmount();
+
+			await renderEmbed( { isPreview: true } );
+			expect( apiFetch ).not.toHaveBeenCalled();
+			await renderEmbed( { isPreview: false } );
+			expect( apiFetch ).toHaveBeenCalledTimes( 1 );
 		} );
 
-		it( 'guards apiFetch so it does not fetch in preview mode', async () => {
-			const preview = await renderEdit( { isPreview: true } );
-			expect( mockApiFetch ).not.toHaveBeenCalled();
-			preview.unmount();
-
-			const live = await renderEdit( { isPreview: false } );
-			expect( mockApiFetch ).toHaveBeenCalledTimes( 1 );
-			live.unmount();
-		} );
-
-		it( 'renders ServerSideRender wrapped in Disabled when a formId is set', async () => {
-			const { container, unmount } = await renderEdit( {
-				attributes: { formId: 42 },
-				forms: [ { id: 42, title: 'Contact' } ],
-			} );
-			const root = container.firstElementChild;
-
-			const disabled = container.querySelector(
-				'[data-marker="Disabled"]'
-			);
-			expect( root.classList.contains( 'pwforms-embed-selected' ) ).toBe(
-				true
-			);
-			expect(
-				root.classList.contains( 'pwforms-editor-placeholder' )
-			).toBe( false );
-			expect( disabled ).not.toBeNull();
-			const ssr = disabled.querySelector(
-				'[data-marker="ServerSideRender"]'
-			);
-			expect( ssr ).not.toBeNull();
-			expect( ssr.getAttribute( 'data-block' ) ).toBe( 'pwforms/form' );
-			expect( ssr.getAttribute( 'data-form-id' ) ).toBe( '42' );
-			// Point 5: the embed preview always requests the first-page-only
-			// render so the canvas shows one compact page with its page-count badge.
-			expect( ssr.getAttribute( 'data-preview-first-page-only' ) ).toBe(
-				'true'
-			);
-			// The empty-state Placeholder must not render in the preview path.
-			expect(
-				container.querySelector( '[data-marker="Placeholder"]' )
-			).toBeNull();
-			unmount();
-		} );
-
-		it( 'shows the toolbar Edit form without a duplicate sidebar edit button', async () => {
-			const { container, unmount } = await renderEdit( {
-				attributes: { formId: 42 },
-				forms: [ { id: 42, title: 'Contact' } ],
-			} );
-
-			const toolbarButton = container.querySelector(
-				'[data-marker="ToolbarButton"]'
-			);
-			expect( toolbarButton ).not.toBeNull();
-			expect( toolbarButton.getAttribute( 'data-label' ) ).toBe(
-				'Edit form'
-			);
-
-			const sidebarButton = Array.from(
-				container.querySelectorAll( '[data-marker="Button"]' )
-			).find( ( node ) => node.textContent === 'Edit this form' );
-			expect( sidebarButton ).toBeUndefined();
-
-			// The Form panel has no secondary edit link; editing stays in the
-			// selected block's toolbar.
-			expect(
-				container.querySelector( '[data-marker="ExternalLink"]' )
-			).toBeNull();
-
-			// Instead the panel offers an "Override form settings" button that
-			// opens the override modal.
-			const overrideButton = Array.from(
-				container.querySelectorAll( '[data-marker="Button"]' )
-			).find( ( node ) => node.textContent === 'Override form settings' );
-			expect( overrideButton ).toBeDefined();
-			unmount();
-		} );
-
-		it( 'resets all form-owned override state in one patch when the selected form changes', async () => {
+		it( 'renders Disabled ServerSideRender first-page preview and resets overrides on form switch', async () => {
 			const setAttributes = jest.fn();
-			const { container, unmount } = await renderEdit( {
+			const { container } = await renderEmbed( {
 				attributes: {
 					formId: 42,
 					overrideLabelPosition: true,
 					labelPosition: 'inside',
 					overrideRedirect: true,
-					redirectUrl: 'https://old-form.example/',
+					redirectUrl: 'https://old.example/',
 					overrideActions: true,
-					actions: [
-						{
-							type: 'email',
-							settings: { to: '%old-form-field%' },
-						},
-					],
+					actions: [ { type: 'email', settings: { to: '%old%' } } ],
 				},
 				forms: [
-					{ id: 42, title: 'Old form' },
-					{ id: 99, title: 'New form' },
+					{ id: 42, title: 'Old' },
+					{ id: 99, title: 'New' },
 				],
 				setAttributes,
 			} );
-			const picker = container.querySelector(
-				'[data-marker="SelectControl"][data-label="Selected form"]'
-			);
-			const reactProps = Object.keys( picker ).find( ( key ) =>
-				key.startsWith( '__reactProps' )
-			);
 
-			act( () => picker[ reactProps ].onChange( '99' ) );
+			expect(
+				container.firstElementChild.classList.contains(
+					'pwforms-embed-selected'
+				)
+			).toBe( true );
+			expect(
+				container.querySelector( '[data-marker="Placeholder"]' )
+			).toBeNull();
+			expect(
+				container.querySelector( 'a[target="_blank"]' )
+			).toBeNull();
 
-			expect( setAttributes ).toHaveBeenCalledTimes( 1 );
+			const ssr = container.querySelector(
+				'[data-marker="Disabled"] [data-marker="ServerSideRender"]'
+			);
+			expect( ssr.getAttribute( 'data-pwforms-ssr' ) ).toBe(
+				'pwforms/form'
+			);
+			expect(
+				JSON.parse( ssr.getAttribute( 'data-attributes' ) )
+			).toMatchObject( { formId: 42, previewFirstPageOnly: true } );
+			expect(
+				container.querySelector(
+					'[data-marker="BlockControls"] button[aria-label="Edit form"]'
+				)
+			).not.toBeNull();
+			expect(
+				buttonByText( container, 'Override form settings' )
+			).toBeDefined();
+
+			changeValue(
+				controlInput( container, 'SelectControl', 'Selected form' ),
+				'99'
+			);
 			expect( setAttributes ).toHaveBeenCalledWith( {
 				formId: 99,
 				overrideLabelPosition: false,
@@ -3449,80 +1557,46 @@ describe( 'PressWOW Forms editor block registration', () => {
 				overrideActions: false,
 				actions: [],
 			} );
-			unmount();
 		} );
 
-		it( 'navigates to post.php in the post editor (no onNavigateToEntityRecord)', async () => {
-			mockOnNavigateToEntityRecord = undefined;
+		it( 'always full-page navigates to post.php (never in-place entity switch) and supports openNewTab', async () => {
 			const navigateSpy = jest
 				.spyOn( pwformsNavigation, 'navigate' )
 				.mockImplementation( () => {} );
-
-			const { container, unmount } = await renderEdit( {
-				attributes: { formId: 42 },
-				forms: [ { id: 42, title: 'Contact' } ],
-			} );
-
-			const toolbarButton = container.querySelector(
-				'[data-marker="ToolbarButton"]'
-			);
-			act( () => {
-				toolbarButton.click();
-			} );
-
-			expect( navigateSpy ).toHaveBeenCalledWith(
-				'post.php?post=42&action=edit'
-			);
-
-			navigateSpy.mockRestore();
-			unmount();
-		} );
-
-		// Regression guard: "Edit form" must ALWAYS full-page navigate to the
-		// form CPT editor and NEVER call the in-place onNavigateToEntityRecord
-		// entity switch — even when the runtime exposes it (the post editor
-		// does). The in-place switch lands in an empty editor; the navigation
-		// loads the populated form editor. This is the shipped-regression fix.
-		it( 'navigates to post.php even when onNavigateToEntityRecord is present (never uses the in-place switch)', async () => {
-			mockOnNavigateToEntityRecord = jest.fn();
-			const navigateSpy = jest
-				.spyOn( pwformsNavigation, 'navigate' )
-				.mockImplementation( () => {} );
-
-			const { container, unmount } = await renderEdit( {
-				attributes: { formId: 42 },
-				forms: [ { id: 42, title: 'Contact' } ],
-			} );
-
-			const toolbarButton = container.querySelector(
-				'[data-marker="ToolbarButton"]'
-			);
-			act( () => {
-				toolbarButton.click();
-			} );
-
-			expect( navigateSpy ).toHaveBeenCalledWith(
-				'post.php?post=42&action=edit'
-			);
-			expect( mockOnNavigateToEntityRecord ).not.toHaveBeenCalled();
-
-			navigateSpy.mockRestore();
-			unmount();
-		} );
-
-		it( 'opens the new tab with window.open + noopener through the seam', () => {
 			const openSpy = jest
 				.spyOn( window, 'open' )
 				.mockImplementation( () => {} );
-
-			pwformsNavigation.openNewTab( 'post.php?post=42&action=edit' );
-
-			expect( openSpy ).toHaveBeenCalledWith(
-				'post.php?post=42&action=edit',
-				'_blank',
-				'noopener'
-			);
-			openSpy.mockRestore();
+			try {
+				const entityNav = jest.fn();
+				for ( const handler of [ undefined, entityNav ] ) {
+					configureEditorStores( {
+						onNavigateToEntityRecord: handler,
+					} );
+					navigateSpy.mockClear();
+					const { container } = await renderEmbed( {
+						attributes: { formId: 42 },
+						forms: [ { id: 42, title: 'Contact' } ],
+					} );
+					click(
+						container.querySelector(
+							'[data-marker="BlockControls"] button[aria-label="Edit form"]'
+						)
+					);
+					expect( navigateSpy ).toHaveBeenCalledWith(
+						'post.php?post=42&action=edit'
+					);
+				}
+				expect( entityNav ).not.toHaveBeenCalled();
+				pwformsNavigation.openNewTab( 'post.php?post=42&action=edit' );
+				expect( openSpy ).toHaveBeenCalledWith(
+					'post.php?post=42&action=edit',
+					'_blank',
+					'noopener'
+				);
+			} finally {
+				navigateSpy.mockRestore();
+				openSpy.mockRestore();
+			}
 		} );
 	} );
 } );

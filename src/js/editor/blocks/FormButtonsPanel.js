@@ -6,13 +6,7 @@ import {
 import { createBlock } from '@wordpress/blocks';
 import { CheckboxControl, PanelBody, TextControl } from '@wordpress/components';
 import { useDispatch, useSelect } from '@wordpress/data';
-import {
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from '@wordpress/element';
+import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 import {
 	BUTTON_PANEL_ACTIONS,
@@ -20,17 +14,34 @@ import {
 	normalizeButtonAction,
 } from './button-actions';
 
-const haveSameBlockRefs = ( first, second ) =>
+const sameRefs = ( first, second ) =>
 	first === second ||
 	( first.length === second.length &&
 		first.every( ( block, index ) => block === second[ index ] ) );
 
-/**
- * Memoize button panel store state per parent container to satisfy WP 7.2's `useSelect` equality check.
- *
- * @param {string} clientId Parent `pwforms/buttons` client ID.
- * @return {(...args: unknown[]) => unknown} Stable selector function.
- */
+const checkboxLabel = ( label, index, duplicate ) =>
+	duplicate
+		? sprintf(
+				/* translators: 1: button action, 2: button number. */
+				__( '%1$s button %2$d', 'presswow-forms' ),
+				label,
+				index + 1
+			)
+		: sprintf(
+				/* translators: %s: button action. */
+				__( '%s button', 'presswow-forms' ),
+				label
+			);
+
+const textLabel = ( index, duplicate ) =>
+	duplicate
+		? sprintf(
+				/* translators: %d: button number. */
+				__( 'Label %d', 'presswow-forms' ),
+				index + 1
+			)
+		: __( 'Label', 'presswow-forms' );
+
 export const createButtonsPanelSelector = ( clientId ) => {
 	let cachedRawChildren = [];
 	let cachedCanInsert;
@@ -39,22 +50,21 @@ export const createButtonsPanelSelector = ( clientId ) => {
 	return ( select ) => {
 		const store = select( blockEditorStore );
 		const rawChildren = store.getBlocks( clientId );
-		const directChildren = rawChildren.filter(
-			( block ) => 'pwforms/button' === block.name
-		);
 		const canInsert = store.canInsertBlockType(
 			'pwforms/button',
 			clientId
 		);
-		const nextChildren = directChildren.map( ( block ) => ( {
-			...block,
-			canEdit: store.canEditBlock( block.clientId ),
-			canRemove: store.canRemoveBlock( block.clientId ),
-		} ) );
+		const nextChildren = rawChildren
+			.filter( ( block ) => block.name === 'pwforms/button' )
+			.map( ( block ) => ( {
+				...block,
+				canEdit: store.canEditBlock( block.clientId ),
+				canRemove: store.canRemoveBlock( block.clientId ),
+			} ) );
 
 		if (
 			cachedResult &&
-			haveSameBlockRefs( cachedRawChildren, rawChildren ) &&
+			sameRefs( cachedRawChildren, rawChildren ) &&
 			cachedCanInsert === canInsert &&
 			nextChildren.length === cachedResult.children.length &&
 			nextChildren.every( ( item, index ) => {
@@ -94,22 +104,23 @@ export default function FormButtonsPanel( { clientId } ) {
 	const [ focusRequest, setFocusRequest ] = useState( null );
 	const rowRefs = useRef( new Map() );
 
-	const matchingChildren = useCallback(
-		( actionValue ) =>
-			children.filter(
-				( block ) =>
-					normalizeButtonAction( block.attributes.action ) ===
-					actionValue
-			),
-		[ children ]
-	);
+	const childrenByAction = useMemo( () => {
+		const grouped = new Map();
+		for ( const block of children ) {
+			const key = normalizeButtonAction( block.attributes.action );
+			if ( ! grouped.has( key ) ) {
+				grouped.set( key, [] );
+			}
+			grouped.get( key ).push( block );
+		}
+		return grouped;
+	}, [ children ] );
 
 	useEffect( () => {
 		if ( ! focusRequest ) {
 			return;
 		}
-
-		const matching = matchingChildren( focusRequest.action );
+		const matching = childrenByAction.get( focusRequest.action ) || [];
 		const target = matching.length
 			? matching[ Math.min( focusRequest.index, matching.length - 1 ) ]
 			: null;
@@ -117,44 +128,64 @@ export default function FormButtonsPanel( { clientId } ) {
 		const checkbox = rowRefs.current
 			.get( rowKey )
 			?.querySelector( 'input[type="checkbox"]' );
-
 		if ( checkbox ) {
 			checkbox.focus();
 			setFocusRequest( null );
 		}
-	}, [ focusRequest, matchingChildren ] );
+	}, [ childrenByAction, focusRequest ] );
 
-	const addButton = ( action ) => {
+	const toggleButton = ( action, block, index, count ) => {
 		setFocusRequest( {
 			action: action.value,
-			index: matchingChildren( action.value ).length,
+			index: block ? index : count,
 		} );
-		insertBlock(
-			createBlock( 'pwforms/button', {
-				action: action.value,
-				text: action.label,
-			} ),
-			children.length,
-			clientId,
-			false
-		);
+		if ( block ) {
+			replaceInnerBlocks(
+				clientId,
+				allChildren.filter(
+					( item ) => item.clientId !== block.clientId
+				),
+				false
+			);
+		} else {
+			insertBlock(
+				createBlock( 'pwforms/button', {
+					action: action.value,
+					text: action.label,
+				} ),
+				children.length,
+				clientId,
+				false
+			);
+		}
 		speak(
-			sprintf(
-				/* translators: %s: button action. */
-				__( '%s button added.', 'presswow-forms' ),
-				action.label
-			),
+			block
+				? sprintf(
+						/* translators: %s: button action. */
+						__( '%s button removed.', 'presswow-forms' ),
+						action.label
+					)
+				: sprintf(
+						/* translators: %s: button action. */
+						__( '%s button added.', 'presswow-forms' ),
+						action.label
+					),
 			'polite'
 		);
 	};
+
+	const bindRowRef = ( rowKey ) => ( node ) =>
+		node
+			? rowRefs.current.set( rowKey, node )
+			: rowRefs.current.delete( rowKey );
 
 	return (
 		<InspectorControls>
 			<PanelBody title={ __( 'Buttons', 'presswow-forms' ) }>
 				{ BUTTON_PANEL_ACTIONS.map( ( action ) => {
-					const matching = matchingChildren( action.value );
+					const matching = childrenByAction.get( action.value ) || [];
 					const rows = matching.length ? matching : [ null ];
-
+					const duplicate = matching.length > 1;
 					return (
 						<fieldset
 							className="pwforms-buttons-panel__group"
@@ -164,92 +195,41 @@ export default function FormButtonsPanel( { clientId } ) {
 								{ action.label }
 							</legend>
 							{ rows.map( ( block, index ) => {
-								const duplicate = 1 < matching.length;
-								const checkboxLabel = duplicate
-									? sprintf(
-											/* translators: 1: button action, 2: button number. */
-											__(
-												'%1$s button %2$d',
-												'presswow-forms'
-											),
-											action.label,
-											index + 1
-										)
-									: sprintf(
-											/* translators: %s: button action. */
-											__( '%s button', 'presswow-forms' ),
-											action.label
-										);
-								const textLabel = duplicate
-									? sprintf(
-											/* translators: %d: button number. */
-											__( 'Label %d', 'presswow-forms' ),
-											index + 1
-										)
-									: __( 'Label', 'presswow-forms' );
 								const rowKey =
 									block?.clientId ||
 									`starter-${ action.value }`;
-
 								return (
 									<div
 										className="pwforms-buttons-panel__row"
 										key={ rowKey }
-										ref={ ( node ) => {
-											if ( node ) {
-												rowRefs.current.set(
-													rowKey,
-													node
-												);
-											} else {
-												rowRefs.current.delete(
-													rowKey
-												);
-											}
-										} }
+										ref={ bindRowRef( rowKey ) }
 									>
 										<CheckboxControl
-											label={ checkboxLabel }
+											label={ checkboxLabel(
+												action.label,
+												index,
+												duplicate
+											) }
 											checked={ Boolean( block ) }
 											disabled={
 												block
 													? ! block.canRemove
 													: ! canInsert
 											}
-											onChange={ () => {
-												if ( ! block ) {
-													addButton( action );
-													return;
-												}
-
-												setFocusRequest( {
-													action: action.value,
+											onChange={ () =>
+												toggleButton(
+													action,
+													block,
 													index,
-												} );
-												replaceInnerBlocks(
-													clientId,
-													allChildren.filter(
-														( candidate ) =>
-															candidate.clientId !==
-															block.clientId
-													),
-													false
-												);
-												speak(
-													sprintf(
-														/* translators: %s: button action. */
-														__(
-															'%s button removed.',
-															'presswow-forms'
-														),
-														action.label
-													),
-													'polite'
-												);
-											} }
+													matching.length
+												)
+											}
 										/>
 										<TextControl
-											label={ textLabel }
+											label={ textLabel(
+												index,
+												duplicate
+											) }
 											value={
 												block
 													? buttonTextForControl(
@@ -261,14 +241,13 @@ export default function FormButtonsPanel( { clientId } ) {
 											disabled={
 												! block || ! block.canEdit
 											}
-											onChange={ ( text ) => {
-												if ( block ) {
-													updateBlockAttributes(
-														block.clientId,
-														{ text }
-													);
-												}
-											} }
+											onChange={ ( text ) =>
+												block &&
+												updateBlockAttributes(
+													block.clientId,
+													{ text }
+												)
+											}
 										/>
 									</div>
 								);

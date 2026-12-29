@@ -5,29 +5,32 @@ import {
 	Dropdown,
 	MenuGroup,
 	MenuItem,
-	Modal,
 	Notice,
 } from '@wordpress/components';
-import { useDispatch } from '@wordpress/data';
-import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
+import { useEffect, useMemo, useState } from '@wordpress/element';
 import { __, _n, sprintf } from '@wordpress/i18n';
+import { ScopedModal } from '../compat/ScopedModal';
 import { fieldChoicesBeforeIndex } from '../formulas/field-formulas';
+import { usePostSavingLock } from '../save-lock';
+import { validationParameterControlId } from './RuleParameters';
+import { validateValidationRules } from './validation-diagnostics';
 import {
 	addValidationRule,
 	cloneValidationDraft,
 	commitValidationDraft,
 	getAddableValidationDefinitions,
 	getEqualsChoicesFromIndex,
+	hasRuleError,
 	MAX_VALIDATION_RULES,
 	moveValidationRule,
 	removeValidationRule,
+	ruleDefs,
 	updateValidationRule,
 	validationFieldIndex,
 } from './validation-model';
-import { validateValidationRules } from './validation-diagnostics';
 import { ValidationRuleCard } from './ValidationRuleCard';
 
-const groupLabels = {
+const GROUP_LABELS = {
 	standard: __( 'Standard', 'presswow-forms' ),
 	fieldSpecific: __( 'Field-specific', 'presswow-forms' ),
 	custom: __( 'Custom', 'presswow-forms' ),
@@ -41,14 +44,10 @@ export const ValidationRulesModal = ( {
 	onCancel,
 	rules,
 } ) => {
-	const definitions =
-		globalThis.pwformsEditorConfig?.validationRuleDefinitions || {};
+	const defs = ruleDefs();
 	const descriptors = useMemo(
 		() => validationFieldIndex( blocks ),
 		[ blocks ]
-	);
-	const currentIndex = descriptors.findIndex(
-		( field ) => field.clientId === clientId
 	);
 	const equalsChoices = useMemo(
 		() => getEqualsChoicesFromIndex( descriptors, clientId ),
@@ -57,38 +56,34 @@ export const ValidationRulesModal = ( {
 	const [ draft, setDraft ] = useState( () =>
 		cloneValidationDraft(
 			{ inputType: fieldType, validationRules: rules },
-			definitions
+			defs
 		)
 	);
-	const [ initialDiagnostics ] = useState( () =>
-		validateValidationRules( draft, {
-			fieldType,
-			descriptors,
-			currentClientId: clientId,
-			equalsChoices,
-			definitions,
-		} )
+	const diagnostics = useMemo(
+		() =>
+			validateValidationRules( draft, {
+				fieldType,
+				descriptors,
+				currentClientId: clientId,
+				equalsChoices,
+				definitions: defs,
+			} ),
+		[ clientId, defs, descriptors, draft, equalsChoices, fieldType ]
 	);
 	const [ expanded, setExpanded ] = useState(
 		() =>
 			new Set(
 				draft
-					.filter( ( rule, index ) => {
-						const errors = initialDiagnostics.rules[ index ];
-						return Boolean(
-							errors?.general ||
-							errors?.message ||
-							Object.keys( errors?.parameters || {} ).length
-						);
-					} )
-					.map( ( rule ) => rule.id )
+					.filter( ( _, i ) =>
+						hasRuleError( diagnostics.rules[ i ] )
+					)
+					.map( ( r ) => r.id )
 			)
 	);
-	const [ focusId, setFocusId ] = useState( '' );
-	const [ focusControlId, setFocusControlId ] = useState( '' );
-	const bodyRef = useRef();
-	const formulaChoices = useMemo(
-		() => [
+	const [ focus, setFocus ] = useState( null );
+	const formulaChoices = useMemo( () => {
+		const idx = descriptors.findIndex( ( f ) => f.clientId === clientId );
+		return [
 			{
 				key: 'value',
 				label: __( 'This field value', 'presswow-forms' ),
@@ -97,108 +92,114 @@ export const ValidationRulesModal = ( {
 			},
 			...fieldChoicesBeforeIndex(
 				descriptors,
-				Math.max( 0, currentIndex ),
+				Math.max( 0, idx ),
 				[ 'value' ],
 				{ includePasswords: true }
 			),
-		],
-		[ currentIndex, descriptors ]
+		];
+	}, [ clientId, descriptors ] );
+	const addable = useMemo(
+		() => getAddableValidationDefinitions( fieldType, draft, defs ),
+		[ defs, draft, fieldType ]
 	);
-	const diagnostics = validateValidationRules( draft, {
-		fieldType,
-		descriptors,
-		currentClientId: clientId,
-		equalsChoices,
-		definitions,
-	} );
-	const { lockPostSaving, unlockPostSaving } = useDispatch( 'core/editor' );
-	const addable = getAddableValidationDefinitions(
-		fieldType,
-		draft,
-		definitions
+
+	usePostSavingLock(
+		'pwforms-validation-rules-draft',
+		! diagnostics.isValid,
+		{ autosave: false }
 	);
 
 	useEffect( () => {
-		if ( focusControlId ) {
-			const control = document.getElementById( focusControlId );
-			control?.scrollIntoView?.( { block: 'nearest' } );
-			control?.focus();
-			setFocusControlId( '' );
+		if ( ! focus ) {
 			return;
 		}
-		if ( focusId ) {
-			document
-				.getElementById( `pwforms-validation-rule-${ focusId }` )
-				?.querySelector( 'button' )
-				?.focus();
+		const target = focus.controlId
+			? document.getElementById( focus.controlId )
+			: document
+					.getElementById(
+						`pwforms-validation-rule-${ focus.ruleId }`
+					)
+					?.querySelector( 'button' );
+		if ( focus.controlId ) {
+			target?.scrollIntoView?.( { block: 'nearest' } );
 		}
-	}, [ focusControlId, focusId ] );
+		target?.focus();
+		setFocus( null );
+	}, [ focus ] );
 
-	useEffect( () => {
-		const lockName = 'pwforms-validation-rules-draft';
-		if ( diagnostics.isValid ) {
-			unlockPostSaving?.( lockName );
-		} else {
-			lockPostSaving?.( lockName );
-		}
-		return () => unlockPostSaving?.( lockName );
-	}, [ diagnostics.isValid, lockPostSaving, unlockPostSaving ] );
+	const toggleExpanded = ( id, collapse ) =>
+		setExpanded( ( cur ) => {
+			const next = new Set( cur );
+			if ( collapse && next.has( id ) ) {
+				next.delete( id );
+			} else {
+				next.add( id );
+			}
+			return next;
+		} );
+
+	const labelOf = ( type ) => defs[ type ]?.label || type;
 
 	const add = ( type, close ) => {
-		const next = addValidationRule( draft, type, definitions );
+		const next = addValidationRule( draft, type, defs );
 		const added = next[ next.length - 1 ];
 		setDraft( next );
-		setExpanded( ( current ) => new Set( [ ...current, added.id ] ) );
-		setFocusId( added.id );
+		toggleExpanded( added.id );
+		setFocus( { ruleId: added.id } );
 		close();
 		speak(
 			sprintf(
 				/* translators: 1: Validation rule name, 2: New rule position. */
 				__( 'Added %1$s at position %2$d.', 'presswow-forms' ),
-				definitions[ type ]?.label || type,
+				labelOf( type ),
 				next.length
 			),
 			'assertive'
 		);
 	};
+
 	const move = ( from, to ) => {
 		const moved = draft[ from ];
 		setDraft( moveValidationRule( draft, from, to ) );
-		setFocusId( moved.id );
+		setFocus( { ruleId: moved.id } );
 		speak(
 			sprintf(
 				/* translators: 1: Validation rule name, 2: New rule position. */
 				__( 'Moved %1$s to position %2$d.', 'presswow-forms' ),
-				definitions[ moved.type ]?.label || moved.type,
+				labelOf( moved.type ),
 				to + 1
 			),
 			'assertive'
 		);
 	};
+
 	const remove = ( rule, index ) => {
 		const next = removeValidationRule( draft, rule.id );
+		const nextId = next[ Math.min( index, next.length - 1 ) ]?.id;
 		setDraft( next );
-		setFocusId( next[ Math.min( index, next.length - 1 ) ]?.id || '' );
+		setFocus( nextId ? { ruleId: nextId } : null );
 		speak(
 			sprintf(
 				/* translators: %s: Validation rule name. */
 				__( 'Removed %s.', 'presswow-forms' ),
-				definitions[ rule.type ]?.label || rule.type
+				labelOf( rule.type )
 			),
 			'assertive'
 		);
 	};
+
 	const reviewFirstError = () => {
-		const ruleId = diagnostics.firstInvalidRuleId;
-		if ( ! ruleId ) {
+		const id = diagnostics.firstInvalidRuleId;
+		if ( ! id ) {
 			return;
 		}
-		setExpanded( ( current ) => new Set( [ ...current, ruleId ] ) );
-		setFocusControlId(
-			`pwforms-validation-${ ruleId }-${
+		toggleExpanded( id );
+		setFocus( {
+			controlId: validationParameterControlId(
+				id,
 				diagnostics.firstInvalidParameter || 'message'
-			}`
-		);
+			),
+		} );
 		speak(
 			__(
 				'Moved to the first invalid validation setting.',
@@ -209,7 +210,7 @@ export const ValidationRulesModal = ( {
 	};
 
 	return (
-		<Modal
+		<ScopedModal
 			className="pwforms-validation-modal"
 			focusOnMount="firstContentElement"
 			onRequestClose={ onCancel }
@@ -258,22 +259,20 @@ export const ValidationRulesModal = ( {
 										items.length ? (
 											<MenuGroup
 												key={ group }
-												label={ groupLabels[ group ] }
+												label={ GROUP_LABELS[ group ] }
 											>
-												{ items.map( ( definition ) => (
+												{ items.map( ( def ) => (
 													<MenuItem
-														key={ definition.type }
-														info={
-															definition.description
-														}
+														key={ def.type }
+														info={ def.description }
 														onClick={ () =>
 															add(
-																definition.type,
+																def.type,
 																onClose
 															)
 														}
 													>
-														{ definition.label }
+														{ def.label }
 													</MenuItem>
 												) ) }
 											</MenuGroup>
@@ -308,9 +307,8 @@ export const ValidationRulesModal = ( {
 				) }
 				<div
 					className="pwforms-validation-modal__body"
-					ref={ bodyRef }
-					onFocus={ ( event ) =>
-						event.target.scrollIntoView?.( { block: 'nearest' } )
+					onFocus={ ( e ) =>
+						e.target.scrollIntoView?.( { block: 'nearest' } )
 					}
 				>
 					{ ! draft.length ? (
@@ -333,7 +331,7 @@ export const ValidationRulesModal = ( {
 							<ValidationRuleCard
 								key={ rule.id }
 								rule={ rule }
-								definition={ definitions[ rule.type ] }
+								definition={ defs[ rule.type ] }
 								diagnostics={ diagnostics.rules[ index ] }
 								equalsChoices={ equalsChoices }
 								expanded={ expanded.has( rule.id ) }
@@ -343,20 +341,12 @@ export const ValidationRulesModal = ( {
 								onMove={ move }
 								onRemove={ () => remove( rule, index ) }
 								onToggle={ () =>
-									setExpanded( ( current ) => {
-										const next = new Set( current );
-										if ( next.has( rule.id ) ) {
-											next.delete( rule.id );
-										} else {
-											next.add( rule.id );
-										}
-										return next;
-									} )
+									toggleExpanded( rule.id, true )
 								}
 								onUpdate={ ( patch ) =>
-									setDraft( ( current ) =>
+									setDraft( ( cur ) =>
 										updateValidationRule(
-											current,
+											cur,
 											rule.id,
 											patch
 										)
@@ -379,11 +369,7 @@ export const ValidationRulesModal = ( {
 						disabled={ ! diagnostics.isValid }
 						onClick={ () =>
 							onApply(
-								commitValidationDraft(
-									draft,
-									fieldType,
-									definitions
-								)
+								commitValidationDraft( draft, fieldType, defs )
 							)
 						}
 						__next40pxDefaultSize
@@ -392,6 +378,6 @@ export const ValidationRulesModal = ( {
 					</Button>
 				</CardFooter>
 			</div>
-		</Modal>
+		</ScopedModal>
 	);
 };

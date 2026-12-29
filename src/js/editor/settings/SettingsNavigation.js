@@ -1,9 +1,6 @@
 /**
  * Responsive navigation for the form settings modal.
  *
- * Desktop uses a public-components implementation of automatic vertical tabs.
- * Narrow screens follow Core Preferences' Navigator and Card composition.
- *
  * @package
  */
 
@@ -20,7 +17,6 @@ import { useViewportMatch } from '@wordpress/compose';
 import { useEffect, useRef, useState } from '@wordpress/element';
 import { __, isRTL } from '@wordpress/i18n';
 
-import { iconChevronLeft, iconChevronRight } from '../icons';
 import {
 	HStack,
 	Item,
@@ -28,8 +24,11 @@ import {
 	Text,
 	Truncate,
 } from '../compat/experimental-components';
+import { iconChevronLeft, iconChevronRight } from '../icons';
 
-const sectionId = ( section ) => `pwforms-settings-${ section.name }`;
+const sectionId = ( s ) => `pwforms-settings-${ s.name }`;
+const chevron = ( back = false ) =>
+	isRTL() !== back ? iconChevronLeft : iconChevronRight;
 
 const SectionDetail = ( { section } ) => (
 	<fieldset className="preferences-modal__section">
@@ -52,7 +51,7 @@ const SectionDetail = ( { section } ) => (
 const DesktopSettingsNavigation = ( { sections } ) => {
 	const [ activeIndex, setActiveIndex ] = useState( 0 );
 	const tabRefs = useRef( [] );
-	const activeSection = sections[ activeIndex ] || sections[ 0 ];
+	const active = sections[ activeIndex ] || sections[ 0 ];
 
 	useEffect( () => {
 		if ( activeIndex >= sections.length ) {
@@ -60,43 +59,29 @@ const DesktopSettingsNavigation = ( { sections } ) => {
 		}
 	}, [ activeIndex, sections.length ] );
 
-	if ( ! activeSection ) {
+	if ( ! active ) {
 		return null;
 	}
 
-	const selectAndFocus = ( index ) => {
-		const nextIndex = ( index + sections.length ) % sections.length;
-		setActiveIndex( nextIndex );
-		tabRefs.current[ nextIndex ]?.focus();
-	};
-
-	const onTabKeyDown = ( event, index ) => {
-		switch ( event.key ) {
-			case 'ArrowDown':
-				event.preventDefault();
-				selectAndFocus( index + 1 );
-				break;
-			case 'ArrowUp':
-				event.preventDefault();
-				selectAndFocus( index - 1 );
-				break;
-			case 'Home':
-				event.preventDefault();
-				selectAndFocus( 0 );
-				break;
-			case 'End':
-				event.preventDefault();
-				selectAndFocus( sections.length - 1 );
-				break;
-			case 'Enter':
-			case ' ':
-				event.preventDefault();
-				setActiveIndex( index );
-				break;
-			default:
-				break;
+	const onKeyDown = ( e, index ) => {
+		const target = {
+			ArrowDown: index + 1,
+			ArrowUp: index - 1,
+			Home: 0,
+			End: sections.length - 1,
+		}[ e.key ];
+		if ( target !== undefined ) {
+			e.preventDefault();
+			const next = ( target + sections.length ) % sections.length;
+			setActiveIndex( next );
+			tabRefs.current[ next ]?.focus();
+		} else if ( e.key === 'Enter' || e.key === ' ' ) {
+			e.preventDefault();
+			setActiveIndex( index );
 		}
 	};
+
+	const activeId = sectionId( active );
 
 	return (
 		<div className="preferences__tabs pwforms-settings-modal__layout">
@@ -105,34 +90,31 @@ const DesktopSettingsNavigation = ( { sections } ) => {
 				role="tablist"
 				aria-orientation="vertical"
 			>
-				{ sections.map( ( section, index ) => {
-					const isActive = index === activeIndex;
+				{ sections.map( ( s, i ) => {
+					const selected = i === activeIndex;
+					const id = sectionId( s );
 					return (
 						<Button
-							key={ section.name }
-							ref={ ( node ) => {
-								tabRefs.current[ index ] = node;
+							key={ s.name }
+							ref={ ( n ) => {
+								tabRefs.current[ i ] = n;
 							} }
-							id={ `${ sectionId( section ) }-tab` }
+							id={ `${ id }-tab` }
 							className="preferences__tabs-tab"
 							role="tab"
-							aria-controls={ `${ sectionId( section ) }-panel` }
-							aria-selected={ isActive }
-							tabIndex={ isActive ? 0 : -1 }
-							onClick={ () => setActiveIndex( index ) }
-							onKeyDown={ ( event ) =>
-								onTabKeyDown( event, index )
-							}
+							aria-controls={ `${ id }-panel` }
+							aria-selected={ selected }
+							tabIndex={ selected ? 0 : -1 }
+							onClick={ () => setActiveIndex( i ) }
+							onKeyDown={ ( e ) => onKeyDown( e, i ) }
 						>
-							<span>{ section.tabLabel }</span>
-							{ isActive && (
+							<span>{ s.tabLabel }</span>
+							{ selected && (
 								<span
 									className="pwforms-settings-modal__selected-icon"
 									aria-hidden="true"
 								>
-									{ isRTL()
-										? iconChevronLeft
-										: iconChevronRight }
+									{ chevron() }
 								</span>
 							) }
 						</Button>
@@ -140,27 +122,22 @@ const DesktopSettingsNavigation = ( { sections } ) => {
 				} ) }
 			</div>
 			<div
-				id={ `${ sectionId( activeSection ) }-panel` }
+				id={ `${ activeId }-panel` }
 				className="preferences__tabs-tabpanel pwforms-settings-modal__detail"
 				role="tabpanel"
-				aria-labelledby={ `${ sectionId( activeSection ) }-tab` }
+				aria-labelledby={ `${ activeId }-tab` }
 			>
-				<SectionDetail section={ activeSection } />
+				<SectionDetail section={ active } />
 			</div>
 		</div>
 	);
 };
 
-const MobileDetailScreen = ( { section, originatingButton } ) => {
+const MobileDetailScreen = ( { section, originRef } ) => {
 	const backRef = useRef();
-
 	useEffect( () => {
 		backRef.current?.focus();
 	}, [] );
-
-	const restoreOriginFocus = () => {
-		window.setTimeout( () => originatingButton.current?.focus(), 0 );
-	};
 
 	return (
 		<Card isBorderless size="large">
@@ -175,9 +152,11 @@ const MobileDetailScreen = ( { section, originatingButton } ) => {
 					ref={ backRef }
 					as={ Button }
 					className="pwforms-settings-modal__back"
-					icon={ isRTL() ? iconChevronRight : iconChevronLeft }
+					icon={ chevron( true ) }
 					label={ __( 'Back', 'presswow-forms' ) }
-					onClick={ restoreOriginFocus }
+					onClick={ () =>
+						window.setTimeout( () => originRef.current?.focus(), 0 )
+					}
 				/>
 				<Text size="16">{ section.tabLabel }</Text>
 			</CardHeader>
@@ -189,8 +168,7 @@ const MobileDetailScreen = ( { section, originatingButton } ) => {
 };
 
 const MobileSettingsNavigation = ( { sections } ) => {
-	const originatingButton = useRef();
-
+	const originRef = useRef();
 	return (
 		<Navigator
 			initialPath="/"
@@ -200,32 +178,23 @@ const MobileSettingsNavigation = ( { sections } ) => {
 				<Card isBorderless size="small">
 					<CardBody>
 						<ItemGroup className="pwforms-settings-modal__categories">
-							{ sections.map( ( section ) => (
+							{ sections.map( ( s ) => (
 								<Navigator.Button
-									key={ section.name }
-									path={ `/${ section.name }` }
+									key={ s.name }
+									path={ `/${ s.name }` }
 									as={ Item }
 									isAction
 									className="pwforms-settings-modal__category"
-									onClick={ ( event ) => {
-										originatingButton.current =
-											event.currentTarget;
+									onClick={ ( e ) => {
+										originRef.current = e.currentTarget;
 									} }
 								>
 									<HStack justify="space-between">
 										<FlexItem>
-											<Truncate>
-												{ section.tabLabel }
-											</Truncate>
+											<Truncate>{ s.tabLabel }</Truncate>
 										</FlexItem>
 										<FlexItem>
-											<Icon
-												icon={
-													isRTL()
-														? iconChevronLeft
-														: iconChevronRight
-												}
-											/>
+											<Icon icon={ chevron() } />
 										</FlexItem>
 									</HStack>
 								</Navigator.Button>
@@ -234,30 +203,21 @@ const MobileSettingsNavigation = ( { sections } ) => {
 					</CardBody>
 				</Card>
 			</Navigator.Screen>
-			{ sections.map( ( section ) => (
-				<Navigator.Screen
-					key={ section.name }
-					path={ `/${ section.name }` }
-				>
-					<MobileDetailScreen
-						section={ section }
-						originatingButton={ originatingButton }
-					/>
+			{ sections.map( ( s ) => (
+				<Navigator.Screen key={ s.name } path={ `/${ s.name }` }>
+					<MobileDetailScreen section={ s } originRef={ originRef } />
 				</Navigator.Screen>
 			) ) }
 		</Navigator>
 	);
 };
 
-const SettingsNavigation = ( { sections } ) => {
-	const isLargeViewport = useViewportMatch( 'medium' );
-
-	return isLargeViewport ? (
+const SettingsNavigation = ( { sections } ) =>
+	useViewportMatch( 'medium' ) ? (
 		<DesktopSettingsNavigation sections={ sections } />
 	) : (
 		<MobileSettingsNavigation sections={ sections } />
 	);
-};
 
 export {
 	DesktopSettingsNavigation,

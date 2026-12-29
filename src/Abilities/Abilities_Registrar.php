@@ -18,29 +18,26 @@ use RuntimeException;
 use WP_Error;
 use WP_Post;
 
-/**
- * Registers read-only WordPress abilities for querying forms, schemas, and submissions.
- */
+/** Registers read-only WordPress abilities for querying forms, schemas, and submissions. */
 final class Abilities_Registrar {
 
 	public const CATEGORY_SLUG = 'presswow-forms';
 
-	/**
-	 * Constructor.
-	 *
-	 * @param Form_Query_Service $form_query    Form lookup service.
-	 * @param Form_Schema_Parser $schema_parser Form schema parser.
-	 */
+	private const READONLY_META = array(
+		'annotations'  => array(
+			'readonly'    => true,
+			'destructive' => false,
+			'idempotent'  => true,
+		),
+		'public'       => true,
+		'show_in_rest' => true,
+	);
+
 	public function __construct(
 		private Form_Query_Service $form_query,
 		private Form_Schema_Parser $schema_parser
 	) {}
 
-	/**
-	 * Register the Forms ability category.
-	 *
-	 * @return void
-	 */
 	public function register_category(): void {
 		wp_register_ability_category(
 			self::CATEGORY_SLUG,
@@ -51,265 +48,107 @@ final class Abilities_Registrar {
 		);
 	}
 
-	/**
-	 * Register Forms read-only abilities.
-	 *
-	 * @return void
-	 */
 	public function register_abilities(): void {
-		wp_register_ability(
+		$this->register_readonly_ability(
 			'presswow-forms/list-forms',
-			array(
-				'label'                 => __( 'List forms', 'presswow-forms' ),
-				'description'           => __( 'Return published forms available for the current context.', 'presswow-forms' ),
-				'category'              => self::CATEGORY_SLUG,
-				'required_capabilities' => array( 'edit_posts' ),
-				'permission_callback'   => array( $this, 'can_list_forms' ),
-				'execute_callback'      => array( $this, 'execute_list_forms' ),
-				'input_schema'          => array(
-					'type'                 => 'object',
-					'default'              => array(),
-					'additionalProperties' => false,
-					'properties'           => array(
-						'context_post_id'  => array(
-							'type'        => 'integer',
-							'minimum'     => 0,
-							'default'     => 0,
-							'description' => __( 'Optional readable context post ID for language-aware form filtering.', 'presswow-forms' ),
-						),
-						'selected_form_id' => array(
-							'type'        => 'integer',
-							'minimum'     => 0,
-							'default'     => 0,
-							'description' => __( 'Optional selected form post ID to retain as a fallback entry.', 'presswow-forms' ),
-						),
-					),
+			__( 'List forms', 'presswow-forms' ),
+			__( 'Return published forms available for the current context.', 'presswow-forms' ),
+			array( 'edit_posts' ),
+			array( $this, 'execute_list_forms' ),
+			self::object_schema(
+				array(
+					'context_post_id'  => self::int_prop( 0, 0, __( 'Optional readable context post ID for language-aware form filtering.', 'presswow-forms' ) ),
+					'selected_form_id' => self::int_prop( 0, 0, __( 'Optional selected form post ID to retain as a fallback entry.', 'presswow-forms' ) ),
 				),
-				'output_schema'         => array(
-					'type'                 => 'object',
-					'additionalProperties' => false,
-					'required'             => array( 'forms' ),
-					'properties'           => array(
-						'forms' => array(
-							'type'  => 'array',
-							'items' => array(
-								'type'                 => 'object',
-								'additionalProperties' => false,
-								'required'             => array( 'id', 'title', 'translation_ids', 'is_fallback' ),
-								'properties'           => array(
-									'id'              => array( 'type' => 'integer' ),
-									'title'           => array( 'type' => 'string' ),
-									'translation_ids' => array(
-										'type'  => 'array',
-										'items' => array( 'type' => 'integer' ),
-									),
-									'is_fallback'     => array( 'type' => 'boolean' ),
-								),
-							),
-						),
-					),
-				),
-				'meta'                  => array(
-					'annotations'  => array(
-						'readonly'    => true,
-						'destructive' => false,
-						'idempotent'  => true,
-					),
-					'public'       => true,
-					'show_in_rest' => true,
-				),
-			)
+				array(),
+				array()
+			),
+			self::list_output_schema(
+				'forms',
+				self::typed_props( array( 'id:integer', 'title:string', 'translation_ids:int[]', 'is_fallback:boolean' ) ),
+				array( 'id', 'title', 'translation_ids', 'is_fallback' )
+			),
+			array( $this, 'can_list_forms' )
 		);
 
-		wp_register_ability(
+		$this->register_readonly_ability(
 			'presswow-forms/get-form-schema',
-			array(
-				'label'                 => __( 'Get form schema', 'presswow-forms' ),
-				'description'           => __( 'Return normalized field descriptors and required metadata for a form.', 'presswow-forms' ),
-				'category'              => self::CATEGORY_SLUG,
-				'required_capabilities' => array( 'edit_posts' ),
-				'permission_callback'   => array( $this, 'can_read_form_schema' ),
-				'execute_callback'      => array( $this, 'execute_get_form_schema' ),
-				'input_schema'          => array(
-					'type'                 => 'object',
-					'additionalProperties' => false,
-					'required'             => array( 'form_id' ),
-					'properties'           => array(
-						'form_id' => array(
-							'type'        => 'integer',
-							'minimum'     => 1,
-							'description' => __( 'Form post ID.', 'presswow-forms' ),
+			__( 'Get form schema', 'presswow-forms' ),
+			__( 'Return normalized field descriptors and required metadata for a form.', 'presswow-forms' ),
+			array( 'edit_posts' ),
+			array( $this, 'execute_get_form_schema' ),
+			self::object_schema( array( 'form_id' => self::int_prop( 1, null, __( 'Form post ID.', 'presswow-forms' ) ) ), array( 'form_id' ) ),
+			self::object_schema(
+				self::typed_props( array( 'form_id:integer', 'title:string', 'status:string' ) ) + array(
+					'fields' => array(
+						'type'  => 'array',
+						'items' => self::object_schema(
+							self::typed_props( array( 'key:string', 'block_name:string', 'label:string', 'input_type:string', 'required:boolean' ) ),
+							array( 'key', 'block_name', 'label', 'input_type', 'required' )
 						),
 					),
 				),
-				'output_schema'         => array(
-					'type'                 => 'object',
-					'additionalProperties' => false,
-					'required'             => array( 'form_id', 'title', 'status', 'fields' ),
-					'properties'           => array(
-						'form_id' => array( 'type' => 'integer' ),
-						'title'   => array( 'type' => 'string' ),
-						'status'  => array( 'type' => 'string' ),
-						'fields'  => array(
-							'type'  => 'array',
-							'items' => array(
-								'type'                 => 'object',
-								'additionalProperties' => false,
-								'required'             => array( 'key', 'block_name', 'label', 'input_type', 'required' ),
-								'properties'           => array(
-									'key'        => array( 'type' => 'string' ),
-									'block_name' => array( 'type' => 'string' ),
-									'label'      => array( 'type' => 'string' ),
-									'input_type' => array( 'type' => 'string' ),
-									'required'   => array( 'type' => 'boolean' ),
-								),
-							),
-						),
-					),
-				),
-				'meta'                  => array(
-					'annotations'  => array(
-						'readonly'    => true,
-						'destructive' => false,
-						'idempotent'  => true,
-					),
-					'public'       => true,
-					'show_in_rest' => true,
-				),
-			)
+				array( 'form_id', 'title', 'status', 'fields' )
+			),
+			array( $this, 'can_read_form_schema' )
 		);
 
-		wp_register_ability(
+		$this->register_readonly_ability(
 			'presswow-forms/list-submissions',
-			array(
-				'label'                 => __( 'List form submissions', 'presswow-forms' ),
-				'description'           => __( 'Return form submission summaries without tokens, IP hashes, or raw payloads.', 'presswow-forms' ),
-				'category'              => self::CATEGORY_SLUG,
-				'required_capabilities' => array( 'manage_options' ),
-				'execute_callback'      => array( $this, 'execute_list_submissions' ),
-				'input_schema'          => array(
-					'type'                 => 'object',
-					'default'              => array(),
-					'additionalProperties' => false,
-					'properties'           => array(
-						'form_id' => array(
-							'type'        => 'integer',
-							'minimum'     => 0,
-							'default'     => 0,
-							'description' => __( 'Optional form post ID filter.', 'presswow-forms' ),
-						),
-						'status'  => array(
-							'type'        => 'string',
-							'enum'        => array( 'any', 'publish', 'draft', 'pending' ),
-							'default'     => 'publish',
-							'description' => __( 'Optional submission post status filter.', 'presswow-forms' ),
-						),
-						'limit'   => array(
-							'type'        => 'integer',
-							'minimum'     => 1,
-							'maximum'     => 100,
-							'default'     => 20,
-							'description' => __( 'Maximum number of submissions to return.', 'presswow-forms' ),
-						),
+			__( 'List form submissions', 'presswow-forms' ),
+			__( 'Return form submission summaries without tokens, IP hashes, or raw payloads.', 'presswow-forms' ),
+			array( 'manage_options' ),
+			array( $this, 'execute_list_submissions' ),
+			self::object_schema(
+				array(
+					'form_id' => self::int_prop( 0, 0, __( 'Optional form post ID filter.', 'presswow-forms' ) ),
+					'status'  => array(
+						'type'        => 'string',
+						'enum'        => array( 'any', 'publish', 'draft' ),
+						'default'     => 'publish',
+						'description' => __( 'Optional submission post status filter.', 'presswow-forms' ),
 					),
+					'limit'   => self::int_prop( 1, 20, __( 'Maximum number of submissions to return.', 'presswow-forms' ), 100 ),
 				),
-				'output_schema'         => array(
-					'type'                 => 'object',
-					'additionalProperties' => false,
-					'required'             => array( 'submissions' ),
-					'properties'           => array(
-						'submissions' => array(
-							'type'  => 'array',
-							'items' => array(
-								'type'                 => 'object',
-								'additionalProperties' => false,
-								'required'             => array( 'id', 'form_id', 'status', 'title', 'submitted_at', 'page_title', 'page_url', 'email_sent' ),
-								'properties'           => array(
-									'id'           => array( 'type' => 'integer' ),
-									'form_id'      => array( 'type' => 'integer' ),
-									'status'       => array( 'type' => 'string' ),
-									'title'        => array( 'type' => 'string' ),
-									'submitted_at' => array( 'type' => 'string' ),
-									'page_title'   => array( 'type' => 'string' ),
-									'page_url'     => array( 'type' => 'string' ),
-									'email_sent'   => array( 'type' => 'boolean' ),
-								),
-							),
-						),
-					),
-				),
-				'meta'                  => array(
-					'annotations'  => array(
-						'readonly'    => true,
-						'destructive' => false,
-						'idempotent'  => true,
-					),
-					'public'       => true,
-					'show_in_rest' => true,
-				),
+				array(),
+				array()
+			),
+			self::list_output_schema(
+				'submissions',
+				self::typed_props( array( 'id:integer', 'form_id:integer', 'status:string', 'title:string', 'submitted_at:string', 'page_title:string', 'page_url:string', 'email_sent:boolean' ) ),
+				array( 'id', 'form_id', 'status', 'title', 'submitted_at', 'page_title', 'page_url', 'email_sent' )
 			)
 		);
 	}
 
-	/**
-	 * Verify context post readability when context_post_id is supplied.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return bool
-	 */
 	public function can_list_forms( mixed $input ): bool {
 		$context_post_id = is_array( $input ) ? (int) ( $input['context_post_id'] ?? 0 ) : 0;
-		if ( $context_post_id <= 0 ) {
-			return true;
-		}
-
-		if ( ! get_post( $context_post_id ) instanceof WP_Post ) {
-			return true;
-		}
-
-		return current_user_can( 'read_post', $context_post_id );
+		return $context_post_id <= 0 || ! get_post( $context_post_id ) instanceof WP_Post || current_user_can( 'read_post', $context_post_id );
 	}
 
-	/**
-	 * Execute the list-forms ability.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return array<string, mixed>|WP_Error
-	 */
+	/** @return array<string, mixed>|WP_Error */
 	public function execute_list_forms( mixed $input ): array|WP_Error {
 		$args             = is_array( $input ) ? $input : array();
 		$context_post_id  = max( 0, (int) ( $args['context_post_id'] ?? 0 ) );
 		$selected_form_id = max( 0, (int) ( $args['selected_form_id'] ?? 0 ) );
 
 		if ( $context_post_id > 0 && ! get_post( $context_post_id ) instanceof WP_Post ) {
-			return new WP_Error(
-				'presswow_forms_context_not_found',
-				__( 'Context post was not found.', 'presswow-forms' ),
-				array( 'status' => 404 )
-			);
+			return new WP_Error( 'presswow_forms_context_not_found', __( 'Context post was not found.', 'presswow-forms' ), array( 'status' => 404 ) );
 		}
 
-		$forms = array_map(
-			static fn( array $item ): array => array(
-				'id'              => (int) $item['id'],
-				'title'           => (string) $item['title'],
-				'translation_ids' => array_map( 'intval', $item['translationIds'] ),
-				'is_fallback'     => (bool) $item['isFallback'],
-			),
-			$this->form_query->get_published_forms( $context_post_id, $selected_form_id )
-		);
-
 		return array(
-			'forms' => $forms,
+			'forms' => array_map(
+				static fn( array $item ): array => array(
+					'id'              => (int) $item['id'],
+					'title'           => (string) $item['title'],
+					'translation_ids' => array_map( 'intval', $item['translationIds'] ),
+					'is_fallback'     => (bool) $item['isFallback'],
+				),
+				$this->form_query->get_published_forms( $context_post_id, $selected_form_id )
+			),
 		);
 	}
 
-	/**
-	 * Check edit_post permission for the target form post when it exists.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return bool
-	 */
 	public function can_read_form_schema( mixed $input ): bool {
 		$form_id = is_array( $input ) ? (int) ( $input['form_id'] ?? 0 ) : 0;
 		if ( $form_id <= 0 ) {
@@ -317,74 +156,47 @@ final class Abilities_Registrar {
 		}
 
 		$post = get_post( $form_id );
-		if ( ! $post instanceof WP_Post || Form_Post_Type::POST_TYPE !== $post->post_type ) {
-			return true;
-		}
-
-		return current_user_can( 'edit_post', $form_id );
+		return ! $post instanceof WP_Post || Form_Post_Type::POST_TYPE !== $post->post_type || current_user_can( 'edit_post', $form_id );
 	}
 
-	/**
-	 * Execute the get-form-schema ability.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return array<string, mixed>|WP_Error
-	 */
+	/** @return array<string, mixed>|WP_Error */
 	public function execute_get_form_schema( mixed $input ): array|WP_Error {
-		$args    = is_array( $input ) ? $input : array();
-		$form_id = (int) ( $args['form_id'] ?? 0 );
+		$form_id = is_array( $input ) ? (int) ( $input['form_id'] ?? 0 ) : 0;
 		$post    = get_post( $form_id );
-
 		if ( ! $post instanceof WP_Post || Form_Post_Type::POST_TYPE !== $post->post_type ) {
-			return new WP_Error(
-				'presswow_forms_form_not_found',
-				__( 'Form was not found.', 'presswow-forms' ),
-				array( 'status' => 404 )
-			);
+			return $this->form_not_found_error();
 		}
 
 		try {
-			$descriptors = $this->schema_parser->describe_form( $form_id );
-			$parsed      = $this->schema_parser->parse_form( $form_id );
+			$blocks      = $this->schema_parser->parse_form_blocks( $form_id );
+			$descriptors = $this->schema_parser->describe_blocks( $blocks );
+			$parsed      = $this->schema_parser->parse_blocks( $blocks );
 		} catch ( RuntimeException $exception ) {
-			return new WP_Error(
-				'presswow_forms_invalid_structure',
-				$exception->getMessage(),
-				array( 'status' => 422 )
-			);
+			return new WP_Error( 'presswow_forms_invalid_structure', $exception->getMessage(), array( 'status' => 422 ) );
 		}
 
-		$fields = array_map(
-			function ( array $descriptor ) use ( $parsed ): array {
-				$key    = (string) $descriptor['key'];
-				$schema = $parsed[ $key ] ?? array();
-				$rules  = is_array( $schema['validationRules'] ?? null ) ? $schema['validationRules'] : array();
-
-				return array(
-					'key'        => $key,
-					'block_name' => (string) $descriptor['name'],
-					'label'      => (string) $descriptor['label'],
-					'input_type' => (string) $descriptor['inputType'],
-					'required'   => $this->has_required_rule( $rules ),
-				);
-			},
-			$descriptors
-		);
+		$fields = array();
+		foreach ( $descriptors as $descriptor ) {
+			$key      = (string) $descriptor['key'];
+			$rules    = is_array( $parsed[ $key ]['validationRules'] ?? null ) ? $parsed[ $key ]['validationRules'] : array();
+			$fields[] = array(
+				'key'        => $key,
+				'block_name' => (string) $descriptor['name'],
+				'label'      => (string) $descriptor['label'],
+				'input_type' => (string) $descriptor['inputType'],
+				'required'   => array_any( $rules, static fn( mixed $rule ): bool => is_array( $rule ) && 'required' === ( $rule['type'] ?? '' ) ),
+			);
+		}
 
 		return array(
 			'form_id' => $form_id,
 			'title'   => '' !== $post->post_title ? (string) $post->post_title : __( '(no title)', 'presswow-forms' ),
 			'status'  => (string) $post->post_status,
-			'fields'  => array_values( $fields ),
+			'fields'  => $fields,
 		);
 	}
 
-	/**
-	 * Execute the list-submissions ability.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return array<string, mixed>|WP_Error
-	 */
+	/** @return array<string, mixed>|WP_Error */
 	public function execute_list_submissions( mixed $input ): array|WP_Error {
 		$args    = is_array( $input ) ? $input : array();
 		$form_id = max( 0, (int) ( $args['form_id'] ?? 0 ) );
@@ -394,24 +206,18 @@ final class Abilities_Registrar {
 		if ( $form_id > 0 ) {
 			$form = get_post( $form_id );
 			if ( ! $form instanceof WP_Post || Form_Post_Type::POST_TYPE !== $form->post_type ) {
-				return new WP_Error(
-					'presswow_forms_form_not_found',
-					__( 'Form was not found.', 'presswow-forms' ),
-					array( 'status' => 404 )
-				);
+				return $this->form_not_found_error();
 			}
 		}
 
-		$statuses = 'any' === $status ? array( 'publish', 'draft', 'pending' ) : array( $status );
-		$query    = array(
+		$query = array(
 			'post_type'      => Submission_Post_Type::POST_TYPE,
-			'post_status'    => $statuses,
+			'post_status'    => 'any' === $status ? array( 'publish', 'draft' ) : array( $status ),
 			'posts_per_page' => $limit,
 			'orderby'        => 'date',
 			'order'          => 'DESC',
 			'no_found_rows'  => true,
 		);
-
 		if ( $form_id > 0 ) {
 			$query['meta_query'] = array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Optional admin ability filter bounded by posts_per_page.
 				array(
@@ -421,10 +227,9 @@ final class Abilities_Registrar {
 			);
 		}
 
-		$posts       = get_posts( $query );
 		$submissions = array();
-
-		foreach ( $posts as $post ) {
+		foreach ( get_posts( $query ) as $post ) {
+			$results       = get_post_meta( $post->ID, Meta_Keys::SUBMISSION_ACTION_RESULTS, true );
 			$submissions[] = array(
 				'id'           => (int) $post->ID,
 				'form_id'      => (int) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_FORM_ID, true ),
@@ -433,28 +238,123 @@ final class Abilities_Registrar {
 				'submitted_at' => (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ),
 				'page_title'   => (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_PAGE_TITLE, true ),
 				'page_url'     => (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_PAGE_URL, true ),
-				'email_sent'   => (bool) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_EMAIL_SENT, true ),
+				'email_sent'   => is_array( $results ) && array_any(
+					$results,
+					static fn( mixed $entry ): bool => is_array( $entry ) && 'email' === ( $entry['type'] ?? '' ) && true === ( $entry['success'] ?? false )
+				),
 			);
 		}
 
-		return array(
-			'submissions' => $submissions,
+		return array( 'submissions' => $submissions );
+	}
+
+	/**
+	 * @param array<int, string>    $capabilities   Required capabilities.
+	 * @param array<string, mixed>  $input_schema   Input JSON schema.
+	 * @param array<string, mixed>  $output_schema  Output JSON schema.
+	 */
+	private function register_readonly_ability(
+		string $name,
+		string $label,
+		string $description,
+		array $capabilities,
+		callable $execute_callback,
+		array $input_schema,
+		array $output_schema,
+		?callable $permission_callback = null
+	): void {
+		$args = array(
+			'label'                 => $label,
+			'description'           => $description,
+			'category'              => self::CATEGORY_SLUG,
+			'required_capabilities' => $capabilities,
+			'execute_callback'      => $execute_callback,
+			'input_schema'          => $input_schema,
+			'output_schema'         => $output_schema,
+			'meta'                  => self::READONLY_META,
+		);
+		if ( null !== $permission_callback ) {
+			$args['permission_callback'] = $permission_callback;
+		}
+		wp_register_ability( $name, $args );
+	}
+
+	private function form_not_found_error(): WP_Error {
+		return new WP_Error( 'presswow_forms_form_not_found', __( 'Form was not found.', 'presswow-forms' ), array( 'status' => 404 ) );
+	}
+
+	/**
+	 * @param array<int, string> $specs Compact `name:type` specs (`int[]` denotes integer array).
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function typed_props( array $specs ): array {
+		$props = array();
+		foreach ( $specs as $spec ) {
+			[ $name, $type ] = explode( ':', $spec, 2 );
+			$props[ $name ]  = 'int[]' === $type
+				? array(
+					'type'  => 'array',
+					'items' => array( 'type' => 'integer' ),
+				)
+				: array( 'type' => $type );
+		}
+
+		return $props;
+	}
+
+	/** @return array<string, mixed> */
+	private static function int_prop( int $minimum, ?int $default_value, string $description, ?int $maximum = null ): array {
+		$prop = array(
+			'type'        => 'integer',
+			'minimum'     => $minimum,
+			'description' => $description,
+		);
+		if ( null !== $maximum ) {
+			$prop['maximum'] = $maximum;
+		}
+		if ( null !== $default_value ) {
+			$prop['default'] = $default_value;
+		}
+
+		return $prop;
+	}
+
+	/**
+	 * @param array<string, mixed> $item_props Item properties.
+	 * @param array<int, string>   $required   Required item keys.
+	 * @return array<string, mixed>
+	 */
+	private static function list_output_schema( string $key, array $item_props, array $required ): array {
+		return self::object_schema(
+			array(
+				$key => array(
+					'type'  => 'array',
+					'items' => self::object_schema( $item_props, $required ),
+				),
+			),
+			array( $key )
 		);
 	}
 
 	/**
-	 * Determine whether normalized validation rules include a required rule.
-	 *
-	 * @param array<int|string, mixed> $rules Normalized validation rules.
-	 * @return bool
+	 * @param array<string, mixed>      $properties    Object properties.
+	 * @param array<int, string>        $required      Required property names.
+	 * @param array<string, mixed>|null $default_value Optional default object value.
+	 * @return array<string, mixed>
 	 */
-	private function has_required_rule( array $rules ): bool {
-		foreach ( $rules as $rule ) {
-			if ( is_array( $rule ) && 'required' === ( $rule['type'] ?? '' ) ) {
-				return true;
-			}
+	private static function object_schema( array $properties, array $required = array(), ?array $default_value = null ): array {
+		$schema = array(
+			'type'                 => 'object',
+			'additionalProperties' => false,
+			'properties'           => $properties,
+		);
+		if ( null !== $default_value ) {
+			$schema['default'] = $default_value;
+		}
+		if ( array() !== $required ) {
+			$schema['required'] = $required;
 		}
 
-		return false;
+		return $schema;
 	}
 }

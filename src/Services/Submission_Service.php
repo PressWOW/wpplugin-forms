@@ -1,6 +1,6 @@
 <?php
 /**
- * Submission service.
+ * Unified submission and multi-page response lifecycle service.
  *
  * @package PressWOW\Forms\Services
  */
@@ -9,7 +9,6 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Services;
 
-use PressWOW\Forms\Admin\Settings_Page;
 use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\Options\Settings_Repository;
 use PressWOW\Forms\PostTypes\Form_Post_Type;
@@ -20,92 +19,868 @@ use PressWOW\Forms\Services\Actions\Action_Resolver;
 use PressWOW\Forms\Services\Actions\Action_Results;
 use PressWOW\Forms\Services\Actions\Action_Runner;
 use PressWOW\Forms\Services\Actions\Action_Type_Registry;
-use PressWOW\Forms\Services\Actions\Transient_Field_Bag;
 use PressWOW\Forms\Services\Formulas\Field_Default_Resolver;
+use PressWOW\Forms\Services\Formulas\Formula_Source_Validator;
 use PressWOW\Forms\Services\Validation\Field_Validation;
-use PressWOW\Forms\Services\Validation\Validation_Value;
 use PressWOW\Forms\Services\Visibility\Visibility_Evaluator;
 use PressWOW\Forms\Services\Visibility\Visibility_Result;
 
 /**
- * Stores submissions.
+ * Owns single-page submissions, multi-page draft responses, and terminal completion.
  */
 final class Submission_Service {
 
+	private const EFFECTIVE_SETTINGS_VERSION = '1';
+	private const ABANDONMENT_RECEIPT_TTL    = 300;
+
+	private Client_IP $client_ip;
+	private Akismet_Service $akismet;
+	private Settings_Repository $settings;
+	private Action_Runner $action_runner;
+	private Action_Resolver $action_resolver;
+	private Embed_Settings_Resolver $embed_resolver;
+	private Visibility_Evaluator $visibility_evaluator;
+	private Submission_Rate_Limiter $rate_limiter;
+	private Submission_Attempt_Meta $attempt_meta;
+	private Draft_Retention $draft_retention;
+	private Response_Schema_Snapshot $schema_snapshot;
+	private Submission_Validator $validator;
+	private ?Formula_Source_Validator $formula_validator = null;
+
 	/**
-	 * Constructor.
+	 * Single-slot pure cache avoiding redundant sha256/serialize snapshot re-verification within a request.
 	 *
-	 * The three spam dependencies are nullable and lazily built when omitted so
-	 * the service stays trivially constructable in isolation (e.g. unit tests).
-	 * Production wiring in Plugin.php always injects them. With Akismet absent or
-	 * disabled and no rate limit hit, behaviour is identical to pre-W4.
-	 *
-	 * @param Form_Schema_Parser                   $schema_parser            Form schema parser.
-	 * @param Email_Service                        $email_service            Email service.
-	 * @param Client_IP|null                       $client_ip                Client IP resolver.
-	 * @param Akismet_Service|null                 $akismet                  Akismet spam-checking service.
-	 * @param Settings_Repository|Settings_Page|null $settings               Plugin settings (Akismet toggle).
-	 * @param Action_Runner|null                   $action_runner            Action execution layer.
-	 * @param Action_Resolver|null                 $action_resolver          Effective-actions resolver.
-	 * @param Embed_Settings_Resolver|null         $embed_resolver           Tamper-safe per-embed override resolver (WX-3).
-	 * @param Field_Default_Resolver|null          $default_resolver         Calculated-default resolver.
-	 * @param Visibility_Evaluator|null            $visibility_evaluator     Server-authoritative visibility evaluator.
-	 * @param Field_Validation|null                $field_validation         Shared ordered-rule evaluator.
-	 * @param \Closure|null                        $validation_clock_factory Testable request-clock factory.
-	 * @param Submission_Rate_Limiter|null         $rate_limiter             Anonymous completed-submission limiter.
-	 * @param Submission_Attempt_Meta|null         $attempt_meta             WordPress-native attempt replay helper.
+	 * @var array{raw: array<string, mixed>, verified: array{version:int,digest:string,size:int,schema:array<string,array<string,mixed>>,pages:array<int,array<string,mixed>>,blocks:array<int,array<string,mixed>>}}|null
 	 */
+	private ?array $verified_snapshot_cache = null;
+
 	public function __construct(
 		private Form_Schema_Parser $schema_parser,
-		private Email_Service $email_service,
-		private ?Client_IP $client_ip = null,
-		private ?Akismet_Service $akismet = null,
-		private Settings_Repository|Settings_Page|null $settings = null,
-		private ?Action_Runner $action_runner = null,
-		private ?Action_Resolver $action_resolver = null,
-		private ?Embed_Settings_Resolver $embed_resolver = null,
-		private ?Field_Default_Resolver $default_resolver = null,
-		private ?Visibility_Evaluator $visibility_evaluator = null,
-		private ?Field_Validation $field_validation = null,
-		private ?\Closure $validation_clock_factory = null,
-		private ?Submission_Rate_Limiter $rate_limiter = null,
-		private ?Submission_Attempt_Meta $attempt_meta = null
+		?Email_Service $email_service = null,
+		?Client_IP $client_ip = null,
+		?Akismet_Service $akismet = null,
+		?Settings_Repository $settings = null,
+		?Action_Runner $action_runner = null,
+		?Action_Resolver $action_resolver = null,
+		?Embed_Settings_Resolver $embed_resolver = null,
+		?Field_Default_Resolver $default_resolver = null,
+		?Visibility_Evaluator $visibility_evaluator = null,
+		?Field_Validation $field_validation = null,
+		?\Closure $validation_clock_factory = null,
+		?Submission_Rate_Limiter $rate_limiter = null,
+		?Submission_Attempt_Meta $attempt_meta = null,
+		?Draft_Retention $draft_retention = null,
+		?Response_Schema_Snapshot $schema_snapshot = null,
+		?Submission_Validator $validator = null
 	) {
-		$this->client_ip = $this->client_ip ?? new Client_IP();
-		$this->akismet   = $this->akismet ?? new Akismet_Service( $this->client_ip );
-		$this->settings  = $this->settings ?? new Settings_Repository();
+		$this->client_ip = $client_ip ?? new Client_IP();
+		$this->akismet   = $akismet ?? new Akismet_Service( $this->client_ip );
+		$this->settings  = $settings ?? new Settings_Repository();
 
-		// Lazily build the action layer so the service stays trivially
-		// constructable in isolation (mirrors the spam-dependency pattern).
-		if ( null === $this->action_runner || null === $this->action_resolver ) {
-			$default_registry      = Action_Type_Registry::default_frozen( $this->email_service );
-			$this->action_runner   = $this->action_runner ?? new Action_Runner( $default_registry );
-			$this->action_resolver = $this->action_resolver ?? new Action_Resolver( $default_registry );
+		if ( null === $action_runner || null === $action_resolver ) {
+			$default_registry = Action_Type_Registry::default_frozen( $email_service ?? new Email_Service(), $this->settings );
+			$action_runner    = $action_runner ?? new Action_Runner( $default_registry );
+			$action_resolver  = $action_resolver ?? new Action_Resolver( $default_registry );
 		}
 
-		// The embed resolver shares the SAME Action_Resolver so the action sanitize
-		// gate is identical at form-default resolution and override resolution.
-		$this->embed_resolver       = $this->embed_resolver ?? new Embed_Settings_Resolver( $this->action_resolver );
-		$this->default_resolver     = $this->default_resolver ?? new Field_Default_Resolver();
-		$this->visibility_evaluator = $this->visibility_evaluator ?? new Visibility_Evaluator( $this->schema_parser );
-		$this->field_validation     = $this->field_validation ?? new Field_Validation();
-		$this->rate_limiter         = $this->rate_limiter ?? new Submission_Rate_Limiter( $this->client_ip );
-		$this->attempt_meta         = $this->attempt_meta ?? new Submission_Attempt_Meta();
+		$this->action_runner        = $action_runner;
+		$this->action_resolver      = $action_resolver;
+		$this->embed_resolver       = $embed_resolver ?? new Embed_Settings_Resolver( $this->action_resolver );
+		$this->visibility_evaluator = $visibility_evaluator ?? new Visibility_Evaluator( $this->schema_parser );
+		$this->rate_limiter         = $rate_limiter ?? new Submission_Rate_Limiter( $this->client_ip );
+		$this->attempt_meta         = $attempt_meta ?? new Submission_Attempt_Meta();
+		$this->draft_retention      = $draft_retention ?? new Draft_Retention();
+		$this->schema_snapshot      = $schema_snapshot ?? new Response_Schema_Snapshot( $this->schema_parser );
+		$this->validator            = $validator ?? new Submission_Validator( $default_resolver, $field_validation, $validation_clock_factory );
+	}
+
+	public function validator(): Submission_Validator {
+		return $this->validator;
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>>    $blocks
+	 * @param array<string, array<string, mixed>> $schema
+	 * @param array<string, mixed>                $values
+	 * @param array<int, string>                  $touched_fields
+	 */
+	public function evaluate_visibility(
+		array $blocks,
+		array $schema,
+		array $values = array(),
+		array $touched_fields = array(),
+		bool $use_authored_defaults = true
+	): Visibility_Result {
+		return $this->visibility_evaluator->evaluate_blocks( $blocks, $schema, $values, $touched_fields, array( $this->validator, 'normalize_field_value' ), $use_authored_defaults );
 	}
 
 	/**
 	 * Return a completed direct result before consulting mutable form state.
 	 *
-	 * Incomplete posts continue through submit(), which normalizes against the
-	 * current verified generation before attempting bounded reconciliation.
-	 *
-	 * @param array<string, mixed> $values Raw ordinary request values.
-	 * @param array<string, mixed> $sensitive Raw sensitive request values.
-	 * @param array<int, string>   $touched_fields Calculated fields explicitly changed by the visitor.
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $sensitive
+	 * @param array<int, string>   $touched_fields
 	 * @return array<string, mixed>|\WP_Error|null
 	 */
-	public function replay_direct_request( string $attempt_id, int $form_id, int $source_id, string $embed_id, array $values, array $sensitive, array $touched_fields = array() ): array|\WP_Error|null {
-		if ( '' === trim( $attempt_id ) ) {
+	public function replay_direct_request(
+		string $attempt_id,
+		int $form_id,
+		int $source_id,
+		string $embed_id,
+		array $values,
+		array $sensitive,
+		array $touched_fields = array()
+	): array|\WP_Error|null {
+		$resolved = $this->resolve_attempt( $attempt_id );
+		if ( null === $resolved || is_wp_error( $resolved ) || null === $resolved['post'] ) {
+			return is_wp_error( $resolved ) ? $resolved : null;
+		}
+
+		$post     = $resolved['post'];
+		$snapshot = $this->get_schema_snapshot( $post->ID );
+		if ( is_wp_error( $snapshot ) ) {
+			return $this->attempt_meta->inconsistent_error();
+		}
+
+		$allow_in_progress = 'completed' !== (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true );
+
+		return $this->replay_terminal_attempt( $post->ID, $snapshot, $values, $sensitive, $touched_fields, $form_id, $source_id, $embed_id, $allow_in_progress );
+	}
+
+	/**
+	 * Store and finalize a single-page form submission.
+	 *
+	 * @param array<string, mixed>  $values
+	 * @param array<int, string>    $touched_fields
+	 * @param array<string, string> $spam_context
+	 * @return array<string, mixed>|Silent_Submission_Result|\WP_Error
+	 */
+	public function submit(
+		int $form_id,
+		array $values,
+		string $source_url,
+		int $source_id = 0,
+		string $embed_id = '',
+		array $touched_fields = array(),
+		?Sensitive_Values $sensitive_values = null,
+		?Source_Provenance $provenance = null,
+		?Verified_Render_Generation $render_generation = null,
+		string $attempt_id = '',
+		?Visibility_Result $visibility = null,
+		array $spam_context = array()
+	): array|Silent_Submission_Result|\WP_Error {
+		unset( $provenance );
+
+		$form = $this->get_published_form( $form_id );
+		if ( is_wp_error( $form ) ) {
+			return $form;
+		}
+
+		$render_snapshot = $render_generation?->snapshot;
+		$blocks          = is_array( $render_snapshot ) ? $render_snapshot['blocks'] : $this->schema_parser->parse_form_blocks( $form_id );
+		$pages           = is_array( $render_snapshot ) ? $render_snapshot['pages'] : $this->schema_parser->parse_pages_blocks( $blocks );
+		if ( 1 < count( $pages ) ) {
+			return $this->error( 'pwforms_direct_submission_requires_single_page', __( 'Use the response workflow to submit a multi-page form.', 'presswow-forms' ), 409 );
+		}
+
+		$schema = is_array( $render_snapshot ) ? $render_snapshot['schema'] : $this->schema_parser->parse_blocks( $blocks );
+		$values = Sensitive_Values::safe_values( $values, $schema );
+		if ( array() !== array_diff_key( $values, $schema ) ) {
+			return $this->error( 'pwforms_unknown_fields', __( 'The submission contains unknown fields.', 'presswow-forms' ), 400 );
+		}
+
+		$visibility            ??= $this->evaluate_visibility( $blocks, $schema, $values, $touched_fields, false );
+		$authoritative_sensitive = $sensitive_values?->rescope( $schema, $visibility->visible_field_keys() );
+		$result                  = $this->validator->normalize_values( $values, $schema, $touched_fields, $visibility, null, null, $authoritative_sensitive?->values() ?? array() );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		$payload    = $result['payload'];
+		$labels     = $result['labels'];
+		$placement  = null !== $render_generation ? $render_generation->placement : $this->embed_resolver->resolve_placement( $form_id, $source_id, $embed_id, $source_url );
+		$provenance = $placement->provenance;
+		$details    = $provenance->details( current_time( 'mysql' ), null !== $render_generation ? $render_generation->locale : '' );
+		$effective  = $placement->effective_settings;
+		$plan       = $this->preflight_plan( $form_id, 0, $effective['actions'], $payload, $labels, $details, array_values( $schema ), $authoritative_sensitive?->preflight_labels() ?? array() );
+		if ( is_wp_error( $plan ) ) {
+			return $plan;
+		}
+
+		$resolved_attempt = $this->resolve_attempt( $attempt_id );
+		if ( is_wp_error( $resolved_attempt ) ) {
+			return $resolved_attempt;
+		}
+		$attempt_id   = null !== $resolved_attempt ? $resolved_attempt['id'] : '';
+		$payload_hash = '';
+		if ( null !== $resolved_attempt ) {
+			$payload_hash = $this->attempt_meta->payload_hash( $payload, $authoritative_sensitive?->values() ?? array() );
+			if ( $resolved_attempt['post'] instanceof \WP_Post ) {
+				if ( ! $this->attempt_meta->matches( $resolved_attempt['post']->ID, $payload_hash, $form_id, $provenance->source_id, $provenance->embed_id ) ) {
+					return $this->attempt_meta->conflict_error();
+				}
+
+				return $this->resume_direct_submission( $resolved_attempt['post'], $attempt_id, $plan, $payload, $labels, $effective, $authoritative_sensitive );
+			}
+		}
+
+		$client_id = null;
+		$blocked   = $this->guard_spam_and_rate_limit( $form_id, $payload, $labels, $spam_context, $visibility->filter_visible_values( $values ), (string) $effective['redirect_url'], $attempt_id, null, $client_id );
+		if ( null !== $blocked ) {
+			return $blocked;
+		}
+
+		$title = $this->submission_title( $form_id, $details->submitted_at );
+		$meta  = $this->provenance_meta( $form_id, $provenance, $details->locale ) + array(
+			Meta_Keys::SUBMISSION_PAYLOAD      => $payload,
+			Meta_Keys::SUBMISSION_LABELS       => $labels,
+			Meta_Keys::SUBMISSION_SUBMITTED_AT => $details->submitted_at,
+		);
+		if ( '' !== $attempt_id ) {
+			$meta[ Meta_Keys::EFFECTIVE_SETTINGS ]         = $effective;
+			$meta[ Meta_Keys::EFFECTIVE_SETTINGS_VERSION ] = self::EFFECTIVE_SETTINGS_VERSION;
+			if ( is_array( $render_snapshot ) ) {
+				$meta[ Meta_Keys::RESPONSE_SCHEMA_SNAPSHOT ] = $render_snapshot;
+			}
+		}
+
+		$submission_id = $this->create_submission_post(
+			array(
+				'post_title'   => wp_slash( $title ),
+				'post_content' => wp_slash( Submission_Summary::build( $payload, $labels, $details, array() ) ),
+			),
+			$meta,
+			$attempt_id,
+			$payload_hash,
+			$client_id,
+			false
+		);
+		if ( is_wp_error( $submission_id ) ) {
+			return $submission_id;
+		}
+
+		return $this->finalize_terminal( $submission_id, $provenance, $payload, $labels, $details, $effective, $plan, $authoritative_sensitive, $attempt_id, $title, true );
+	}
+
+	/**
+	 * Replay a lost draft-create or terminal response from submission post meta.
+	 *
+	 * @return array<string, mixed>|\WP_Error|null
+	 */
+	public function replay_initial_request( string $attempt_id, int $form_id, int $source_id, string $embed_id, ?string $payload_hash = null ): array|\WP_Error|null {
+		$resolved = $this->resolve_attempt( $attempt_id );
+		if ( null === $resolved || is_wp_error( $resolved ) || null === $resolved['post'] ) {
+			return is_wp_error( $resolved ) ? $resolved : null;
+		}
+
+		return $this->replay_initial_post( $resolved['post'], $resolved['id'], $form_id, $source_id, $embed_id, $payload_hash );
+	}
+
+	/**
+	 * Replay a completed multi-page response after the original HTTP result was lost.
+	 *
+	 * @param array<string, mixed> $raw_sensitive
+	 * @return array<string, mixed>|\WP_Error|null
+	 */
+	public function replay_completion( int $response_id, string $token, array $raw_sensitive = array() ): array|\WP_Error|null {
+		if ( '' === (string) get_post_meta( $response_id, Meta_Keys::SUBMISSION_ATTEMPT_ID, true ) || 'publish' !== get_post_status( $response_id ) ) {
+			return null;
+		}
+		$stored_token = (string) get_post_meta( $response_id, Meta_Keys::TOKEN, true );
+		if ( '' === $token || '' === $stored_token || ! hash_equals( $stored_token, wp_hash( $token ) ) ) {
+			return $this->error( 'pwforms_invalid_token', __( 'Invalid submission token.', 'presswow-forms' ), 403 );
+		}
+
+		$snapshot = $this->get_schema_snapshot( $response_id );
+		if ( is_wp_error( $snapshot ) ) {
+			return $snapshot;
+		}
+
+		return $this->replay_terminal_attempt(
+			$response_id,
+			$snapshot,
+			$this->get_payload( $response_id ),
+			$raw_sensitive,
+			$this->get_touched_fields( $response_id ),
+			(int) get_post_meta( $response_id, Meta_Keys::SUBMISSION_FORM_ID, true ),
+			(int) get_post_meta( $response_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ),
+			(string) get_post_meta( $response_id, Meta_Keys::SUBMISSION_EMBED_ID, true ),
+			false
+		);
+	}
+
+	/**
+	 * Create a new draft response with frozen schema snapshot and effective settings.
+	 *
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public function create_draft(
+		int $form_id,
+		string $source_url,
+		string $user_agent = '',
+		string $ip_address = '',
+		int $source_id = 0,
+		string $embed_id = '',
+		?Source_Provenance $provenance = null,
+		?Verified_Render_Generation $render_generation = null,
+		string $attempt_id = '',
+		?string $payload_hash = null
+	): array|\WP_Error {
+		unset( $provenance );
+
+		$resolved_attempt = $this->resolve_attempt( $attempt_id );
+		if ( is_wp_error( $resolved_attempt ) ) {
+			return $resolved_attempt;
+		}
+		if ( null !== $resolved_attempt && $resolved_attempt['post'] instanceof \WP_Post ) {
+			return $this->replay_initial_post( $resolved_attempt['post'], $resolved_attempt['id'], $form_id, $source_id, $embed_id, $payload_hash );
+		}
+		$attempt_id = null !== $resolved_attempt ? $resolved_attempt['id'] : '';
+
+		$form = $this->get_published_form( $form_id );
+		if ( is_wp_error( $form ) ) {
+			return $form;
+		}
+
+		$schema_snapshot    = null !== $render_generation ? $render_generation->snapshot : $this->schema_snapshot->capture( $form_id );
+		$token              = '' !== $attempt_id ? $this->attempt_meta->token( $attempt_id ) : wp_generate_password( 32, false );
+		$started_at         = current_time( 'mysql' );
+		$placement          = null !== $render_generation ? $render_generation->placement : $this->embed_resolver->resolve_placement( $form_id, $source_id, $embed_id, $source_url );
+		$provenance         = $placement->provenance;
+		$effective_settings = $placement->effective_settings;
+		if ( ! $this->is_valid_effective_settings( $effective_settings ) ) {
+			return $this->persistence_error();
+		}
+
+		$preflight_payload   = array();
+		$preflight_labels    = array();
+		$preflight_sensitive = array();
+		foreach ( $schema_snapshot['schema'] as $key => $field ) {
+			$preflight_labels[ $key ] = (string) ( $field['label'] ?? $key );
+			if ( Sensitive_Values::is_password_field( $field ) ) {
+				$preflight_sensitive[ $key ] = $preflight_labels[ $key ];
+			} else {
+				$preflight_payload[ $key ] = true;
+			}
+		}
+		$locale  = null !== $render_generation ? $render_generation->locale : '';
+		$details = $provenance->details( $started_at, $locale );
+		$plan    = $this->preflight_plan( $form_id, 0, $effective_settings['actions'], $preflight_payload, $preflight_labels, $details, array_values( $schema_snapshot['schema'] ), $preflight_sensitive );
+		if ( is_wp_error( $plan ) ) {
+			return $plan;
+		}
+
+		$meta        = $this->provenance_meta( $form_id, $provenance, $locale ) + array(
+			Meta_Keys::TOKEN                      => wp_hash( $token ),
+			Meta_Keys::STARTED_AT                 => $started_at,
+			Meta_Keys::EXPIRES_AT                 => $this->draft_retention->new_expiry(),
+			Meta_Keys::SUBMISSION_PAYLOAD         => array(),
+			Meta_Keys::SUBMISSION_LABELS          => array(),
+			Meta_Keys::TOUCHED_FIELDS             => array(),
+			Meta_Keys::RESPONSE_SCHEMA_SNAPSHOT   => $schema_snapshot,
+			Meta_Keys::EFFECTIVE_SETTINGS         => $effective_settings,
+			Meta_Keys::EFFECTIVE_SETTINGS_VERSION => self::EFFECTIVE_SETTINGS_VERSION,
+		);
+		$response_id = $this->create_submission_post(
+			array( 'post_title' => wp_slash( $this->submission_title( $form_id, $started_at, true ) ) ),
+			$meta,
+			$attempt_id,
+			'' !== $attempt_id ? $this->attempt_meta->payload_hash( array() ) : '',
+			null,
+			true
+		);
+		if ( is_wp_error( $response_id ) ) {
+			return $response_id;
+		}
+
+		try {
+			if ( '' !== $user_agent ) {
+				update_post_meta( $response_id, Meta_Keys::USER_AGENT, wp_slash( sanitize_text_field( $user_agent ) ) );
+			}
+			if ( '' !== $ip_address ) {
+				update_post_meta( $response_id, Meta_Keys::IP_HASH, wp_slash( wp_hash( $ip_address ) ) );
+			}
+		} catch ( \Throwable $throwable ) {
+			$this->draft_retention->discard_failed_creation( $response_id );
+			throw $throwable;
+		}
+
+		$result = array(
+			'response_id' => $response_id,
+			'token'       => $token,
+		);
+		if ( '' !== $attempt_id ) {
+			$result['attempt_id'] = $attempt_id;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Merge a page's sanitized values into a draft response.
+	 *
+	 * @param array<string, mixed>             $payload
+	 * @param array<string, string>            $labels
+	 * @param array<int, array<string, mixed>> $all_pages
+	 * @param array<int, string>               $touched_fields
+	 * @return array{payload: array<string, mixed>, labels: array<string, string>, touched: array<string, mixed>, history: array<int, int>, visibility: Visibility_Result, effective: array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string}}|\WP_Error
+	 */
+	public function save_page(
+		int $response_id,
+		int $page_index,
+		array $payload,
+		array $labels,
+		array $all_pages = array(),
+		array $touched_fields = array(),
+		?Visibility_Result $visibility = null
+	): array|\WP_Error {
+		unset( $all_pages );
+
+		$loaded = $this->load_editable_draft( $response_id );
+		if ( is_wp_error( $loaded ) ) {
+			return $loaded;
+		}
+
+		$effective        = $loaded['effective'];
+		$snapshot         = $loaded['snapshot'];
+		$schema           = $snapshot['schema'];
+		$pages            = $snapshot['pages'];
+		$payload          = Sensitive_Values::safe_values( $payload, $schema );
+		$labels           = array_intersect_key( $labels, $payload );
+		$existing_payload = $loaded['payload'];
+
+		$history       = $this->get_page_history( $response_id );
+		$position      = array_search( $page_index, $history, true );
+		$removed_pages = false !== $position ? array_slice( $history, $position + 1 ) : array();
+		$history       = false !== $position ? array_slice( $history, 0, $position + 1 ) : array_merge( $history, array( $page_index ) );
+		$removed_keys  = $this->field_keys_for_pages( $removed_pages, $pages );
+		$page_keys     = $this->field_keys_for_pages( array( $page_index ), $pages );
+		$page_keys     = array() !== $page_keys ? $page_keys : array_keys( $payload );
+		$touched       = array_diff_key( $this->read_object_meta( $response_id, Meta_Keys::TOUCHED_FIELDS ), array_fill_keys( array_merge( $removed_keys, $page_keys ), true ) )
+			+ array_fill_keys( array_intersect( $touched_fields, $page_keys ), true );
+
+		$merged_payload = array_merge( Sensitive_Values::safe_values( $existing_payload, $schema ), $payload );
+		$merged_labels  = array_merge( $this->get_labels( $response_id ), $labels );
+		$touched_keys   = array_keys( $touched );
+		if ( null === $visibility || array() !== $removed_pages ) {
+			$visibility = $this->evaluate_visibility( $snapshot['blocks'], $schema, $merged_payload, $touched_keys, false );
+		}
+
+		if ( array() !== $removed_pages ) {
+			$recalculated = $this->validator->normalize_values( $merged_payload, $schema, $touched_keys, $visibility );
+			if ( is_wp_error( $recalculated ) ) {
+				return $recalculated;
+			}
+			$changed = false;
+			foreach ( $removed_keys as $key ) {
+				if ( isset( $merged_payload[ $key ] ) && ! empty( $schema[ $key ]['calculated'] ) ) {
+					$changed                = $changed || $merged_payload[ $key ] !== $recalculated['payload'][ $key ];
+					$merged_payload[ $key ] = $recalculated['payload'][ $key ];
+					$merged_labels[ $key ]  = $recalculated['labels'][ $key ];
+				}
+			}
+			if ( $changed ) {
+				$visibility = $this->evaluate_visibility( $snapshot['blocks'], $schema, $merged_payload, $touched_keys, false );
+			}
+		}
+
+		$visible_fields = array_fill_keys( $visibility->visible_field_keys(), true );
+		$visible_pages  = array_fill_keys( $visibility->visible_page_indexes(), true );
+		$merged_payload = array_intersect_key( $merged_payload, $visible_fields );
+		$merged_labels  = array_intersect_key( $merged_labels, $visible_fields );
+		$touched        = array_intersect_key( $touched, $visible_fields );
+		$history        = array_values( array_filter( $history, static fn( int $index ): bool => isset( $visible_pages[ $index ] ) ) );
+
+		$persisted = $this->persist_meta_map(
+			$response_id,
+			array(
+				Meta_Keys::SUBMISSION_PAYLOAD => $merged_payload,
+				Meta_Keys::SUBMISSION_LABELS  => $merged_labels,
+				Meta_Keys::TOUCHED_FIELDS     => $touched,
+				Meta_Keys::PAGE_HISTORY       => $history,
+				Meta_Keys::CURRENT_PAGE       => $page_index,
+			)
+		);
+		$details   = $this->read_stored_provenance( $response_id, 0 )->details( (string) get_post_meta( $response_id, Meta_Keys::STARTED_AT, true ) );
+		if ( ! $persisted || ! $this->rate_limiter->store_current_client_id( $response_id ) || ! $this->persist_summary( $response_id, Submission_Summary::build( $merged_payload, $merged_labels, $details, array() ) ) ) {
+			return $this->persistence_error();
+		}
+
+		return array(
+			'payload'    => $merged_payload,
+			'labels'     => $merged_labels,
+			'touched'    => $touched,
+			'history'    => $history,
+			'visibility' => $visibility,
+			'effective'  => $effective,
+		);
+	}
+
+	/**
+	 * Validate, spam-check, and publish one multi-page draft response.
+	 *
+	 * @param array<string, string>     $spam_context
+	 * @param array<string, mixed>|null $raw_values
+	 * @return array<string, mixed>|Silent_Submission_Result|\WP_Error
+	 */
+	public function complete_response(
+		int $response_id,
+		array $spam_context = array(),
+		?array $raw_values = null,
+		?Sensitive_Values $sensitive_values = null,
+		?Visibility_Result $visibility = null
+	): array|Silent_Submission_Result|\WP_Error {
+		$authoritative_sensitive = null;
+		try {
+			$loaded = $this->load_editable_draft( $response_id, true );
+			if ( is_wp_error( $loaded ) ) {
+				return $loaded;
+			}
+
+			$form_id        = $loaded['form_id'];
+			$effective      = $loaded['effective'];
+			$snapshot       = $loaded['snapshot'];
+			$schema         = $snapshot['schema'];
+			$history        = $this->get_page_history( $response_id );
+			$payload        = Sensitive_Values::safe_values( $loaded['payload'], $schema );
+			$stored_touched = $this->get_touched_fields( $response_id );
+			$visibility   ??= $this->evaluate_visibility( $snapshot['blocks'], $schema, $payload, $stored_touched, false );
+			if ( $history !== $visibility->visible_page_indexes() ) {
+				return $this->error( 'pwforms_incomplete_response', __( 'Complete every form page before submitting.', 'presswow-forms' ), 409 );
+			}
+
+			$visible_keys            = $visibility->visible_field_keys();
+			$payload                 = array_intersect_key( $payload, array_fill_keys( $visible_keys, true ) );
+			$visible_touched         = array_values( array_intersect( $stored_touched, $visible_keys ) );
+			$authoritative_sensitive = $sensitive_values?->rescope( $schema, $visible_keys );
+			$normalized              = $this->validator->normalize_values( $payload, $schema, $visible_touched, $visibility, $raw_values, $this->validator->validation_clock(), $authoritative_sensitive?->values() ?? array() );
+			if ( is_wp_error( $normalized ) ) {
+				return $normalized;
+			}
+
+			$payload    = $normalized['payload'];
+			$labels     = $normalized['labels'];
+			$attempt_id = (string) get_post_meta( $response_id, Meta_Keys::SUBMISSION_ATTEMPT_ID, true );
+			if ( '' !== $attempt_id && ! $this->attempt_meta->finalize_payload_hash( $response_id, $this->attempt_meta->payload_hash( $payload, $authoritative_sensitive?->values() ?? array() ) ) ) {
+				return $this->attempt_meta->conflict_error();
+			}
+
+			$provenance = $this->read_stored_provenance( $response_id, $form_id );
+			$details    = $provenance->details( current_time( 'mysql' ), (string) get_post_meta( $response_id, Meta_Keys::SUBMISSION_LOCALE, true ) );
+			$plan       = $this->preflight_plan( $form_id, $response_id, $effective['actions'], $payload, $labels, $details, array_values( $schema ), $authoritative_sensitive?->preflight_labels() ?? array() );
+			if ( is_wp_error( $plan ) ) {
+				return $plan;
+			}
+
+			$blocked = $this->guard_spam_and_rate_limit( $form_id, $payload, $labels, $spam_context, $payload, (string) $effective['redirect_url'], $attempt_id, $response_id );
+			if ( null !== $blocked ) {
+				return $blocked;
+			}
+
+			$persisted = $this->persist_meta_map(
+				$response_id,
+				array(
+					Meta_Keys::SUBMISSION_PAYLOAD      => $payload,
+					Meta_Keys::SUBMISSION_LABELS       => $labels,
+					Meta_Keys::TOUCHED_FIELDS          => array_fill_keys( $normalized['touched'], true ),
+					Meta_Keys::PAGE_HISTORY            => $history,
+					Meta_Keys::SUBMISSION_SUBMITTED_AT => $details->submitted_at,
+				)
+			);
+			if ( ! $persisted ) {
+				return $this->persistence_error();
+			}
+
+			return $this->finalize_terminal( $response_id, $provenance, $payload, $labels, $details, $effective, $plan, $authoritative_sensitive, $attempt_id, $this->submission_title( $form_id, $details->submitted_at ), false, true );
+		} finally {
+			$authoritative_sensitive?->close();
+		}
+	}
+
+	/** Permanently erase an abandoned draft and record a best-effort replay receipt. */
+	public function abandon_response( int $response_id, string $token ): true|\WP_Error {
+		if ( $this->abandonment_receipt( $response_id, $token, false ) ) {
+			return true;
+		}
+		$authorization = $this->authorize_token( $response_id, $token );
+		if ( is_wp_error( $authorization ) ) {
+			return $authorization;
+		}
+
+		clean_post_cache( $response_id );
+		$post = $this->get_response( $response_id );
+		if ( null === $post || 'draft' !== $post->post_status ) {
+			return $this->error( 'pwforms_response_not_editable', __( 'This submission can no longer be changed.', 'presswow-forms' ), 409 );
+		}
+		if ( $this->erase_draft_verified( $response_id ) ) {
+			$this->abandonment_receipt( $response_id, $token, true );
+			return true;
+		}
+
+		return $this->error( 'pwforms_abandonment_failed', __( 'The saved draft could not be erased. Your form has not been reset.', 'presswow-forms' ), 500 );
+	}
+
+	public function get_response( int $response_id ): ?\WP_Post {
+		$post = get_post( $response_id );
+
+		return $post instanceof \WP_Post && Submission_Post_Type::POST_TYPE === $post->post_type ? $post : null;
+	}
+
+	public function authorize_token( int $response_id, string $token ): true|\WP_Error {
+		$stored = (string) get_post_meta( $response_id, Meta_Keys::TOKEN, true );
+		if ( '' === $stored || '' === $token || ! hash_equals( $stored, wp_hash( $token ) ) ) {
+			return $this->error( 'pwforms_invalid_token', __( 'Invalid submission token.', 'presswow-forms' ), 403 );
+		}
+
+		return $this->draft_retention->expiry_error( $response_id ) ?? true;
+	}
+
+	/** @return array{version:int,digest:string,size:int,schema:array<string,array<string,mixed>>,pages:array<int,array<string,mixed>>,blocks:array<int,array<string,mixed>>}|\WP_Error */
+	public function get_schema_snapshot( int $response_id ): array|\WP_Error {
+		$stored = get_post_meta( $response_id, Meta_Keys::RESPONSE_SCHEMA_SNAPSHOT, true );
+		if ( ! is_array( $stored ) ) {
+			return $this->schema_snapshot->unavailable_error();
+		}
+		if ( null !== $this->verified_snapshot_cache && $stored === $this->verified_snapshot_cache['raw'] ) {
+			return $this->verified_snapshot_cache['verified'];
+		}
+
+		$verified = $this->schema_snapshot->verify( $stored );
+		if ( ! is_wp_error( $verified ) ) {
+			$this->verified_snapshot_cache = array(
+				'raw'      => $stored,
+				'verified' => $verified,
+			);
+		}
+
+		return $verified;
+	}
+
+	/** @return array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string}|\WP_Error */
+	public function get_effective_settings( int $response_id ): array|\WP_Error {
+		$frozen = self::EFFECTIVE_SETTINGS_VERSION === get_post_meta( $response_id, Meta_Keys::EFFECTIVE_SETTINGS_VERSION, true )
+			? get_post_meta( $response_id, Meta_Keys::EFFECTIVE_SETTINGS, true )
+			: null;
+
+		return $this->is_valid_effective_settings( $frozen )
+			? $frozen
+			: $this->error( 'pwforms_response_settings_unavailable', __( 'The saved form settings are unavailable. Reload the page and start again.', 'presswow-forms' ), 409, array( 'restart_required' => true ) );
+	}
+
+	/** @return array<string, mixed> */
+	public function get_payload( int $response_id ): array {
+		return $this->read_object_meta( $response_id, Meta_Keys::SUBMISSION_PAYLOAD );
+	}
+
+	/** @return array<string, string> */
+	public function get_labels( int $response_id ): array {
+		return $this->read_object_meta( $response_id, Meta_Keys::SUBMISSION_LABELS );
+	}
+
+	/** @return array<int, string> */
+	public function get_touched_fields( int $response_id ): array {
+		return array_keys( array_filter( $this->read_object_meta( $response_id, Meta_Keys::TOUCHED_FIELDS ), static fn( mixed $value ): bool => true === $value || 1 === $value || '1' === $value ) );
+	}
+
+	/** @return array<int, int> */
+	public function get_page_history( int $response_id ): array {
+		return array_values( array_map( 'intval', $this->read_object_meta( $response_id, Meta_Keys::PAGE_HISTORY ) ) );
+	}
+
+	/**
+	 * Build the request-scoped Password channel from authoritative form state.
+	 *
+	 * @param array<string, mixed>                     $ordinary_values
+	 * @param array<string, mixed>                     $raw_sensitive
+	 * @param array<int, string>|null                  $allowed_keys
+	 * @param array<string, array<string, mixed>>|null $schema
+	 * @param array<int, array<string, mixed>>|null    $blocks
+	 * @param array<int, array<string, mixed>>|null    $pages
+	 */
+	public function sensitive_values_for_form(
+		int $form_id,
+		array $ordinary_values,
+		array $raw_sensitive,
+		?array $allowed_keys = null,
+		?array $schema = null,
+		?array $blocks = null,
+		?array $pages = null
+	): Sensitive_Values|\WP_Error {
+		if ( null === $blocks && ( null === $schema || ( null === $allowed_keys && null === $pages ) ) ) {
+			$blocks = get_post( $form_id ) instanceof \WP_Post ? $this->schema_parser->parse_form_blocks( $form_id ) : array();
+		}
+		$schema ??= $this->schema_parser->parse_blocks( $blocks ?? array() );
+		$safe     = Sensitive_Values::safe_values( $ordinary_values, $schema );
+		if ( null === $allowed_keys ) {
+			$pages ??= $this->schema_parser->parse_pages_blocks( $blocks ?? array() );
+			if ( 1 < count( $pages ) ) {
+				return $this->error( 'pwforms_direct_submission_requires_single_page', __( 'Use the response workflow to submit a multi-page form.', 'presswow-forms' ), 409 );
+			}
+			$allowed_keys = $this->evaluate_visibility( $blocks ?? array(), $schema, $safe, array(), false )->visible_field_keys();
+		}
+
+		return Sensitive_Values::from_request( $raw_sensitive, $schema, $allowed_keys );
+	}
+
+	/**
+	 * @param array<string, mixed>  $payload
+	 * @param array<string, string> $labels
+	 * @param array<string, string> $context
+	 */
+	public function is_payload_spam( array $payload, array $labels, array $context = array() ): bool {
+		if ( is_user_logged_in() || ! $this->settings->is_akismet_enabled() || ! $this->akismet->is_available() ) {
+			return false;
+		}
+		$contact = $this->extract_contact_data( $payload, $labels );
+
+		return array() !== $contact && $this->akismet->is_spam( $contact, $this->resolve_spam_context( $context ) );
+	}
+
+	/**
+	 * @param array<string, mixed>  $payload
+	 * @param array<string, string> $labels
+	 * @return array<string, string>
+	 */
+	public function extract_contact_data( array $payload, array $labels ): array {
+		$contact = array();
+		foreach ( $payload as $key => $value ) {
+			if ( ! is_string( $value ) || '' === $value ) {
+				continue;
+			}
+			$label = strtolower( $labels[ $key ] ?? $key );
+			if ( ! isset( $contact['email'] ) && is_email( $value ) ) {
+				$contact['email'] = $value;
+			} elseif ( ! isset( $contact['name'] ) && str_contains( $label, 'name' ) ) {
+				$contact['name'] = $value;
+			} elseif ( str_contains( $label, 'phone' ) ) {
+				$contact['phone'] = $value;
+			} elseif ( str_contains( $label, 'company' ) ) {
+				$contact['company'] = $value;
+			} elseif ( ! isset( $contact['message'] ) ) {
+				$contact['message'] = $value;
+			}
+		}
+
+		return isset( $contact['email'] ) ? $contact : array();
+	}
+
+	/**
+	 * Run effective actions and persist their final submission state.
+	 *
+	 * @param array<int, array<string, mixed>>|Action_Plan $actions
+	 */
+	public function run_actions(
+		array|Action_Plan $actions,
+		Action_Context $context,
+		?Submission_Details $details = null,
+		?Sensitive_Values $sensitive_fields = null,
+		?callable $continuation_guard = null
+	): Action_Results {
+		$results        = $actions instanceof Action_Plan
+			? $this->action_runner->run_plan( $actions, $context, $sensitive_fields, $continuation_guard )
+			: $this->action_runner->run_all( $actions, $context, $sensitive_fields, $this->schema_parser->describe_form( $context->form_id ) );
+		$final_fields   = $results->final_fields();
+		$final_payload  = $final_fields->payload();
+		$stored_results = $results->to_storage();
+
+		$meta_persisted    = $this->persist_meta_map(
+			$context->submission_id,
+			array(
+				Meta_Keys::SUBMISSION_FINAL_PAYLOAD  => $final_payload,
+				Meta_Keys::SUBMISSION_FINAL_LABELS   => $final_fields->labels(),
+				Meta_Keys::SUBMISSION_ACTION_RESULTS => $stored_results,
+			)
+		);
+		$details         ??= new Submission_Details(
+			$context->source_url,
+			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ),
+			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, true ),
+			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, true ),
+			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_LOCALE, true )
+		);
+		$summary_persisted = $this->persist_summary( $context->submission_id, Submission_Summary::build( $context->payload, $context->labels, $details, $stored_results ) );
+		if ( ! $meta_persisted || ! $summary_persisted ) {
+			return $results;
+		}
+
+		try {
+			/**
+			 * Fires after action outputs and results have been persisted.
+			 *
+			 * @param int                  $submission_id Submission ID.
+			 * @param int                  $form_id       Form ID.
+			 * @param array<string, mixed> $payload       Immutable submitted values.
+			 * @param array<string, mixed> $final_payload Final accumulated values.
+			 * @param Action_Results       $results       Ordered action results and final fields.
+			 */
+			do_action( 'pwforms_actions_completed', $context->submission_id, $context->form_id, $context->payload, $final_payload, $results );
+		} catch ( \Throwable ) {
+			return $results;
+		}
+
+		return $results;
+	}
+
+	/** @param array<string, mixed> $field */
+	public function normalize_field_value( mixed $value, array $field ): mixed {
+		return $this->validator->normalize_field_value( $value, $field );
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $actions
+	 * @param array<string, mixed>             $payload
+	 * @param array<string, string>            $labels
+	 * @param array<int, array<string, mixed>> $descriptors
+	 * @param array<string, string>            $sensitive_labels
+	 */
+	private function preflight_plan( int $form_id, int $submission_id, array $actions, array $payload, array $labels, Submission_Details $details, array $descriptors, array $sensitive_labels ): Action_Plan|\WP_Error {
+		$plan = $this->action_runner->preflight( $actions, new Action_Context( $form_id, $submission_id, $payload, $labels, $details->source_url, $details ), $descriptors, $sensitive_labels );
+
+		return $plan->blocking_error instanceof \WP_Error ? $plan->blocking_error : $plan;
+	}
+
+	/**
+	 * @param array<string, mixed>  $payload
+	 * @param array<string, string> $labels
+	 * @param array<string, string> $spam_context
+	 * @param array<string, mixed>  $spam_hook_values
+	 */
+	private function guard_spam_and_rate_limit(
+		int $form_id,
+		array $payload,
+		array $labels,
+		array $spam_context,
+		array $spam_hook_values,
+		string $redirect_url,
+		string $attempt_id,
+		?int $existing_draft_id = null,
+		?string &$client_id = null
+	): Silent_Submission_Result|\WP_Error|null {
+		if ( $this->is_payload_spam( $payload, $labels, $spam_context ) ) {
+			if ( null !== $existing_draft_id && ! $this->erase_draft_verified( $existing_draft_id ) ) {
+				return $this->persistence_error();
+			}
+			$this->fire_safe_observer( 'pwforms_spam_detected', 0, 'spam_hook_exception', $form_id, $spam_hook_values, $this->resolve_spam_context( $spam_context ) );
+			return new Silent_Submission_Result( $redirect_url, $attempt_id );
+		}
+
+		$client_id = $this->rate_limiter->current_client_id();
+		if ( null !== $existing_draft_id && ! $this->rate_limiter->store_current_client_id( $existing_draft_id ) ) {
+			return $this->persistence_error();
+		}
+		if ( null !== $client_id && $this->rate_limiter->is_limited( $client_id ) ) {
+			return null !== $existing_draft_id && ! $this->erase_draft_verified( $existing_draft_id )
+				? $this->persistence_error()
+				: new Silent_Submission_Result( $redirect_url, $attempt_id );
+		}
+
+		return null;
+	}
+
+	/** @return array{id: string, post: \WP_Post|null}|\WP_Error|null */
+	private function resolve_attempt( string $attempt_id ): array|\WP_Error|null {
+		$attempt_id = trim( $attempt_id );
+		if ( '' === $attempt_id ) {
 			return null;
 		}
 		$validated = $this->attempt_meta->validate( $attempt_id );
@@ -113,21 +888,77 @@ final class Submission_Service {
 			return $validated;
 		}
 		$post = $this->attempt_meta->find( $validated );
-		if ( is_wp_error( $post ) || null === $post ) {
-			return $post;
+
+		return is_wp_error( $post ) ? $post : array(
+			'id'   => $validated,
+			'post' => $post,
+		);
+	}
+
+	/** @return array<string, mixed>|\WP_Error|null */
+	private function stored_public_result( int $post_id ): array|\WP_Error|null {
+		$result = $this->attempt_meta->public_result( $post_id );
+		if ( null !== $result ) {
+			$this->attempt_meta->scrub_terminal_settings( $post_id );
 		}
-		$snapshot = ( new Response_Schema_Snapshot( $this->schema_parser ) )->verify( get_post_meta( $post->ID, Meta_Keys::RESPONSE_SCHEMA_SNAPSHOT, true ) );
-		if ( is_wp_error( $snapshot ) ) {
-			return $this->attempt_meta->inconsistent_error();
+
+		return $result;
+	}
+
+	/** @return array<string, mixed>|\WP_Error */
+	private function replay_initial_post( \WP_Post $post, string $attempt_id, int $form_id, int $source_id, string $embed_id, ?string $payload_hash ): array|\WP_Error {
+		$matched = null !== $payload_hash
+			? $this->attempt_meta->matches( $post->ID, $payload_hash, $form_id, $source_id, $embed_id )
+			: (
+				$form_id === (int) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_FORM_ID, true ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Request context is the authoritative expected value.
+				&& $source_id === (int) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_SOURCE_ID, true ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Request context is the authoritative expected value.
+				&& hash_equals( $embed_id, (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_EMBED_ID, true ) )
+			);
+		if ( ! $matched ) {
+			return $this->attempt_meta->conflict_error();
 		}
-		$values     = Sensitive_Values::safe_values( $values, $snapshot['schema'] );
-		$visibility = $this->visibility_evaluator->evaluate_blocks( $snapshot['blocks'], $snapshot['schema'], $values, $touched_fields, array( $this, 'normalize_field_value' ), false );
-		$secrets    = Sensitive_Values::from_request( $sensitive, $snapshot['schema'], $visibility->visible_field_keys() );
+
+		$terminal = $this->stored_public_result( $post->ID );
+		if ( null !== $terminal ) {
+			return $terminal;
+		}
+
+		return 'draft' === $post->post_status
+			? array(
+				'response_id' => $post->ID,
+				'token'       => $this->attempt_meta->token( $attempt_id ),
+				'attempt_id'  => $attempt_id,
+			)
+			: $this->attempt_meta->inconsistent_error();
+	}
+
+	/**
+	 * @param array{version:int,digest:string,size:int,schema:array<string,array<string,mixed>>,pages:array<int,array<string,mixed>>,blocks:array<int,array<string,mixed>>} $snapshot
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $raw_sensitive
+	 * @param array<int, string>   $touched_fields
+	 * @return array<string, mixed>|\WP_Error|null
+	 */
+	private function replay_terminal_attempt(
+		int $post_id,
+		array $snapshot,
+		array $values,
+		array $raw_sensitive,
+		array $touched_fields,
+		int $form_id,
+		int $source_id,
+		string $embed_id,
+		bool $allow_in_progress
+	): array|\WP_Error|null {
+		$safe_values = Sensitive_Values::safe_values( $values, $snapshot['schema'] );
+		$visibility  = $this->evaluate_visibility( $snapshot['blocks'], $snapshot['schema'], $safe_values, $touched_fields, false );
+		$secrets     = Sensitive_Values::from_request( $raw_sensitive, $snapshot['schema'], $visibility->visible_field_keys() );
 		if ( is_wp_error( $secrets ) ) {
 			return $secrets;
 		}
+
 		try {
-			$normalized = $this->normalize_values( $values, $snapshot['schema'], $touched_fields, $visibility, null, null, $secrets->values() );
+			$normalized = $this->validator->normalize_values( $safe_values, $snapshot['schema'], $touched_fields, $visibility, null, null, $secrets->values() );
 			if ( is_wp_error( $normalized ) ) {
 				return $normalized;
 			}
@@ -135,463 +966,159 @@ final class Submission_Service {
 		} finally {
 			$secrets->close();
 		}
-		if ( ! $this->attempt_meta->matches( $post->ID, $payload_hash, $form_id, $source_id, $embed_id ) ) {
+
+		if ( ! $this->attempt_meta->matches( $post_id, $payload_hash, $form_id, $source_id, $embed_id ) ) {
 			return $this->attempt_meta->conflict_error();
 		}
-		$result = $this->attempt_meta->public_result( $post->ID );
-		if ( null !== $result ) {
-			$this->attempt_meta->scrub_terminal_settings( $post->ID );
-			return $result;
-		}
-		return 'completed' === (string) get_post_meta( $post->ID, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true )
-			? $this->attempt_meta->inconsistent_error()
-			: null;
+		$result = $this->stored_public_result( $post_id );
+
+		return null !== $result ? $result : ( $allow_in_progress ? null : $this->attempt_meta->inconsistent_error() );
 	}
 
 	/**
-	 * Store and email a form submission.
+	 * Resume an interrupted direct submission through the canonical finalizer.
 	 *
-	 * Order of checks (W4 spam protection, questionnaire parity):
-	 *   1. Resolve form (404 on invalid/unpublished).
-	 *   2. Normalize + validate (W3), then preflight critical actions.
-	 *   3. Akismet gate before persistence.
-	 *   4. Check recent completed submissions, then store submission post + meta.
-	 *   5. Fire pwforms_submission_stored for the accepted submission.
-	 *   6. Run actions and return the success/confirmation response.
-	 *
-	 * @param int                  $form_id    Form ID.
-	 * @param array<string, mixed> $values     Submitted values.
-	 * @param string               $source_url Source URL.
-	 * @param int                  $source_id  Host post ID the embed lives on (WX-3, non-secret). 0 = none.
-	 * @param string               $embed_id   Persisted embed UUID on the host (WX-3). '' = none.
-	 * @param array<int, string>   $touched_fields Calculated fields explicitly changed by the visitor.
-	 * @param Sensitive_Values|null $sensitive_values Request-scoped sensitive values.
-	 * @param Source_Provenance|null $provenance Controller-resolved source provenance.
-	 * @param Verified_Render_Generation|null $render_generation Signed public-render authority.
+	 * @param array<string, mixed>                                                                         $payload
+	 * @param array<string, string>                                                                        $labels
+	 * @param array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string} $effective
 	 * @return array<string, mixed>|Silent_Submission_Result|\WP_Error
 	 */
-	public function submit( int $form_id, array $values, string $source_url, int $source_id = 0, string $embed_id = '', array $touched_fields = array(), ?Sensitive_Values $sensitive_values = null, ?Source_Provenance $provenance = null, ?Verified_Render_Generation $render_generation = null, string $attempt_id = '' ): array|Silent_Submission_Result|\WP_Error {
-		$form = get_post( $form_id );
-		if ( ! $form instanceof \WP_Post || Form_Post_Type::POST_TYPE !== $form->post_type || 'publish' !== $form->post_status ) {
-			return new \WP_Error(
-				'pwforms_invalid_form',
-				__( 'The requested form is not available.', 'presswow-forms' ),
-				array( 'status' => 404 )
-			);
-		}
-		$render_snapshot = $render_generation?->snapshot;
-		$pages           = is_array( $render_snapshot ) ? $render_snapshot['pages'] : $this->schema_parser->parse_pages( $form_id );
-		if ( count( $pages ) > 1 ) {
-			return $this->direct_submission_route_error();
-		}
-
-		$schema  = is_array( $render_snapshot ) ? $render_snapshot['schema'] : $this->schema_parser->parse_form( $form_id );
-		$values  = Sensitive_Values::safe_values( $values, $schema );
-		$unknown = array_diff( array_keys( $values ), array_keys( $schema ) );
-		if ( ! empty( $unknown ) ) {
-			return new \WP_Error(
-				'pwforms_unknown_fields',
-				__( 'The submission contains unknown fields.', 'presswow-forms' ),
-				array( 'status' => 400 )
-			);
-		}
-		$visibility              = is_array( $render_snapshot )
-			? $this->visibility_evaluator->evaluate_blocks( $render_snapshot['blocks'], $schema, $values, $touched_fields, array( $this, 'normalize_field_value' ), false )
-			: $this->visibility_evaluator->evaluate_form(
-				form_id: $form_id,
-				values: $values,
-				touched_fields: $touched_fields,
-				normalizer: array( $this, 'normalize_field_value' ),
-				use_authored_defaults: false
-			);
-		$authoritative_sensitive = $sensitive_values?->rescope( $schema, $visibility->visible_field_keys() );
-		$result                  = $this->normalize_values( $values, $schema, $touched_fields, $visibility, null, null, $authoritative_sensitive?->values() ?? array() );
-		if ( is_wp_error( $result ) ) {
-			return $result;
-		}
-
-		$payload = $result['payload'];
-		$labels  = $result['labels'];
-		// The controller object is a typed transport seam, not authority. Re-resolve
-		// here so direct service callers and forged DTOs cannot supply trusted fields.
-		unset( $provenance );
-		$placement  = null !== $render_generation ? $render_generation->placement : $this->embed_resolver->resolve_placement( $form_id, $source_id, $embed_id, $source_url );
-		$provenance = $placement->provenance;
-		$details    = $provenance->details( current_time( 'mysql' ), null !== $render_generation ? $render_generation->locale : '' );
-		$effective  = $placement->effective_settings;
-		$plan       = $this->action_runner->preflight(
-			$effective['actions'],
-			new Action_Context( $form_id, 0, $payload, $labels, $details->source_url, $details ),
-			array_values( $schema ),
-			$authoritative_sensitive?->preflight_labels() ?? array()
-		);
-		if ( $plan->blocking_error instanceof \WP_Error ) {
-			return $plan->blocking_error;
-		}
-		$attempt_id   = trim( $attempt_id );
-		$payload_hash = '';
-		if ( '' !== $attempt_id ) {
-			$validated_attempt = $this->attempt_meta->validate( $attempt_id );
-			if ( is_wp_error( $validated_attempt ) ) {
-				return $validated_attempt;
-			}
-			$attempt_id   = $validated_attempt;
-			$payload_hash = $this->attempt_meta->payload_hash( $payload, $authoritative_sensitive?->values() ?? array() );
-			$existing     = $this->attempt_meta->find( $attempt_id );
-			if ( is_wp_error( $existing ) ) {
-				return $existing;
-			}
-			if ( $existing instanceof \WP_Post ) {
-				if ( ! $this->attempt_meta->matches( $existing->ID, $payload_hash, $form_id, $provenance->source_id, $provenance->embed_id ) ) {
-					return $this->attempt_meta->conflict_error();
-				}
-				return $this->resume_direct_submission( $existing->ID, $attempt_id, $plan, $payload, $labels, $details, $effective, $authoritative_sensitive );
-			}
-		}
-		$spam_values = $visibility->filter_visible_values( $values );
-		if ( $this->is_payload_spam( $payload, $labels ) ) {
-			$this->fire_spam_detected( $form_id, $spam_values );
-			return $this->silent_result( (string) $effective['redirect_url'], $attempt_id );
-		}
-
-		$client_id = $this->rate_limiter->current_client_id();
-		if ( null !== $client_id && $this->rate_limiter->is_limited( $client_id ) ) {
-			return $this->silent_result( (string) $effective['redirect_url'], $attempt_id );
-		}
-
-		$title = sprintf(
-				/* translators: 1: Form title, 2: Date/time. */
-			__( 'Submission: %1$s - %2$s', 'presswow-forms' ),
-			get_the_title( $form ),
-			$details->submitted_at
-		);
-		$submission_id = wp_insert_post(
-			array(
-				'post_type'    => Submission_Post_Type::POST_TYPE,
-				'post_status'  => 'draft',
-				'post_title'   => wp_slash( $title ),
-				// Human-readable mirror of the submitted fields so the admin shows the
-				// RESULTS, not just the title. Source of truth stays the payload/labels
-				// meta below; this is an escaped, admin-only "Label: value" summary.
-				'post_content' => wp_slash( Submission_Summary::build( $payload, $labels, $details, array() ) ),
-			),
-			true
-		);
-
-		if ( is_wp_error( $submission_id ) ) {
-			return $submission_id;
-		}
-		if ( '' !== $attempt_id ) {
-			if ( ! $this->attempt_meta->attach( (int) $submission_id, $attempt_id, $payload_hash, 'draft' ) ) {
-				$this->discard_failed_submission( (int) $submission_id );
-				return $this->persistence_error();
-			}
-			$winner = $this->attempt_meta->find( $attempt_id );
-			if ( is_wp_error( $winner ) || ! $winner instanceof \WP_Post || $winner->ID !== (int) $submission_id ) {
-				$this->discard_failed_submission( (int) $submission_id );
-				return is_wp_error( $winner ) ? $winner : $this->attempt_meta->inconsistent_error();
-			}
-		}
-
-		try {
-			if ( null !== $client_id && ! $this->rate_limiter->store_client_id( (int) $submission_id, $client_id ) ) {
-				throw new \RuntimeException( esc_html__( 'The submission could not be saved.', 'presswow-forms' ) );
-			}
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, $form_id );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, $provenance->source_id );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_EMBED_ID, wp_slash( $provenance->embed_id ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_URL, wp_slash( $provenance->page_url ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, wp_slash( $provenance->reported_url ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, wp_slash( $details->page_title ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, wp_slash( $payload ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_LABELS, wp_slash( $labels ) );
-			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, wp_slash( $details->submitted_at ) );
-			if ( '' !== $details->locale ) {
-				update_post_meta( $submission_id, Meta_Keys::SUBMISSION_LOCALE, wp_slash( $details->locale ) );
-			}
-			if ( '' !== $attempt_id ) {
-				update_post_meta( $submission_id, Meta_Keys::EFFECTIVE_SETTINGS, wp_slash( $effective ) );
-				update_post_meta( $submission_id, Meta_Keys::EFFECTIVE_SETTINGS_VERSION, '1' );
-				if ( is_array( $render_snapshot ) ) {
-					update_post_meta( $submission_id, Meta_Keys::RESPONSE_SCHEMA_SNAPSHOT, wp_slash( $render_snapshot ) );
-				}
-			}
-		} catch ( \Throwable $throwable ) {
-			$this->discard_failed_submission( (int) $submission_id );
-			throw $throwable;
-		}
-		if (
-			(int) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_FORM_ID, true ) !== $form_id
-			|| (int) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ) !== $provenance->source_id
-			|| (string) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_EMBED_ID, true ) !== $provenance->embed_id
-			|| (string) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_PAGE_URL, true ) !== $provenance->page_url
-			|| (string) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, true ) !== $provenance->reported_url
-			|| (string) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, true ) !== $details->page_title
-			|| get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, true ) !== $payload
-			|| get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_LABELS, true ) !== $labels
-			|| get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ) !== $details->submitted_at
-			|| ( '' !== $details->locale && (string) get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_LOCALE, true ) !== $details->locale )
-			|| ( '' !== $attempt_id && get_post_meta( (int) $submission_id, Meta_Keys::EFFECTIVE_SETTINGS, true ) !== $effective )
-			|| ( '' !== $attempt_id && '1' !== get_post_meta( (int) $submission_id, Meta_Keys::EFFECTIVE_SETTINGS_VERSION, true ) )
-			|| ( null !== $client_id && get_post_meta( (int) $submission_id, Meta_Keys::SUBMISSION_CLIENT_ID, true ) !== $client_id )
-		) {
-			$this->discard_failed_submission( (int) $submission_id );
-			return new \WP_Error(
-				'pwforms_submission_persistence_failed',
-				__( 'The submission could not be saved.', 'presswow-forms' ),
-				array( 'status' => 500 )
-			);
-		}
-		try {
-			$published = wp_update_post(
-				array(
-					'ID'          => (int) $submission_id,
-					'post_status' => 'publish',
-				),
-				true
-			);
-		} catch ( \Throwable $throwable ) {
-			unset( $throwable );
-			clean_post_cache( (int) $submission_id );
-			$published = 'publish' === get_post_status( (int) $submission_id ) ? (int) $submission_id : new \WP_Error( 'pwforms_submission_persistence_failed' );
-		}
-		if ( is_wp_error( $published ) ) {
-			$this->discard_failed_submission( (int) $submission_id );
-			return $this->persistence_error();
-		}
-		$projection = new Terminal_Submission_Projection( (int) $submission_id, $form_id, $provenance, $payload, $labels, $details, '' !== $attempt_id ? $effective : null, $title, '' !== $attempt_id ? '1' : '' );
-		if ( ! $projection->matches_before_actions() ) {
-			$this->discard_failed_submission( (int) $submission_id );
-			return $this->persistence_error();
-		}
-		if ( '' !== $attempt_id && ! $this->attempt_meta->set_state( (int) $submission_id, 'stored' ) ) {
-			return $this->persistence_error();
-		}
-
-		/**
-		 * Fires after an accepted PressWOW Forms submission has been stored.
-		 *
-		 * Spam-rejected posts never fire this action.
-		 *
-		 * @param int                  $submission_id Submission ID.
-		 * @param int                  $form_id       Form ID.
-		 * @param array<string, mixed> $payload       Submitted values.
-		 */
-		$this->fire_submission_stored( (int) $submission_id, $form_id, $payload );
-		if ( ! $projection->matches_before_actions() ) {
-			return $this->persistence_error();
-		}
-		if ( '' !== $attempt_id && ! $this->attempt_meta->set_state( (int) $submission_id, 'hooked' ) ) {
-			return $this->persistence_error();
-		}
-
-		// Resolve the EFFECTIVE settings tamper-safely (WX-3). When the submission
-		// carries a valid source_id/embed_id naming an embed of THIS form on a
-		// public post, that embed's enabled overrides apply; otherwise this is the
-		// form's own settings. Override values are read ONLY from trusted host-post
-		// content, never from the request body, and structurally normalized before
-		// runtime provider sanitization. See Embed_Settings_Resolver for the fail-safe matrix.
-		// Run the effective actions (back-compat default = one admin email).
-		// Ordinary failures remain recorded and non-blocking; a failed action that
-		// implements the blocking contract suppresses confirmation and redirect.
-		$action_results = $this->run_actions(
-			$plan,
-			new Action_Context( $form_id, (int) $submission_id, $payload, $labels, $details->source_url, $details ),
-			$details,
-			$authoritative_sensitive?->transient_bag(),
-			array( $projection, 'matches_before_actions' )
-		);
-		if ( $action_results->blocking_error() instanceof \WP_Error ) {
-			$error = $action_results->blocking_error();
-			if ( '' !== $attempt_id && ( ! $this->attempt_meta->store_public_result( (int) $submission_id, $error ) || ! $this->attempt_meta->set_state( (int) $submission_id, 'completed' ) || ! $this->attempt_meta->scrub_terminal_settings( (int) $submission_id ) ) ) {
-				return $this->persistence_error();
-			}
-			return $error;
-		}
-		if ( ! $projection->matches_after_actions( $action_results ) ) {
-			return $this->persistence_error();
-		}
-		if ( '' !== $attempt_id && ! $this->attempt_meta->set_state( (int) $submission_id, 'actions_completed' ) ) {
-			return $this->persistence_error();
-		}
-
-		$redirect_url = $effective['redirect_url'];
-
-		$response = array(
-			'success'      => true,
-			'redirect_url' => $redirect_url, // Back-compat top-level field.
-			'confirmation' => array(
-				'redirect_url' => $redirect_url,
-			),
-		);
-
-		/**
-		 * Filter a successful submission response.
-		 *
-		 * @param array{success: bool, redirect_url: string, confirmation: array{redirect_url: string}} $response Response payload.
-		 * @param int                                                                                    $submission_id Submission ID.
-		 * @param int                                                                                    $form_id       Form ID.
-		 */
-		if ( '' !== $attempt_id ) {
-			$response['attempt_id'] = $attempt_id;
-		}
-		$filtered = apply_filters( 'pwforms_submission_success_response', $response, (int) $submission_id, $form_id );
-		if ( ! $projection->matches_after_actions( $action_results ) || ! is_array( $filtered ) ) {
-			return $this->persistence_error();
-		}
-		if ( '' !== $attempt_id ) {
-			if ( ! $this->attempt_meta->store_public_result( (int) $submission_id, $filtered ) || ! $this->attempt_meta->set_state( (int) $submission_id, 'completed' ) || ! $this->attempt_meta->scrub_terminal_settings( (int) $submission_id ) ) {
-				return $this->persistence_error();
-			}
-		}
-		return $filtered;
-	}
-
-	/**
-	 * Build the protected canonical retry hash without exposing the site secret.
-	 *
-	 * @param array<string, mixed> $payload Canonical ordinary values.
-	 * @param array<string, mixed> $sensitive Canonical sensitive values.
-	 */
-	public function submission_payload_hash( array $payload, array $sensitive = array() ): string {
-		return $this->attempt_meta->payload_hash( $payload, $sensitive );
-	}
-
-	/**
-	 * Extension observers cannot reverse a durable accepted lifecycle.
-	 *
-	 * @param array<string, mixed> $payload Accepted normalized values.
-	 */
-	public function fire_submission_stored( int $submission_id, int $form_id, array $payload ): void {
-		try {
-			do_action( 'pwforms_submission_stored', $submission_id, $form_id, $payload );
-		} catch ( \Throwable $throwable ) {
-			unset( $throwable );
-			try {
-				do_action( 'pwforms_submission_observer_failed', $submission_id, 'stored_hook_exception' );
-			} catch ( \Throwable $observer_failure ) {
-				unset( $observer_failure );
-			}
-		}
-	}
-
-	/** Build the canonical terminal persistence error. */
-	private function persistence_error(): \WP_Error {
-		return new \WP_Error(
-			'pwforms_submission_persistence_failed',
-			__( 'The submission could not be saved.', 'presswow-forms' ),
-			array( 'status' => 500 )
-		);
-	}
-
-	/** Delete a never-accepted direct post and reconcile observer failures against authoritative storage. */
-	private function discard_failed_submission( int $submission_id ): bool {
-		return ( new Draft_Retention() )->discard_failed_creation( $submission_id );
-	}
-
-	/**
-	 * Resume one ordinary direct retry from the authoritative submission post.
-	 *
-	 * @param array<string, mixed>  $payload Canonical submitted values.
-	 * @param array<string, string> $labels Canonical field labels.
-	 * @param array<string, mixed>  $effective Frozen effective settings.
-	 * @return array<string, mixed>|\WP_Error
-	 */
-	private function resume_direct_submission( int $submission_id, string $attempt_id, Action_Plan $plan, array $payload, array $labels, Submission_Details $details, array $effective, ?Sensitive_Values $sensitive ): array|Silent_Submission_Result|\WP_Error {
-		$stored_result = $this->attempt_meta->public_result( $submission_id );
+	private function resume_direct_submission(
+		\WP_Post $post,
+		string $attempt_id,
+		Action_Plan $plan,
+		array $payload,
+		array $labels,
+		array $effective,
+		?Sensitive_Values $sensitive
+	): array|Silent_Submission_Result|\WP_Error {
+		$submission_id = $post->ID;
+		$stored_result = $this->stored_public_result( $submission_id );
 		if ( null !== $stored_result ) {
-			$this->attempt_meta->scrub_terminal_settings( $submission_id );
 			return $stored_result;
 		}
-		$post = get_post( $submission_id );
-		if ( ! $post instanceof \WP_Post || ! in_array( $post->post_status, array( 'draft', 'publish' ), true ) ) {
+		if ( Submission_Post_Type::POST_TYPE !== $post->post_type || ! in_array( $post->post_status, array( 'draft', 'publish' ), true ) ) {
 			return $this->attempt_meta->inconsistent_error();
 		}
-		$stored_payload   = get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, true );
-		$stored_labels    = get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LABELS, true );
-		$stored_effective = get_post_meta( $submission_id, Meta_Keys::EFFECTIVE_SETTINGS, true );
-		if ( $stored_payload !== $payload || $stored_labels !== $labels || $stored_effective !== $effective ) {
+		if (
+			get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, true ) !== $payload
+			|| get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LABELS, true ) !== $labels
+			|| get_post_meta( $submission_id, Meta_Keys::EFFECTIVE_SETTINGS, true ) !== $effective
+		) {
 			return $this->attempt_meta->conflict_error();
 		}
-		$title      = $post->post_title;
-		$provenance = new Source_Provenance(
-			(int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, true ),
-			(int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ),
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_EMBED_ID, true ),
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_URL, true ),
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, true ),
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, true )
-		);
-		$details    = new Submission_Details(
-			$provenance->page_url,
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ),
-			$provenance->page_title,
-			$provenance->reported_url,
-			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LOCALE, true )
-		);
-		$projection = new Terminal_Submission_Projection( $submission_id, $provenance->form_id, $provenance, $payload, $labels, $details, $effective, $title, '1' );
-		$state      = (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true );
 
 		if ( 'draft' === $post->post_status ) {
 			$client_id = $this->rate_limiter->current_client_id();
 			if ( null !== $client_id && $this->rate_limiter->is_limited( $client_id ) ) {
-				$this->discard_failed_submission( $submission_id );
-				return $this->silent_result( (string) $effective['redirect_url'], $attempt_id );
+				$this->draft_retention->discard_failed_creation( $submission_id );
+				return new Silent_Submission_Result( (string) $effective['redirect_url'], $attempt_id );
 			}
 			if ( ! $this->rate_limiter->store_current_client_id( $submission_id ) ) {
 				return $this->persistence_error();
 			}
-			$published = wp_update_post(
-				array(
+		}
+
+		$provenance = $this->read_stored_provenance( $submission_id, (int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, true ) );
+		$details    = $provenance->details( (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ), (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LOCALE, true ) );
+
+		return $this->finalize_terminal( $submission_id, $provenance, $payload, $labels, $details, $effective, $plan, $sensitive, $attempt_id, $post->post_title, false );
+	}
+
+	/**
+	 * Execute the single canonical terminal completion state machine.
+	 *
+	 * @param array<string, mixed>                                                                         $payload
+	 * @param array<string, string>                                                                        $labels
+	 * @param array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string} $effective
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	private function finalize_terminal(
+		int $submission_id,
+		Source_Provenance $provenance,
+		array $payload,
+		array $labels,
+		Submission_Details $details,
+		array $effective,
+		Action_Plan $plan,
+		?Sensitive_Values $sensitive,
+		string $attempt_id,
+		string $title,
+		bool $discard_on_pre_publish_failure,
+		bool $is_draft_response = false
+	): array|\WP_Error {
+		$form_id                 = $provenance->form_id;
+		$has_frozen_settings     = $is_draft_response || '' !== $attempt_id;
+		$projection              = new Terminal_Submission_Projection( $submission_id, $form_id, $provenance, $payload, $labels, $details, $has_frozen_settings ? $effective : null, $title, $has_frozen_settings ? self::EFFECTIVE_SETTINGS_VERSION : null );
+		$post_status             = (string) get_post_status( $submission_id );
+		$state                   = '' !== $attempt_id ? (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true ) : 'draft';
+		$verified_before_actions = false;
+
+		if ( 'draft' === $post_status || ( 'publish' === $post_status && 'draft' === $state ) ) {
+			$was_draft = 'draft' === $post_status;
+			if ( $was_draft ) {
+				$post_data = array(
 					'ID'          => $submission_id,
 					'post_status' => 'publish',
-				),
-				true
-			);
-			if ( is_wp_error( $published ) ) {
+				);
+				if ( $is_draft_response ) {
+					$post_data['post_title']   = wp_slash( $title );
+					$post_data['post_content'] = wp_slash( Submission_Summary::build( $payload, $labels, $details, array() ) );
+				}
+				if ( ! $this->update_post_verified( $submission_id, $post_data, static fn( \WP_Post $post ): bool => 'publish' === $post->post_status, true ) ) {
+					if ( $discard_on_pre_publish_failure ) {
+						$this->draft_retention->discard_failed_creation( $submission_id );
+					}
+					return $this->persistence_error();
+				}
+				if ( $is_draft_response && '' === $attempt_id ) {
+					delete_post_meta( $submission_id, Meta_Keys::TOKEN );
+					if ( metadata_exists( 'post', $submission_id, Meta_Keys::TOKEN ) ) {
+						return $this->persistence_error();
+					}
+				}
+			}
+
+			if ( ! $projection->matches_before_actions() ) {
+				if ( $was_draft && $discard_on_pre_publish_failure ) {
+					$this->draft_retention->discard_failed_creation( $submission_id );
+				}
 				return $this->persistence_error();
 			}
-			if ( ! $projection->matches_before_actions() || ! $this->attempt_meta->set_state( $submission_id, 'stored' ) ) {
+			if ( ! $this->transition_state( $submission_id, $attempt_id, 'stored' ) ) {
 				return $this->persistence_error();
 			}
-			$state = 'stored';
-		} elseif ( 'draft' === $state ) {
-			if ( ! $projection->matches_before_actions() || ! $this->attempt_meta->set_state( $submission_id, 'stored' ) ) {
-				return $this->persistence_error();
-			}
-			$state = 'stored';
+			$verified_before_actions = true;
+			$state                   = 'stored';
 		}
 
 		if ( 'stored' === $state ) {
-			$this->fire_submission_stored( $submission_id, $provenance->form_id, $payload );
-			if ( ! $projection->matches_before_actions() || ! $this->attempt_meta->set_state( $submission_id, 'hooked' ) ) {
+			$has_observer = false !== has_action( 'pwforms_submission_stored' ) || false !== has_action( 'all' );
+			$this->fire_safe_observer( 'pwforms_submission_stored', $submission_id, 'stored_hook_exception', $submission_id, $form_id, $payload );
+			if ( ( ( $has_observer || ! $verified_before_actions ) && ! $projection->matches_before_actions() ) || ! $this->transition_state( $submission_id, $attempt_id, 'hooked' ) ) {
 				return $this->persistence_error();
 			}
 			$state = 'hooked';
 		}
 
-		if ( 'hooked' === $state && metadata_exists( 'post', $submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS ) ) {
-			if ( ! $this->attempt_meta->set_state( $submission_id, 'actions_completed' ) ) {
+		$action_results = null;
+		if ( 'hooked' === $state && '' !== $attempt_id && metadata_exists( 'post', $submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS ) ) {
+			if ( ! $this->transition_state( $submission_id, $attempt_id, 'actions_completed' ) ) {
 				return $this->persistence_error();
 			}
 			$state = 'actions_completed';
 		}
 		if ( 'hooked' === $state ) {
-			$results = $this->run_actions(
-				$plan,
-				new Action_Context( $provenance->form_id, $submission_id, $payload, $labels, $details->source_url, $details ),
-				$details,
-				$sensitive?->transient_bag(),
-				array( $projection, 'matches_before_actions' )
-			);
-			if ( $results->blocking_error() instanceof \WP_Error ) {
-				$error = $results->blocking_error();
-				if ( ! $this->attempt_meta->store_public_result( $submission_id, $error ) || ! $this->attempt_meta->set_state( $submission_id, 'completed' ) || ! $this->attempt_meta->scrub_terminal_settings( $submission_id ) ) {
-					return $this->persistence_error();
-				}
-				return $error;
+			try {
+				$action_results = $this->run_actions( $plan, new Action_Context( $form_id, $submission_id, $payload, $labels, $details->source_url, $details ), $details, $sensitive, array( $projection, 'matches_before_actions' ) );
+			} catch ( \RuntimeException ) {
+				return $this->persistence_error();
 			}
-			if ( ! $projection->matches_after_actions( $results ) || ! $this->attempt_meta->set_state( $submission_id, 'actions_completed' ) ) {
+			if ( $action_results->blocking_error() instanceof \WP_Error ) {
+				$error = $action_results->blocking_error();
+				return ( '' !== $attempt_id && ! $this->complete_attempt_result( $submission_id, $error ) ) ? $this->persistence_error() : $error;
+			}
+			if ( ! $projection->matches_after_actions( $action_results ) || ! $this->transition_state( $submission_id, $attempt_id, 'actions_completed' ) ) {
 				return $this->persistence_error();
 			}
 			$state = 'actions_completed';
@@ -600,1003 +1127,392 @@ final class Submission_Service {
 		if ( 'actions_completed' !== $state ) {
 			return $this->attempt_meta->inconsistent_error();
 		}
+
 		$response = array(
 			'success'      => true,
-			'redirect_url' => (string) $effective['redirect_url'],
 			'confirmation' => array( 'redirect_url' => (string) $effective['redirect_url'] ),
-			'attempt_id'   => $attempt_id,
 		);
-		$filtered = apply_filters( 'pwforms_submission_success_response', $response, $submission_id, $provenance->form_id );
-		if ( ! is_array( $filtered ) || ! $this->attempt_meta->store_public_result( $submission_id, $filtered ) || ! $this->attempt_meta->set_state( $submission_id, 'completed' ) || ! $this->attempt_meta->scrub_terminal_settings( $submission_id ) ) {
+		if ( '' !== $attempt_id ) {
+			$response['attempt_id'] = $attempt_id;
+		}
+
+		$has_response_filter = false !== has_filter( 'pwforms_submission_success_response' ) || false !== has_action( 'all' );
+		/**
+		 * Filter a successful submission response.
+		 *
+		 * @param array<string, mixed> $response      Response payload.
+		 * @param int                  $submission_id Submission ID.
+		 * @param int                  $form_id       Form ID.
+		 */
+		$filtered = apply_filters( 'pwforms_submission_success_response', $response, $submission_id, $form_id );
+		if ( ! is_array( $filtered ) || ( $has_response_filter && $action_results instanceof Action_Results && ! $projection->matches_after_actions( $action_results ) ) ) {
 			return $this->persistence_error();
 		}
-		return $filtered;
+
+		return ( '' !== $attempt_id && ! $this->complete_attempt_result( $submission_id, $filtered ) ) ? $this->persistence_error() : $filtered;
 	}
 
 	/**
-	 * Build the request-scoped Password channel from authoritative form state.
+	 * Insert a draft submission post, attach attempt identity, and persist all required meta atomically.
 	 *
-	 * @param array<string, mixed> $ordinary_values Ordinary request values.
-	 * @param array<string, mixed> $raw_sensitive Sensitive request object.
-	 * @param array<int, string>|null $allowed_keys Optional route-authoritative key list.
-	 * @param array<string, array<string, mixed>>|null $schema Optional pinned response schema.
-	 * @param array<int, array<string, mixed>>|null $blocks Optional pinned parsed blocks.
-	 * @param array<int, array<string, mixed>>|null $pages Optional pinned page descriptors.
+	 * @param array<string, mixed> $post_data
+	 * @param array<string, mixed> $meta
 	 */
-	public function sensitive_values_for_form( int $form_id, array $ordinary_values, array $raw_sensitive, ?array $allowed_keys = null, ?array $schema = null, ?array $blocks = null, ?array $pages = null ): Sensitive_Values|\WP_Error {
-		$schema ??= $this->schema_parser->parse_form( $form_id );
-		$safe     = Sensitive_Values::safe_values( $ordinary_values, $schema );
-		if ( null === $allowed_keys ) {
-			$pages ??= $this->schema_parser->parse_pages( $form_id );
-			if ( count( $pages ) > 1 ) {
-				return $this->direct_submission_route_error();
+	private function create_submission_post(
+		array $post_data,
+		array $meta,
+		string $attempt_id,
+		string $payload_hash,
+		?string $client_id,
+		bool $is_draft
+	): int|\WP_Error {
+		$post_id = 0;
+		try {
+			$inserted = wp_insert_post(
+				$post_data + array(
+					'post_type'   => Submission_Post_Type::POST_TYPE,
+					'post_status' => 'draft',
+				),
+				true
+			);
+			if ( is_wp_error( $inserted ) ) {
+				return $inserted;
 			}
-			$visibility   = null !== $blocks
-				? $this->visibility_evaluator->evaluate_blocks( $blocks, $schema, $safe, array(), array( $this, 'normalize_field_value' ), false )
-				: $this->visibility_evaluator->evaluate_form(
-					form_id: $form_id,
-					values: $safe,
-					touched_fields: array(),
-					normalizer: array( $this, 'normalize_field_value' ),
-					use_authored_defaults: false
-				);
-			$allowed_keys = $visibility->visible_field_keys();
-		}
+			$post_id = (int) $inserted;
 
-		return Sensitive_Values::from_request( $raw_sensitive, $schema, $allowed_keys );
+			if ( '' !== $attempt_id ) {
+				if ( ! $this->attempt_meta->attach( $post_id, $attempt_id, $payload_hash, 'draft' ) ) {
+					$this->draft_retention->discard_failed_creation( $post_id );
+					return $this->persistence_error();
+				}
+				$winner = $this->attempt_meta->find( $attempt_id );
+				if ( is_wp_error( $winner ) || ! $winner instanceof \WP_Post || $winner->ID !== $post_id ) {
+					$this->draft_retention->discard_failed_creation( $post_id );
+					return is_wp_error( $winner ) ? $winner : $this->attempt_meta->inconsistent_error();
+				}
+			}
+
+			$client_ok = $is_draft
+				? $this->rate_limiter->store_current_client_id( $post_id )
+				: ( null === $client_id || $this->rate_limiter->store_client_id( $post_id, $client_id ) );
+			if ( ! $client_ok || ! $this->persist_meta_map( $post_id, $meta ) || ( $is_draft && is_wp_error( $this->get_schema_snapshot( $post_id ) ) ) ) {
+				$this->draft_retention->discard_failed_creation( $post_id );
+				return $this->persistence_error();
+			}
+
+			return $post_id;
+		} catch ( \Throwable $throwable ) {
+			if ( 0 < $post_id ) {
+				$this->draft_retention->discard_failed_creation( $post_id );
+			}
+			throw $throwable;
+		}
 	}
 
-	private function direct_submission_route_error(): \WP_Error {
-		return new \WP_Error(
-			'pwforms_direct_submission_requires_single_page',
-			__( 'Use the response workflow to submit a multi-page form.', 'presswow-forms' ),
-			array( 'status' => 409 )
+	/**
+	 * Load and validate an editable draft's settings, snapshot, and stored payload.
+	 *
+	 * @return array{form_id: int, effective: array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string}, snapshot: array{version:int,digest:string,size:int,schema:array<string,array<string,mixed>>,pages:array<int,array<string,mixed>>,blocks:array<int,array<string,mixed>>}, payload: array<string, mixed>}|\WP_Error
+	 */
+	private function load_editable_draft( int $response_id, bool $require_published_form = false ): array|\WP_Error {
+		clean_post_cache( $response_id );
+		$expiry_error = $this->draft_retention->expiry_error( $response_id );
+		if ( $expiry_error instanceof \WP_Error ) {
+			return $expiry_error;
+		}
+		if ( 'draft' !== get_post_status( $response_id ) ) {
+			return $this->error( 'pwforms_response_not_editable', __( 'This submission can no longer be changed.', 'presswow-forms' ), 409 );
+		}
+
+		$effective = $this->get_effective_settings( $response_id );
+		if ( is_wp_error( $effective ) ) {
+			return $effective;
+		}
+
+		$form_id = $require_published_form ? (int) get_post_meta( $response_id, Meta_Keys::SUBMISSION_FORM_ID, true ) : 0;
+		if ( $require_published_form ) {
+			$form = $this->get_published_form( $form_id );
+			if ( is_wp_error( $form ) ) {
+				return $form;
+			}
+		}
+
+		$snapshot = $this->get_schema_snapshot( $response_id );
+		if ( is_wp_error( $snapshot ) ) {
+			return $snapshot;
+		}
+
+		$payload = $this->get_payload( $response_id );
+		if ( array() !== array_diff_key( $payload, $snapshot['schema'] ) ) {
+			return $this->error( 'pwforms_response_schema_mismatch', __( 'This saved response does not match its form version. Your answers are preserved; please restart the form.', 'presswow-forms' ), 409 );
+		}
+
+		return array(
+			'form_id'   => $form_id,
+			'effective' => $effective,
+			'snapshot'  => $snapshot,
+			'payload'   => $payload,
+		);
+	}
+
+	private function transition_state( int $submission_id, string $attempt_id, string $state ): bool {
+		return '' === $attempt_id || $this->attempt_meta->set_state( $submission_id, $state );
+	}
+
+	/** @param array<string, mixed>|\WP_Error $result */
+	private function complete_attempt_result( int $submission_id, array|\WP_Error $result ): bool {
+		return $this->attempt_meta->store_public_result( $submission_id, $result )
+			&& $this->attempt_meta->set_state( $submission_id, 'completed' )
+			&& $this->attempt_meta->scrub_terminal_settings( $submission_id );
+	}
+
+	/**
+	 * Persist a batch of post meta keys and verify them in a single cached read pass.
+	 *
+	 * @param array<string, mixed> $meta
+	 */
+	private function persist_meta_map( int $post_id, array $meta ): bool {
+		foreach ( $meta as $meta_key => $value ) {
+			try {
+				update_post_meta( $post_id, $meta_key, is_string( $value ) || is_array( $value ) ? wp_slash( $value ) : $value );
+			} catch ( \Throwable ) {
+				wp_cache_delete( $post_id, 'post_meta' );
+			}
+		}
+
+		try {
+			foreach ( $meta as $meta_key => $value ) {
+				if ( ! metadata_exists( 'post', $post_id, $meta_key ) ) {
+					return false;
+				}
+				$stored = get_post_meta( $post_id, $meta_key, true );
+				if ( is_array( $value ) ? $stored !== $value : (string) $stored !== (string) $value ) {
+					return false;
+				}
+			}
+		} catch ( \Throwable ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	private function persist_summary( int $submission_id, string $summary ): bool {
+		return $this->update_post_verified(
+			$submission_id,
+			array(
+				'ID'           => $submission_id,
+				'post_content' => wp_slash( $summary ),
+			),
+			static fn( \WP_Post $post ): bool => $post->post_content === $summary
 		);
 	}
 
 	/**
-	 * Whether the accumulated payload is spam, without touching any post.
-	 *
-	 * Shared Akismet gate used by the unified completion flow
-	 * (Response_Controller::complete_item) where the draft is deleted by the
-	 * caller. Returns true only when Akismet is enabled, available, a contact
-	 * email is present, and Akismet flags the contact. Logged-in users are
-	 * exempt. No side effects beyond the Akismet network call.
-	 *
-	 * @param array<string, mixed>  $payload  Normalized payload.
-	 * @param array<string, string> $labels   Field labels.
-	 * @param array<string, string> $context  Optional spam-check context overrides.
-	 * @return bool True if spam.
+	 * @param array<string, mixed>     $post_data
+	 * @param callable(\WP_Post): bool $check
 	 */
-	public function is_payload_spam( array $payload, array $labels, array $context = array() ): bool {
-		if ( is_user_logged_in() ) {
-			return false;
+	private function update_post_verified( int $post_id, array $post_data, callable $check, bool $fail_on_wp_error = false ): bool {
+		try {
+			$updated = wp_update_post( $post_data, true );
+			if ( $fail_on_wp_error && is_wp_error( $updated ) ) {
+				return false;
+			}
+		} catch ( \Throwable ) {
+			clean_post_cache( $post_id );
 		}
 
-		if ( ! $this->settings->is_akismet_enabled() || ! $this->akismet->is_available() ) {
+		try {
+			clean_post_cache( $post_id );
+			$post = get_post( $post_id );
+
+			return $post instanceof \WP_Post && $check( $post );
+		} catch ( \Throwable ) {
 			return false;
 		}
+	}
 
-		$contact = $this->extract_contact_data( $payload, $labels );
-		if ( empty( $contact ) ) {
+	private function fire_safe_observer( string $hook, int $submission_id, string $failure_reason, mixed ...$args ): void {
+		try {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- Callers pass literal `pwforms_*` hook names.
+			do_action( $hook, ...array_values( $args ) );
+		} catch ( \Throwable ) {
+			try {
+				do_action( 'pwforms_submission_observer_failed', $submission_id, $failure_reason );
+			} catch ( \Throwable ) {
+				return;
+			}
+		}
+	}
+
+	private function erase_draft_verified( int $response_id ): bool {
+		if ( ! $this->draft_retention->erase_unaccepted_draft( $response_id ) ) {
 			return false;
 		}
+		clean_post_cache( $response_id );
 
-		$context = array_merge(
+		return null === get_post( $response_id );
+	}
+
+	private function get_published_form( int $form_id ): \WP_Post|\WP_Error {
+		$form = get_post( $form_id );
+
+		return $form instanceof \WP_Post && Form_Post_Type::POST_TYPE === $form->post_type && 'publish' === $form->post_status
+			? $form
+			: $this->error( 'pwforms_invalid_form', __( 'The requested form is not available.', 'presswow-forms' ), 404 );
+	}
+
+	/** @return array<string, mixed> */
+	private function provenance_meta( int $form_id, Source_Provenance $provenance, string $locale ): array {
+		$meta = array(
+			Meta_Keys::SUBMISSION_FORM_ID    => $form_id,
+			Meta_Keys::SUBMISSION_SOURCE_ID  => $provenance->source_id,
+			Meta_Keys::SUBMISSION_EMBED_ID   => $provenance->embed_id,
+			Meta_Keys::SUBMISSION_PAGE_URL   => $provenance->page_url,
+			Meta_Keys::SUBMISSION_PAGE_TITLE => $provenance->page_title,
+			Meta_Keys::SUBMISSION_SOURCE_URL => $provenance->reported_url,
+		);
+		if ( '' !== $locale ) {
+			$meta[ Meta_Keys::SUBMISSION_LOCALE ] = $locale;
+		}
+
+		return $meta;
+	}
+
+	private function read_stored_provenance( int $submission_id, int $form_id ): Source_Provenance {
+		return new Source_Provenance(
+			$form_id,
+			(int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ),
+			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_EMBED_ID, true ),
+			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_URL, true ),
+			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, true ),
+			(string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, true )
+		);
+	}
+
+	private function submission_title( int $form_id, string $timestamp, bool $draft = false ): string {
+		$format = $draft
+			/* translators: 1: Form title, 2: Date/time. */
+			? __( 'Draft submission: %1$s - %2$s', 'presswow-forms' )
+			/* translators: 1: Form title, 2: Date/time. */
+			: __( 'Submission: %1$s - %2$s', 'presswow-forms' );
+
+		return sprintf( $format, get_the_title( $form_id ), $timestamp );
+	}
+
+	/**
+	 * @param array<string, string> $overrides
+	 * @return array<string, string>
+	 */
+	private function resolve_spam_context( array $overrides = array() ): array {
+		return array_merge(
 			array(
 				'ip_address' => $this->client_ip->get(),
 				'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) && is_string( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '',
 				'referrer'   => isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '',
 				'permalink'  => get_home_url(),
 			),
-			array_filter( $context, static fn( $value ): bool => '' !== (string) $value )
+			array_filter( $overrides, static fn( string $value ): bool => '' !== $value )
 		);
-
-		return $this->akismet->is_spam( $contact, $context );
 	}
 
 	/**
-	 * Fire the spam hook for a rejected payload before rate evaluation or persistence.
-	 *
-	 * @param array<string, mixed> $values Visible submitted values.
+	 * @param array<int, int>                  $page_indices
+	 * @param array<int, array<string, mixed>> $pages
+	 * @return array<int, string>
 	 */
-	private function fire_spam_detected( int $form_id, array $values ): void {
-		$context = array(
-			'ip_address' => $this->client_ip->get(),
-			'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) && is_string( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '',
-			'referrer'   => isset( $_SERVER['HTTP_REFERER'] ) && is_string( $_SERVER['HTTP_REFERER'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '',
-			'permalink'  => get_home_url(),
-		);
-
-		/**
-		 * Fires when a submission is detected as spam before it is persisted.
-		 *
-		 * @param int                   $form_id Form ID.
-		 * @param array<string, mixed>  $values  Raw submitted values.
-		 * @param array<string, string> $context Spam-check context.
-		 */
-		$this->fire_spam_detected_with_context( $form_id, $values, $context );
-	}
-
-	/**
-	 * @param array<string, mixed> $values Submitted values.
-	 * @param array<string, string> $context Spam context.
-	 */
-	public function fire_spam_detected_with_context( int $form_id, array $values, array $context ): void {
-		try {
-			do_action( 'pwforms_spam_detected', $form_id, $values, $context );
-		} catch ( \Throwable $throwable ) {
-			unset( $throwable );
-			try {
-				do_action( 'pwforms_submission_observer_failed', 0, 'spam_hook_exception' );
-			} catch ( \Throwable $observer_failure ) {
-				unset( $observer_failure );
-			}
+	private function field_keys_for_pages( array $page_indices, array $pages ): array {
+		if ( array() === $page_indices ) {
+			return array();
 		}
-	}
-
-	/**
-	 * Build a name/email/phone/company/message contact map from the payload.
-	 *
-	 * Matches submitted fields to Akismet-relevant keys by detecting an email
-	 * value and by best-effort label matching. Returns an empty array when no
-	 * email-ish value is present (nothing useful to check).
-	 *
-	 * @param array<string, mixed>  $payload Normalized payload.
-	 * @param array<string, string> $labels  Field labels.
-	 * @return array<string, string>
-	 */
-	public function extract_contact_data( array $payload, array $labels ): array {
-		$contact = array();
-
-		foreach ( $payload as $key => $value ) {
-			if ( ! is_string( $value ) || '' === $value ) {
-				continue;
-			}
-
-			$label = strtolower( $labels[ $key ] ?? $key );
-
-			if ( '' === ( $contact['email'] ?? '' ) && is_email( $value ) ) {
-				$contact['email'] = $value;
-				continue;
-			}
-
-			if ( '' === ( $contact['name'] ?? '' ) && str_contains( $label, 'name' ) ) {
-				$contact['name'] = $value;
-				continue;
-			}
-
-			if ( str_contains( $label, 'phone' ) ) {
-				$contact['phone'] = $value;
-				continue;
-			}
-
-			if ( str_contains( $label, 'company' ) ) {
-				$contact['company'] = $value;
-				continue;
-			}
-
-			// First long free-text value becomes the message body.
-			if ( '' === ( $contact['message'] ?? '' ) ) {
-				$contact['message'] = $value;
+		$wanted = array_fill_keys( $page_indices, true );
+		$keys   = array();
+		foreach ( $pages as $page ) {
+			if ( isset( $wanted[ (int) ( $page['index'] ?? -1 ) ] ) ) {
+				foreach ( (array) ( $page['field_keys'] ?? array() ) as $key ) {
+					$keys[] = (string) $key;
+				}
 			}
 		}
 
-		// Only run Akismet when there is an email to anchor the check on.
-		return isset( $contact['email'] ) ? $contact : array();
+		return $keys;
 	}
 
-	/** Build an internal silent result with the ordinary confirmation data. */
-	public function silent_result( string $redirect_url, string $attempt_id = '' ): Silent_Submission_Result {
-		return new Silent_Submission_Result( $redirect_url, $attempt_id );
-	}
-
-	/**
-	 * Preflight one exact actions/schema generation before lifecycle side effects.
-	 *
-	 * @param array<int, array<string, mixed>> $actions           Resolved effective actions.
-	 * @param array<int, array<string, mixed>> $field_descriptors Authoritative generation descriptors.
-	 * @param array<string, string>            $sensitive_labels  Present Password keys mapped to safe labels.
-	 */
-	public function preflight_actions( array $actions, Action_Context $context, array $field_descriptors, array $sensitive_labels = array() ): Action_Plan {
-		return $this->action_runner->preflight( $actions, $context, $field_descriptors, $sensitive_labels );
-	}
-
-	/**
-	 * Run the effective actions and persist their final submission state.
-	 *
-	 * The single execution seam shared by the single-page submit path and the
-	 * multi-page completion path (Response_Service). Never throws; a failing
-	 * action or persistence operation is not fatal, so the redirect always
-	 * proceeds. Persistence failures return the unchanged action aggregate and
-	 * suppress `pwforms_actions_completed`; successfully written portions remain
-	 * available for diagnosis because WordPress has no cross-table transaction.
-	 *
-	 * @param array<int, array<string, mixed>>|Action_Plan $actions Resolved effective actions or an exact preflighted plan.
-	 * @param Action_Context                   $context Submission context.
-	 * @param Submission_Details|null          $details Captured server-owned details.
-	 * @return Action_Results
-	 */
-	public function run_actions( array|Action_Plan $actions, Action_Context $context, ?Submission_Details $details = null, ?Transient_Field_Bag $sensitive_fields = null, ?callable $continuation_guard = null ): Action_Results {
-		$results        = $actions instanceof Action_Plan
-			? $this->action_runner->run_plan( $actions, $context, $sensitive_fields, $continuation_guard )
-			: $this->action_runner->run_all(
-				$actions,
-				$context,
-				$sensitive_fields,
-				$this->schema_parser->describe_form( $context->form_id )
-			);
-		$final_fields   = $results->final_fields();
-		$final_payload  = $final_fields->payload();
-		$final_labels   = $final_fields->labels();
-		$stored_results = $results->to_storage();
-
-		$payload_persisted = $this->persist_meta_value(
-			$context->submission_id,
-			Meta_Keys::SUBMISSION_FINAL_PAYLOAD,
-			$final_payload
-		);
-		$labels_persisted  = $this->persist_meta_value(
-			$context->submission_id,
-			Meta_Keys::SUBMISSION_FINAL_LABELS,
-			$final_labels
-		);
-		$results_persisted = $this->persist_meta_value(
-			$context->submission_id,
-			Meta_Keys::SUBMISSION_ACTION_RESULTS,
-			$stored_results
-		);
-		$details           = $details ?? new Submission_Details(
-			$context->source_url,
-			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_SUBMITTED_AT, true ),
-			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_PAGE_TITLE, true ),
-			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_SOURCE_URL, true ),
-			(string) get_post_meta( $context->submission_id, Meta_Keys::SUBMISSION_LOCALE, true )
-		);
-		$summary_persisted = $this->persist_summary(
-			$context->submission_id,
-			Submission_Summary::build( $context->payload, $context->labels, $details, $stored_results )
-		);
-		$email_persisted   = $this->mirror_email_meta( $context->submission_id, $results );
-
-		if ( ! $payload_persisted || ! $labels_persisted || ! $results_persisted || ! $summary_persisted || ! $email_persisted ) {
-			return $results;
+	private function is_valid_effective_settings( mixed $settings ): bool {
+		if (
+			! is_array( $settings ) || 3 !== count( $settings )
+			|| ! isset( $settings['actions'], $settings['redirect_url'], $settings['label_position'] )
+			|| ! is_array( $settings['actions'] ) || ! array_is_list( $settings['actions'] )
+			|| count( $settings['actions'] ) > Action_Resolver::MAX_ACTIONS
+			|| ! is_string( $settings['redirect_url'] ) || ! is_string( $settings['label_position'] )
+			|| ! in_array( $settings['label_position'], array( 'left', 'top', 'inside' ), true )
+		) {
+			return false;
 		}
 
-		/**
-		 * Fires after action outputs and results have been persisted.
-		 *
-		 * @param int                  $submission_id Submission ID.
-		 * @param int                  $form_id       Form ID.
-		 * @param array<string, mixed> $payload       Immutable submitted values.
-		 * @param array<string, mixed> $final_payload Final accumulated values.
-		 * @param Action_Results       $results       Ordered action results and final fields.
-		 */
-		try {
-			do_action(
-				'pwforms_actions_completed',
-				$context->submission_id,
-				$context->form_id,
-				$context->payload,
-				$final_payload,
-				$results
-			);
-		} catch ( \Throwable ) {
-			// Completion integrations cannot turn a stored submission into a visitor-facing failure.
-			return $results;
-		}
-
-		return $results;
-	}
-
-	/**
-	 * Mirror the first email action's outcome into the legacy email meta.
-	 *
-	 * Keeps `_pwforms_email_sent` / `_pwforms_email_error` populated so admin
-	 * columns and existing tooling keep working. When no email action ran, the
-	 * email meta is left untouched (the submission simply had no email step).
-	 *
-	 * @param int            $submission_id Submission post ID.
-	 * @param Action_Results $results       Aggregate action results.
-	 * @return bool Whether every applicable legacy metadata value is confirmed.
-	 */
-	private function mirror_email_meta( int $submission_id, Action_Results $results ): bool {
-		$email = $results->first_of( 'email' );
-		if ( null === $email ) {
-			return true;
-		}
-
-		$sent         = $email->success;
-		$error        = $email->success ? '' : sanitize_text_field( $email->message );
-		$sent_stored  = $this->persist_meta_value(
-			$submission_id,
-			Meta_Keys::SUBMISSION_EMAIL_SENT,
-			$sent,
-			static fn( mixed $stored ): bool => (bool) $stored === $sent
-		);
-		$error_stored = $this->persist_meta_value(
-			$submission_id,
-			Meta_Keys::SUBMISSION_EMAIL_ERROR,
-			$error
-		);
-
-		return $sent_stored && $error_stored;
-	}
-
-	/**
-	 * Attempt and verify one required metadata value.
-	 *
-	 * WordPress returns false for both a failed write and an unchanged value. The
-	 * stored state is therefore authoritative. Verification still runs after a
-	 * write throwable so an already-correct value remains a confirmed success.
-	 *
-	 * @param int                          $submission_id Submission post ID.
-	 * @param string                       $meta_key      Metadata key.
-	 * @param mixed                        $value         Required value.
-	 * @param (callable(mixed): bool)|null $matches       Optional stored-value comparator.
-	 * @return bool Whether the required value is confirmed in storage.
-	 */
-	private function persist_meta_value( int $submission_id, string $meta_key, mixed $value, ?callable $matches = null ): bool {
-		try {
-			$slashed = is_string( $value ) || is_array( $value ) ? wp_slash( $value ) : $value;
-			update_post_meta( $submission_id, $meta_key, $slashed );
-		} catch ( \Throwable ) {
-			// Verify the final state below; the requested value may already exist.
-			wp_cache_delete( $submission_id, 'post_meta' );
-		}
-
-		try {
-			if ( ! metadata_exists( 'post', $submission_id, $meta_key ) ) {
+		$ids = array();
+		foreach ( $settings['actions'] as $action ) {
+			if (
+				! is_array( $action ) || 4 !== count( $action )
+				|| ! isset( $action['id'], $action['type'], $action['requirement'], $action['settings'] )
+				|| ! is_string( $action['id'] ) || ! is_string( $action['type'] ) || ! is_string( $action['requirement'] )
+				|| ! Action_Resolver::is_exact_settings( $action['settings'] )
+				|| 1 !== preg_match( '/^[a-z0-9][a-z0-9_-]*$/', $action['type'] )
+			) {
 				return false;
 			}
-
-			$stored = get_post_meta( $submission_id, $meta_key, true );
-
-			return null === $matches ? $stored === $value : (bool) $matches( $stored );
-		} catch ( \Throwable ) {
-			return false;
-		}
-	}
-
-	/**
-	 * Attempt and verify the final human-readable submission summary.
-	 *
-	 * @param int    $submission_id Submission post ID.
-	 * @param string $summary       Required final summary.
-	 * @return bool Whether the exact raw content is confirmed in storage.
-	 */
-	private function persist_summary( int $submission_id, string $summary ): bool {
-		try {
-			wp_update_post(
-				array(
-					'ID'           => $submission_id,
-					'post_content' => wp_slash( $summary ),
-				),
-				true
-			);
-		} catch ( \Throwable ) {
-			// Verify the final state below; another write may already have stored it.
-			clean_post_cache( $submission_id );
-		}
-
-		try {
-			$post = get_post( $submission_id );
-
-			return $post instanceof \WP_Post && $post->post_content === $summary;
-		} catch ( \Throwable ) {
-			return false;
-		}
-	}
-
-	/**
-	 * Resolve the form's effective actions (back-compat default included).
-	 *
-	 * Exposed so the multi-page completion path (Response_Service) resolves the
-	 * SAME actions as the single-page path.
-	 *
-	 * @param int $form_id Form post ID.
-	 * @return array<int, array<string, mixed>>
-	 */
-	public function resolve_actions( int $form_id ): array {
-		return $this->action_resolver->resolve_form_actions( $form_id );
-	}
-
-	/**
-	 * Resolve the tamper-safe EFFECTIVE settings for a placement (WX-3).
-	 *
-	 * The single seam shared by the single-page submit path and the multi-page
-	 * draft-create freeze. Delegates to {@see Embed_Settings_Resolver::resolve()};
-	 * override values are read only from trusted host-post content, never the
-	 * request body, and any hostile/ambiguous input falls back to form defaults.
-	 *
-	 * @param int    $form_id   Form post ID.
-	 * @param int    $source_id Host post ID (non-secret). 0 = none.
-	 * @param string $embed_id Persisted embed UUID. '' = none.
-	 * @return array{actions: array<int, array<string, mixed>>, redirect_url: string, label_position: string}
-	 */
-	public function resolve_effective_settings( int $form_id, int $source_id = 0, string $embed_id = '' ): array {
-		return $this->embed_resolver->resolve( $form_id, $source_id, $embed_id );
-	}
-
-	/**
-	 * Resolve the confirmation payload (always redirect) for a form.
-	 *
-	 * Confirmation is always a redirect (UX overhaul, decision #3). The single
-	 * source of truth shared by the single-shot success response and the unified
-	 * completion flow (Response_Controller::complete_item). The stored redirect
-	 * URL may be empty; the frontend falls back to a same-page reload so the
-	 * visitor is never stuck — there is no message mode.
-	 *
-	 * @param int $form_id Form ID.
-	 * @return array{redirect_url: string}
-	 */
-	public function resolve_confirmation( int $form_id ): array {
-		return array(
-			'redirect_url' => esc_url_raw( (string) get_post_meta( $form_id, Meta_Keys::REDIRECT_URL, true ) ),
-		);
-	}
-
-	/**
-	 * Normalize only the fields belonging to one page, against the form schema.
-	 *
-	 * Shared sanitize core used by the per-page save flow. Only the page's field
-	 * keys are normalized; unknown keys are ignored (the per-page validator
-	 * already rejects values for fields outside the page). Returns the page's
-	 * sanitized payload + labels.
-	 *
-	 * @param array<string, mixed>                 $values     Submitted values for this page.
-	 * @param array<string, array<string, mixed>>  $schema     Full field schema.
-	 * @param array<int, string>                   $field_keys Field keys on this page, document order.
-	 * @return array{payload: array<string, mixed>, labels: array<string, string>}
-	 */
-	public function normalize_page_values( array $values, array $schema, array $field_keys ): array {
-		$payload = array();
-		$labels  = array();
-
-		foreach ( $field_keys as $key ) {
-			$field = $schema[ $key ] ?? null;
-			if ( null === $field ) {
-				continue;
+			$id       = $action['id'];
+			$lower_id = strtolower( $id );
+			if ( ! hash_equals( $id, trim( $id ) ) || ! wp_is_uuid( $lower_id ) || isset( $ids[ $lower_id ] ) ) {
+				return false;
 			}
-
-			$labels[ $key ]  = (string) ( $field['label'] ?? $key );
-			$payload[ $key ] = $this->normalize_field_value( $values[ $key ] ?? null, $field );
-		}
-
-		return array(
-			'payload' => $payload,
-			'labels'  => $labels,
-		);
-	}
-
-	/**
-	 * Normalize and authoritatively recalculate one page in document order.
-	 *
-	 * Stored values are admitted to the formula context only when their schema
-	 * position precedes the current field. This keeps the server-side authority
-	 * aligned with the editor's prior-field-only dependency rule even when a
-	 * back-navigation draft still contains forward-page values awaiting pruning.
-	 *
-	 * @param array<string, mixed>                 $values          Submitted current-page values.
-	 * @param array<string, array<string, mixed>>  $schema          Full ordered schema.
-	 * @param array<int, string>                   $field_keys      Current-page field keys.
-	 * @param array<string, mixed>                 $stored_payload  Accumulated draft values.
-	 * @param array<int, string>                   $touched_fields  Current-page touched calculated keys.
-	 * @param array<string, string>                $sensitive_values Exact request Password values.
-	 * @return array{payload: array<string, mixed>, labels: array<string, string>, touched: array<int, string>}|\WP_Error
-	 */
-	public function normalize_calculated_page_values(
-		array $values,
-		array $schema,
-		array $field_keys,
-		array $stored_payload,
-		array $touched_fields = array(),
-		?Visibility_Result $visibility = null,
-		array $sensitive_values = array()
-	): array|\WP_Error {
-		$values  = Sensitive_Values::safe_values( $values, $schema );
-		$unknown = array_diff( array_keys( $values ), $field_keys );
-		if ( ! empty( $unknown ) ) {
-			return new \WP_Error(
-				'pwforms_unknown_fields',
-				__( 'The submission contains unknown fields.', 'presswow-forms' ),
-				array( 'status' => 400 )
-			);
-		}
-
-		$page_key_map       = array_fill_keys( $field_keys, true );
-		$normalized_sources = array();
-		foreach ( $field_keys as $key ) {
-			$field = $schema[ $key ] ?? null;
-			if ( null === $field ) {
-				continue;
-			}
-			$normalized_sources[ $key ] = Sensitive_Values::is_password_field( $field )
-				? ( $sensitive_values[ $key ] ?? '' )
-				: $this->normalize_field_value( $values[ $key ] ?? null, $field );
-		}
-
-		$valid_touched = $this->valid_touched_calculated_fields( $touched_fields, $schema, $visibility );
-		$touched       = array_values( array_intersect( array_keys( $valid_touched ), $field_keys ) );
-		$context       = array();
-		$labels        = array();
-		$page_payload  = array();
-		$page_labels   = array();
-
-		foreach ( $schema as $key => $field ) {
-			if ( Sensitive_Values::is_password_field( $field ) ) {
-				$context[ $key ] = '';
-				$labels[ $key ]  = (string) ( $field['label'] ?? $key );
-				continue;
-			}
-			if ( null !== $visibility ) {
-				if ( isset( $page_key_map[ $key ] ) ) {
-					if ( ! $visibility->is_field_visible( $key ) ) {
-						$value = $this->normalize_field_value( null, $field );
-					} elseif ( ! empty( $field['calculated'] ) ) {
-						$value = $this->authoritative_calculated_value( $field, isset( $valid_touched[ $key ] ), $normalized_sources[ $key ] ?? '', $context, $labels );
-					} else {
-						$value = $normalized_sources[ $key ] ?? $this->normalize_field_value( null, $field );
-					}
-					if ( $visibility->is_field_visible( $key ) ) {
-						$page_payload[ $key ] = $value;
-						$page_labels[ $key ]  = (string) ( $field['label'] ?? $key );
-					}
-				} else {
-					$value = $visibility->expression_values()[ $key ] ?? $this->normalize_field_value( null, $field );
+			if ( '' !== $action['requirement'] ) {
+				$this->formula_validator ??= new Formula_Source_Validator();
+				$requirement               = $this->formula_validator->validate_expression( $action['requirement'] );
+				if ( ! $requirement->success || ! is_string( $requirement->value ) || ! hash_equals( $requirement->value, $action['requirement'] ) ) {
+					return false;
 				}
-				$context[ $key ] = $value;
-				$labels[ $key ]  = (string) ( $field['label'] ?? $key );
-				continue;
 			}
-
-			if ( isset( $page_key_map[ $key ] ) ) {
-				if ( ! empty( $field['calculated'] ) ) {
-					$value = $this->authoritative_calculated_value( $field, isset( $valid_touched[ $key ] ), $normalized_sources[ $key ] ?? '', $context, $labels );
-				} else {
-					$value = $normalized_sources[ $key ] ?? $this->normalize_field_value( null, $field );
-				}
-
-				$page_payload[ $key ] = $value;
-				$page_labels[ $key ]  = (string) ( $field['label'] ?? $key );
-				$context[ $key ]      = $value;
-				$labels[ $key ]       = $page_labels[ $key ];
-				continue;
-			}
-
-			if ( array_key_exists( $key, $stored_payload ) ) {
-				$context[ $key ] = $stored_payload[ $key ];
-				$labels[ $key ]  = (string) ( $field['label'] ?? $key );
-			}
-		}
-
-		return array(
-			'payload' => $page_payload,
-			'labels'  => $page_labels,
-			'touched' => $touched,
-		);
-	}
-
-	/**
-	 * Recalculate and validate a complete accumulated payload.
-	 *
-	 * @param array<string, mixed>                $values         Accumulated submitted values.
-	 * @param array<string, array<string, mixed>> $schema         Full ordered schema.
-	 * @param array<int, string>                  $touched_fields Calculated visitor overrides.
-	 * @param array<string, mixed>|null           $raw_values     Original request evidence when available.
-	 * @param array<string, mixed>|null           $formula_clock  One frozen operation clock.
-	 * @param array<string, string>               $sensitive_values Exact request Password values.
-	 * @return array{payload: array<string, mixed>, labels: array<string, string>, touched: array<int, string>}|\WP_Error
-	 */
-	public function normalize_accumulated_values(
-		array $values,
-		array $schema,
-		array $touched_fields = array(),
-		?Visibility_Result $visibility = null,
-		?array $raw_values = null,
-		?array $formula_clock = null,
-		array $sensitive_values = array()
-	): array|\WP_Error {
-		return $this->normalize_values( $values, $schema, $touched_fields, $visibility, $raw_values, $formula_clock, $sensitive_values );
-	}
-
-	/**
-	 * Normalize a single field value by its schema type (shared sanitize core).
-	 *
-	 * @param mixed                $value Raw value.
-	 * @param array<string, mixed> $field Field schema.
-	 * @return mixed Sanitized value.
-	 */
-	public function normalize_field_value( mixed $value, array $field ): mixed {
-		if ( $this->expects_scalar_value( $field ) && ! is_scalar( $value ) && null !== $value ) {
-			return '';
-		}
-		return match ( $field['type'] ?? '' ) {
-			'textarea'            => sanitize_textarea_field( (string) $value ),
-			'textfield'           => $this->normalize_textfield( $value, $field ),
-			'single-checkbox'     => $this->normalize_single_checkbox( $value, $field ),
-			'multiple-checkboxes' => $this->normalize_multiple_checkboxes( $value, $field ),
-			'radio-buttons',
-			'dropdown'            => $this->normalize_scalar_choice( $value, $field ),
-			default               => '',
-		};
-	}
-
-	/**
-	 * Create one authoritative formula clock for a Submit, Next, or Complete operation.
-	 *
-	 * @return array{timezone: string, serverTimestamp: string}
-	 */
-	public function validation_clock(): array {
-		if ( null !== $this->validation_clock_factory ) {
-			return ( $this->validation_clock_factory )();
-		}
-		$timezone = wp_timezone_string();
-		$iana     = 'Factory' !== $timezone && in_array( $timezone, timezone_identifiers_list( \DateTimeZone::ALL_WITH_BC ), true );
-		if ( ! $iana && 1 !== preg_match( '/^[+-](?:[01]\d|2[0-3]):[0-5]\d$/D', $timezone ) ) {
-			$timezone = 'UTC';
-		}
-		return array(
-			'timezone'        => $timezone,
-			'serverTimestamp' => current_datetime()->format( DATE_RFC3339 ),
-		);
-	}
-
-	/**
-	 * Normalize one textfield, including structured text variations.
-	 *
-	 * @param array<string, mixed> $field Field schema.
-	 */
-	private function normalize_textfield( mixed $value, array $field ): string {
-		$input_type = (string) ( $field['inputType'] ?? 'text' );
-		if ( ! Structured_Text_Value::supports_parsing( $input_type ) ) {
-			return sanitize_text_field( (string) $value );
-		}
-		$evidence  = Validation_Value::scalar_evidence( $value, $input_type );
-		$sanitized = $evidence['value'];
-
-		return Structured_Text_Value::normalize( $sanitized, $field );
-	}
-
-	/**
-	 * Validate a single sanitized field value (shared validation core).
-	 *
-	 * The SAME rule set used by the single-shot validator and the per-page
-	 * validator. Request-shape and choice-membership integrity runs first for
-	 * this field, then the compiled rules run in authored order.
-	 *
-	 * @param array<string, mixed> $field Field schema.
-	 * @param mixed                $value Sanitized value.
-	 * @param array<string, mixed> $normalized_context Authoritative dependency values.
-	 * @param array<string, mixed> $formula_context Shared formula clock.
-	 * @return array<int, string> Ordered messages.
-	 */
-	public function validate_field( array $field, mixed $value, mixed $raw_value = null, array $normalized_context = array(), array $formula_context = array(), ?Field_Validation $field_validation = null ): array {
-		$integrity = $this->validate_field_integrity( $field, $raw_value );
-		if ( array() !== $integrity ) {
-			return $integrity;
-		}
-
-		$validation_value = $this->validation_value( $raw_value, $value, $field );
-		$records          = is_array( $field['compiledValidationRules'] ?? null ) ? $field['compiledValidationRules'] : array();
-
-		$evaluator = $field_validation ?? $this->field_validation;
-		return $evaluator->validate( $records, $validation_value, $normalized_context, $formula_context );
-	}
-
-	/**
-	 * Normalize submitted values against the form schema.
-	 *
-	 * @param array<string, mixed>               $values Submitted values.
-	 * @param array<string, array<string, mixed>> $schema Field schema.
-	 * @param array<int, string>                  $touched_fields Calculated fields changed by the visitor.
-	 * @param array<string, mixed>|null           $raw_values Original request evidence when available.
-	 * @param array<string, mixed>|null           $formula_clock One frozen operation clock.
-	 * @param array<string, string>               $sensitive_values Exact request Password values.
-	 * @return array{payload: array<string, mixed>, labels: array<string, string>, touched: array<int, string>}|\WP_Error
-	 */
-	private function normalize_values(
-		array $values,
-		array $schema,
-		array $touched_fields = array(),
-		?Visibility_Result $visibility = null,
-		?array $raw_values = null,
-		?array $formula_clock = null,
-		array $sensitive_values = array()
-	): array|\WP_Error {
-		$values  = Sensitive_Values::safe_values( $values, $schema );
-		$unknown = array_diff( array_keys( $values ), array_keys( $schema ) );
-		if ( ! empty( $unknown ) ) {
-			return new \WP_Error(
-				'pwforms_unknown_fields',
-				__( 'The submission contains unknown fields.', 'presswow-forms' ),
-				array( 'status' => 400 )
-			);
-		}
-		$normalized_sources = array();
-		$payload            = array();
-		$labels             = array();
-		$formula_context    = array();
-		$formula_labels     = array();
-
-		foreach ( $schema as $key => $field ) {
-			$normalized_sources[ $key ] = Sensitive_Values::is_password_field( $field )
-				? ( $sensitive_values[ $key ] ?? '' )
-				: $this->normalize_field_value( $values[ $key ] ?? null, $field );
-		}
-
-		$touched = $this->valid_touched_calculated_fields( $touched_fields, $schema, $visibility );
-
-		foreach ( $schema as $key => $field ) {
-			if ( Sensitive_Values::is_password_field( $field ) ) {
-				$formula_context[ $key ] = '';
-				$formula_labels[ $key ]  = (string) ( $field['label'] ?? $key );
-				continue;
-			}
-			if ( null !== $visibility && ! $visibility->is_field_visible( $key ) ) {
-				$formula_context[ $key ] = 'multiple-checkboxes' === ( $field['type'] ?? '' ) ? array() : '';
-				$formula_labels[ $key ]  = (string) ( $field['label'] ?? $key );
-				continue;
-			}
-
-			if ( ! empty( $field['calculated'] ) ) {
-				$payload[ $key ] = $this->authoritative_calculated_value( $field, isset( $touched[ $key ] ), $normalized_sources[ $key ], $formula_context, $formula_labels );
-			} else {
-				$payload[ $key ] = $normalized_sources[ $key ];
-			}
-
-			$labels[ $key ]          = (string) ( $field['label'] ?? $key );
-			$formula_context[ $key ] = $payload[ $key ];
-			$formula_labels[ $key ]  = $labels[ $key ];
-		}
-
-		$visible_schema     = null === $visibility
-			? $schema
-			: array_intersect_key( $schema, array_fill_keys( $visibility->visible_field_keys(), true ) );
-		$validation_payload = array_merge( $payload, $sensitive_values );
-		$validation_raw     = array_merge( $raw_values ?? $values, $sensitive_values );
-		$context            = $this->validation_context( $validation_payload, $schema, $visibility );
-		$validation         = $this->validate_fields( $validation_payload, $visible_schema, $validation_raw, $context, $formula_clock ?? $this->validation_clock() );
-		if ( is_wp_error( $validation ) ) {
-			return $validation;
-		}
-
-		return array(
-			'payload' => $payload,
-			'labels'  => $labels,
-			'touched' => array_keys( $touched ),
-		);
-	}
-
-	/**
-	 * Keep only calculated, visible visitor overrides. A touched calculated
-	 * value is normal field input; every other calculated value is recomputed.
-	 *
-	 * @param array<int, string>                  $touched_fields Claimed field keys.
-	 * @param array<string, array<string, mixed>> $schema         Ordered schema.
-	 * @return array<string, true>
-	 */
-	private function valid_touched_calculated_fields( array $touched_fields, array $schema, ?Visibility_Result $visibility = null ): array {
-		$touched = array();
-		foreach ( $touched_fields as $key ) {
-			if ( ! isset( $schema[ $key ] ) || empty( $schema[ $key ]['calculated'] ) ) {
-				continue;
-			}
-			if ( null !== $visibility && ! $visibility->is_field_visible( $key ) ) {
-				continue;
-			}
-			$touched[ $key ] = true;
-		}
-		return $touched;
-	}
-
-	/**
-	 * Select a normalized visitor override or calculate the untouched value.
-	 *
-	 * @param array<string, mixed> $field Calculated field schema.
-	 * @param array<string, mixed> $context Prior authoritative values.
-	 * @param array<string, string> $labels Prior authoritative labels.
-	 */
-	private function authoritative_calculated_value( array $field, bool $touched, mixed $submitted, array $context, array $labels ): mixed {
-		if ( $touched ) {
-			return $submitted;
-		}
-		return $this->normalize_field_value( $this->default_resolver->calculate_value( $field, $context, $labels ), $field );
-	}
-
-	/**
-	 * Validate the sanitized payload against the schema. Authoritative.
-	 *
-	 * The server is the single source of truth. Validation runs after
-	 * sanitization so the value the visitor would actually store is checked.
-	 *
-	 * @param array<string, mixed>                 $payload Sanitized values.
-	 * @param array<string, array<string, mixed>>  $schema  Field schema.
-	 * @param array<string, mixed>                 $raw_values Raw submitted evidence.
-	 * @param array<string, mixed>                 $normalized_context Authoritative dependency values.
-	 * @param array<string, mixed>|null            $formula_context Shared formula clock.
-	 * @return true|\WP_Error
-	 */
-	public function validate_fields( array $payload, array $schema, array $raw_values = array(), array $normalized_context = array(), ?array $formula_context = null ): true|\WP_Error {
-		$field_errors    = array();
-		$formula_context = $formula_context ?? $this->validation_clock();
-
-		foreach ( $schema as $key => $field ) {
-			$raw    = ! empty( $field['calculated'] ) ? ( $payload[ $key ] ?? '' ) : ( $raw_values[ $key ] ?? null );
-			$errors = $this->validate_field( $field, $payload[ $key ] ?? '', $raw, $normalized_context, $formula_context );
-			if ( array() !== $errors ) {
-				$field_errors[ $key ] = $errors;
-			}
-		}
-
-		if ( ! empty( $field_errors ) ) {
-			return new \WP_Error(
-				'pwforms_validation_failed',
-				__( 'Please correct the highlighted fields.', 'presswow-forms' ),
-				array(
-					'status'       => 400,
-					'field_errors' => $field_errors,
-				)
-			);
+			$ids[ $lower_id ] = true;
 		}
 
 		return true;
 	}
 
-	/**
-	 * @param array<string, mixed> $field Field schema.
-	 * @return array<int, string>
-	 */
-	private function validate_field_integrity( array $field, mixed $raw ): array {
-		$invalid = array( __( 'This field contains an invalid value.', 'presswow-forms' ) );
-		$type    = (string) ( $field['type'] ?? '' );
-		if ( 'multiple-checkboxes' === $type ) {
-			if ( null === $raw ) {
-				return array();
-			}
-			if ( ! is_array( $raw ) || ! array_is_list( $raw ) ) {
-				return $invalid;
-			}
-			$allowed = $this->allowed_option_values( $field );
-			$seen    = array();
-			foreach ( $raw as $candidate ) {
-				if ( ! is_scalar( $candidate ) || is_bool( $candidate ) ) {
-					return $invalid;
-				}
-				$candidate = sanitize_text_field( (string) $candidate );
-				if ( '' === $candidate || ! in_array( $candidate, $allowed, true ) || isset( $seen[ $candidate ] ) ) {
-					return $invalid;
-				}
-				$seen[ $candidate ] = true;
-			}
-			return array();
+	private function abandonment_receipt( int $response_id, string $token, bool $store ): bool {
+		if ( '' === $token ) {
+			return false;
 		}
-		if ( $this->expects_scalar_value( $field ) && ! is_scalar( $raw ) && null !== $raw ) {
-			return $invalid;
-		}
-		if ( in_array( $type, array( 'single-checkbox', 'radio-buttons', 'dropdown' ), true ) && null !== $raw && '' !== (string) $raw ) {
-			$allowed = 'single-checkbox' === $type ? array( (string) ( $field['value'] ?? 'yes' ) ) : $this->allowed_option_values( $field );
-			if ( ! in_array( sanitize_text_field( (string) $raw ), $allowed, true ) ) {
-				return $invalid;
+		$key = 'pwforms_abandoned_' . hash_hmac( 'sha256', $response_id . "\0" . $token, wp_salt( 'auth' ) );
+		try {
+			if ( ! $store ) {
+				return false !== get_transient( $key );
 			}
+			if ( (bool) apply_filters( 'pwforms_store_abandonment_receipt', true, $response_id ) ) {
+				set_transient( $key, 1, self::ABANDONMENT_RECEIPT_TTL );
+			}
+
+			return true;
+		} catch ( \Throwable ) {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Best-effort cache failure must not escape after PII erasure.
+			error_log( sprintf( 'PressWOW Forms could not use an abandonment replay receipt for response %d.', $response_id ) );
+			return false;
 		}
-		return array();
 	}
 
-	/** @param array<string, mixed> $field Field schema. */
-	private function validation_value( mixed $raw, mixed $canonical, array $field ): Validation_Value {
-		$input_type = (string) ( $field['inputType'] ?? $field['type'] ?? 'text' );
-		if ( 'multiple-checkboxes' === ( $field['type'] ?? '' ) ) {
-			return new Validation_Value( $raw, $canonical, true, 'multiple-checkboxes' );
-		}
-		if ( Structured_Text_Value::supports_parsing( $input_type ) ) {
-			$evidence   = Structured_Text_Value::validation_value( $raw, $field );
-			$normalized = in_array( $input_type, array( 'number', 'decimal', 'currency' ), true ) && $evidence->parse_valid && ! $evidence->empty
-				? array(
-					'type'  => 'numeric',
-					'value' => (string) $canonical,
-				)
-				: $canonical;
-			return new Validation_Value( $evidence->raw, $normalized, $evidence->parse_valid, $input_type );
-		}
-		$evidence = Validation_Value::scalar_evidence( $raw, $input_type );
-		return new Validation_Value( $raw, $canonical, $evidence['valid_shape'], $input_type );
+	/** @return array<string, mixed> */
+	private function read_object_meta( int $response_id, string $meta_key ): array {
+		$value = get_post_meta( $response_id, $meta_key, true );
+
+		return is_array( $value ) ? $value : array();
 	}
 
-	/**
-	 * @param array<string, mixed>                $payload Canonical values.
-	 * @param array<string, array<string, mixed>> $schema Field schema.
-	 * @return array<string, mixed>
-	 */
-	public function validation_context( array $payload, array $schema, ?Visibility_Result $visibility = null ): array {
-		$context = array();
-		foreach ( $schema as $key => $field ) {
-			$value           = null !== $visibility && ! $visibility->is_field_visible( $key )
-				? ( 'multiple-checkboxes' === ( $field['type'] ?? '' ) ? array() : '' )
-				: ( $payload[ $key ] ?? ( 'multiple-checkboxes' === ( $field['type'] ?? '' ) ? array() : '' ) );
-			$input_type      = (string) ( $field['inputType'] ?? '' );
-			$context[ $key ] = in_array( $input_type, array( 'number', 'decimal', 'currency' ), true ) && is_string( $value ) && '' !== $value
-				? array(
-					'type'  => 'numeric',
-					'value' => $value,
-				)
-				: $value;
-		}
-		return $context;
+	private function persistence_error(): \WP_Error {
+		return $this->error( 'pwforms_submission_persistence_failed', __( 'The submission could not be saved.', 'presswow-forms' ), 500 );
 	}
 
-	/** @param array<string, mixed> $field Field schema. */
-	private function expects_scalar_value( array $field ): bool {
-		return in_array( (string) ( $field['type'] ?? '' ), array( 'textfield', 'textarea', 'single-checkbox', 'radio-buttons', 'dropdown' ), true );
-	}
-
-	/**
-	 * Normalize a single checkbox.
-	 *
-	 * @param mixed                $value Raw value.
-	 * @param array<string, mixed> $field Field schema.
-	 * @return string
-	 */
-	private function normalize_single_checkbox( mixed $value, array $field ): string {
-		$allowed = (string) ( $field['value'] ?? 'yes' );
-
-		return $allowed === (string) $value ? $allowed : '';
-	}
-
-	/**
-	 * Normalize multiple checkboxes.
-	 *
-	 * @param mixed                $value Raw value.
-	 * @param array<string, mixed> $field Field schema.
-	 * @return array<int, string>
-	 */
-	private function normalize_multiple_checkboxes( mixed $value, array $field ): array {
-		$raw_values = is_array( $value ) && array_is_list( $value ) ? $value : array();
-		$allowed    = $this->allowed_option_values( $field );
-
-		$clean = array();
-		foreach ( $raw_values as $raw_value ) {
-			if ( ! is_scalar( $raw_value ) || is_bool( $raw_value ) ) {
-				continue;
-			}
-			$raw_value = sanitize_text_field( (string) $raw_value );
-			if ( in_array( $raw_value, $allowed, true ) ) {
-				$clean[] = $raw_value;
-			}
-		}
-
-		return array_values( array_unique( $clean ) );
-	}
-
-	/**
-	 * Normalize a scalar choice field.
-	 *
-	 * @param mixed                $value Raw value.
-	 * @param array<string, mixed> $field Field schema.
-	 * @return string
-	 */
-	private function normalize_scalar_choice( mixed $value, array $field ): string {
-		$value = sanitize_text_field( (string) $value );
-
-		return in_array( $value, $this->allowed_option_values( $field ), true ) ? $value : '';
-	}
-
-	/**
-	 * Get allowed values from a choice field schema.
-	 *
-	 * @param array<string, mixed> $field Field schema.
-	 * @return array<int, string>
-	 */
-	private function allowed_option_values( array $field ): array {
-		$options = is_array( $field['options'] ?? null ) ? $field['options'] : array();
-		$allowed = array();
-
-		foreach ( $options as $option ) {
-			if ( is_array( $option ) ) {
-				$allowed[] = (string) ( $option['value'] ?? '' );
-			}
-		}
-
-		return array_values( array_filter( array_unique( $allowed ), static fn( string $value ): bool => '' !== $value ) );
+	/** @param array<string, mixed> $extra */
+	private function error( string $code, string $message, int $status = 400, array $extra = array() ): \WP_Error {
+		return new \WP_Error( $code, $message, array( 'status' => $status ) + $extra );
 	}
 }

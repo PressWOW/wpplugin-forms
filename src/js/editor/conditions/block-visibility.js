@@ -1,9 +1,6 @@
 /**
  * Conditional-visibility editor extension for form page content.
  *
- * The editor records conditions and signals their presence, but deliberately
- * leaves every block visible. Runtime and server evaluators own visibility.
- *
  * @package
  */
 
@@ -17,9 +14,9 @@ import { FormulaTextControl } from '../formulas/FormulaTextControl';
 import {
 	conditionFormulaDiagnostics,
 	fieldChoicesBeforeIndex,
-	orderedFieldDescriptors,
 } from '../formulas/field-formulas';
-import { isFieldBlock } from '../settings/field-key';
+import { assignFieldKeys, isFieldBlock } from '../settings/field-key';
+import { EMPTY_EDITOR_BLOCKS } from '../selector-stability';
 
 export const CORE_VISIBILITY_BLOCKS = Object.freeze( [
 	'core/paragraph',
@@ -38,67 +35,32 @@ export const CORE_VISIBILITY_BLOCKS = Object.freeze( [
 const CORE_VISIBILITY_BLOCK_SET = new Set( CORE_VISIBILITY_BLOCKS );
 const PAGE_BLOCK = 'pwforms/page';
 const INDICATOR_CLASS = 'pwforms-has-visibility-condition';
-const EMPTY_BLOCKS = Object.freeze( [] );
 const documentIndexCache = new WeakMap();
 let lastRootBlocks = null;
 let lastDocumentIndex = null;
 
-/**
- * Whether a block type supports conditional visibility.
- *
- * Scope within a form page is checked separately against the live block tree.
- *
- * @param {string} name Block name.
- * @return {boolean} Whether the block type is eligible.
- */
 export const isVisibilityEligibleBlock = ( name ) =>
 	name === PAGE_BLOCK ||
 	isFieldBlock( name ) ||
 	CORE_VISIBILITY_BLOCK_SET.has( name );
 
-/**
- * Register the persisted condition on eligible Core block types.
- *
- * PressWOW blocks declare the same attribute in block.json. Core metadata is
- * extended here so the attribute serializes without changing WordPress files.
- *
- * @param {Object} settings Registered block settings.
- * @param {string} name     Block name.
- * @return {Object} Filtered settings.
- */
-export const addVisibilityConditionAttribute = ( settings, name ) => {
-	if ( ! CORE_VISIBILITY_BLOCK_SET.has( name ) ) {
-		return settings;
-	}
-
-	return {
-		...settings,
-		attributes: {
-			...( settings.attributes || {} ),
-			visibilityCondition: {
-				type: 'string',
-				default: '',
-			},
-		},
-	};
-};
+export const addVisibilityConditionAttribute = ( settings, name ) =>
+	CORE_VISIBILITY_BLOCK_SET.has( name )
+		? {
+				...settings,
+				attributes: {
+					...( settings.attributes || {} ),
+					visibilityCondition: { type: 'string', default: '' },
+				},
+			}
+		: settings;
 
 const sameRootSnapshot = ( first, second ) =>
 	first.length === second.length &&
 	first.every( ( block, index ) => block === second[ index ] );
 
-/**
- * Build the shared document-order index used by every visibility extension.
- *
- * WordPress block-editor state is immutable. The WeakMap covers stable root
- * arrays, while the shallow root comparison also covers selectors that return
- * a fresh array containing the same immutable root block objects.
- *
- * @param {Array<Object>} blocks Complete editor block tree.
- * @return {{contexts: Map<string, Object>, descriptors: Array<Object>}} Index.
- */
 export const getVisibilityDocumentIndex = ( blocks ) => {
-	const rootBlocks = Array.isArray( blocks ) ? blocks : EMPTY_BLOCKS;
+	const rootBlocks = Array.isArray( blocks ) ? blocks : EMPTY_EDITOR_BLOCKS;
 	const cached = documentIndexCache.get( rootBlocks );
 	if ( cached ) {
 		return cached;
@@ -113,30 +75,43 @@ export const getVisibilityDocumentIndex = ( blocks ) => {
 		return lastDocumentIndex;
 	}
 
-	let fieldIndex = 0;
 	const contexts = new Map();
-
+	const fields = [];
 	const walk = ( list, hasPageAncestor = false ) => {
 		for ( const block of Array.isArray( list ) ? list : [] ) {
-			const withinPage = hasPageAncestor || block?.name === PAGE_BLOCK;
-			if ( typeof block?.clientId === 'string' && block.clientId ) {
+			if ( ! block ) {
+				continue;
+			}
+			const withinPage = hasPageAncestor || block.name === PAGE_BLOCK;
+			if ( typeof block.clientId === 'string' && block.clientId ) {
 				contexts.set( block.clientId, {
 					block,
-					beforeIndex: fieldIndex,
+					beforeIndex: fields.length,
 					withinPage,
 				} );
 			}
-			if ( isFieldBlock( block?.name ) ) {
-				fieldIndex += 1;
+			if ( isFieldBlock( block.name ) ) {
+				fields.push( {
+					clientId: block.clientId || '',
+					name: block.name,
+					label: block.attributes?.label || '',
+					inputType: block.attributes?.inputType || '',
+					fieldKey: block.attributes?.fieldKey || '',
+				} );
 			}
-			walk( block?.innerBlocks, withinPage );
+			walk( block.innerBlocks, withinPage );
 		}
 	};
 
 	walk( rootBlocks );
+	const keys = assignFieldKeys( fields );
 	const index = {
 		contexts,
-		descriptors: orderedFieldDescriptors( rootBlocks ),
+		descriptors: fields.map( ( field, i ) => ( {
+			...field,
+			key: keys[ i ],
+			index: i,
+		} ) ),
 	};
 	documentIndexCache.set( rootBlocks, index );
 	lastRootBlocks = rootBlocks;
@@ -144,49 +119,16 @@ export const getVisibilityDocumentIndex = ( blocks ) => {
 	return index;
 };
 
-/**
- * Find a selected block's page scope and exclusive field boundary.
- *
- * The boundary is captured at the selected block's document-start position.
- * Consequently a field excludes itself, a page excludes all fields in that
- * page (including when it is empty), and a layout block excludes descendants.
- *
- * @param {Array<Object>} blocks   Complete editor block tree.
- * @param {string}        clientId Selected block client ID.
- * @return {?{block: Object, beforeIndex: number, withinPage: boolean}} Context.
- */
-export const getVisibilityBlockContext = ( blocks, clientId ) => {
-	return (
-		getVisibilityDocumentIndex( blocks ).contexts.get( clientId ) || null
-	);
-};
+export const getVisibilityBlockContext = ( blocks, clientId ) =>
+	getVisibilityDocumentIndex( blocks ).contexts.get( clientId ) || null;
 
-/**
- * Whether the selected block can show the visibility editor.
- *
- * @param {?Object} context      Indexed block context.
- * @param {boolean} isFormEditor Whether the editor owns a form document.
- * @return {boolean} Whether the selected block is eligible in this context.
- */
-export const isVisibilityContextAvailable = (
-	context,
-	isFormEditor = false
-) => {
-	return !! (
+export const isVisibilityContextAvailable = ( context, isFormEditor = false ) =>
+	Boolean(
 		context &&
 		isFormEditor &&
 		isVisibilityEligibleBlock( context.block?.name )
 	);
-};
 
-/**
- * Whether an indexed block is available in the supplied editor document.
- *
- * @param {Array<Object>} blocks       Complete editor block tree.
- * @param {string}        clientId     Selected block client ID.
- * @param {boolean}       isFormEditor Whether the editor owns a form document.
- * @return {boolean} Whether the selected block can author visibility.
- */
 export const isVisibilityAvailable = (
 	blocks,
 	clientId,
@@ -197,107 +139,80 @@ export const isVisibilityAvailable = (
 		isFormEditor
 	);
 
-/**
- * Add the neutral editor indicator class for an authored condition.
- *
- * @param {string}  className Existing wrapper classes.
- * @param {unknown} source    Authored condition.
- * @return {string} Updated wrapper classes.
- */
 export const visibilityIndicatorClassName = ( className, source = '' ) =>
 	typeof source === 'string' && source.length > 0
 		? [ className, INDICATOR_CLASS ].filter( Boolean ).join( ' ' )
 		: className;
 
-/**
- * Map an engine diagnostic to localized, actionable editor guidance.
- *
- * @param {{code?: string, identifier?: string}} diagnostic Engine diagnostic.
- * @return {{code?: string, identifier?: string, message: string}} UI message.
- */
-export const visibilityDiagnosticMessage = ( diagnostic = {} ) => {
-	const identifier = String( diagnostic.identifier ?? '' );
-	let message;
-
-	switch ( diagnostic.code ) {
-		case 'formula_syntax_error':
-			message = __(
-				'Enter a valid condition that begins with =.',
+const DIAGNOSTIC_MESSAGES = {
+	formula_syntax_error: () =>
+		__( 'Enter a valid condition that begins with =.', 'presswow-forms' ),
+	formula_forward_reference: ( id ) =>
+		sprintf(
+			/* translators: %s: field identifier. */
+			__(
+				'Only earlier fields can be referenced. “%s” is not available here.',
 				'presswow-forms'
-			);
-			break;
-		case 'formula_forward_reference':
-			message = sprintf(
-				/* translators: %s: field identifier. */
-				__(
-					'Only earlier fields can be referenced. “%s” is not available here.',
-					'presswow-forms'
-				),
-				identifier
-			);
-			break;
-		case 'formula_unknown_variable':
-			message = sprintf(
-				/* translators: %s: field identifier. */
-				__( 'No form field matches “%s”.', 'presswow-forms' ),
-				identifier
-			);
-			break;
-		case 'formula_invalid_result_type':
-			message = __(
-				'The condition must return true or false.',
-				'presswow-forms'
-			);
-			break;
-		case 'formula_invalid_source':
-			message = __(
-				'This condition contains unsupported characters.',
-				'presswow-forms'
-			);
-			break;
-		case 'formula_source_too_long':
-			message = __(
-				'This condition is too long. Shorten it and try again.',
-				'presswow-forms'
-			);
-			break;
-		case 'formula_unknown_function':
-			message = __(
-				'This condition uses an unsupported function.',
-				'presswow-forms'
-			);
-			break;
-		default:
-			message = __(
-				'Check this condition for errors.',
-				'presswow-forms'
-			);
-	}
-
-	return { ...diagnostic, message };
+			),
+			id
+		),
+	formula_unknown_variable: ( id ) =>
+		sprintf(
+			/* translators: %s: field identifier. */
+			__( 'No form field matches “%s”.', 'presswow-forms' ),
+			id
+		),
+	formula_invalid_result_type: () =>
+		__( 'The condition must return true or false.', 'presswow-forms' ),
+	formula_invalid_source: () =>
+		__(
+			'This condition contains unsupported characters.',
+			'presswow-forms'
+		),
+	formula_source_too_long: () =>
+		__(
+			'This condition is too long. Shorten it and try again.',
+			'presswow-forms'
+		),
+	formula_unknown_function: () =>
+		__( 'This condition uses an unsupported function.', 'presswow-forms' ),
 };
 
-const selectEditorBlocks = ( select ) =>
-	select( 'core/block-editor' )?.getBlocks?.() || [];
+export const visibilityDiagnosticMessage = ( diagnostic = {} ) => {
+	const format = DIAGNOSTIC_MESSAGES[ diagnostic.code ];
+	return {
+		...diagnostic,
+		message: format
+			? format( String( diagnostic.identifier ?? '' ) )
+			: __( 'Check this condition for errors.', 'presswow-forms' ),
+	};
+};
 
 const selectVisibilityDocumentIndex = ( select ) =>
-	getVisibilityDocumentIndex( selectEditorBlocks( select ) );
+	getVisibilityDocumentIndex(
+		select( 'core/block-editor' )?.getBlocks?.() || EMPTY_EDITOR_BLOCKS
+	);
 
 const selectIsFormEditor = ( select ) =>
 	select( 'core/editor' )?.getCurrentPostType?.() === 'pwforms_form';
 
+const useVisibilityContext = ( clientId ) => {
+	const documentIndex = useSelect( selectVisibilityDocumentIndex, [] );
+	const isFormEditor = useSelect( selectIsFormEditor, [] );
+	const context = documentIndex.contexts.get( clientId );
+	return isVisibilityContextAvailable( context, isFormEditor )
+		? { context, descriptors: documentIndex.descriptors }
+		: null;
+};
+
 export const withVisibilityControls = createHigherOrderComponent(
 	( BlockEdit ) => ( props ) => {
-		const documentIndex = useSelect( selectVisibilityDocumentIndex, [] );
-		const isFormEditor = useSelect( selectIsFormEditor, [] );
-		const context = documentIndex.contexts.get( props.clientId );
-		const available = isVisibilityContextAvailable( context, isFormEditor );
-
-		if ( ! available ) {
+		const visibility = useVisibilityContext( props.clientId );
+		if ( ! visibility ) {
 			return <BlockEdit { ...props } />;
 		}
 
-		const descriptors = documentIndex.descriptors;
+		const { context, descriptors } = visibility;
 		const condition = String( props.attributes?.visibilityCondition ?? '' );
 		const diagnostics = condition
 			? conditionFormulaDiagnostics(
@@ -342,26 +257,22 @@ export const withVisibilityControls = createHigherOrderComponent(
 
 export const withVisibilityIndicator = createHigherOrderComponent(
 	( BlockListBlock ) => ( props ) => {
-		const documentIndex = useSelect( selectVisibilityDocumentIndex, [] );
-		const isFormEditor = useSelect( selectIsFormEditor, [] );
-		const context = documentIndex.contexts.get( props.clientId );
-		if ( ! isVisibilityContextAvailable( context, isFormEditor ) ) {
+		if ( ! useVisibilityContext( props.clientId ) ) {
 			return <BlockListBlock { ...props } />;
 		}
 
 		const condition = props.attributes?.visibilityCondition;
 		const hasCondition =
 			typeof condition === 'string' && condition.length > 0;
-		const className = visibilityIndicatorClassName(
-			props.className,
-			condition
-		);
 		const label = __( 'Conditional visibility', 'presswow-forms' );
 
 		return (
 			<BlockListBlock
 				{ ...props }
-				className={ className }
+				className={ visibilityIndicatorClassName(
+					props.className,
+					condition
+				) }
 				wrapperProps={
 					hasCondition
 						? {
@@ -379,27 +290,28 @@ export const withVisibilityIndicator = createHigherOrderComponent(
 
 let registered = false;
 
-/** Register the visibility editor filters exactly once. */
 export const registerBlockVisibility = () => {
 	if ( registered ) {
 		return;
 	}
 	registered = true;
-	addFilter(
-		'blocks.registerBlockType',
-		'presswow-forms/visibility-attribute',
-		addVisibilityConditionAttribute
-	);
-	addFilter(
-		'editor.BlockEdit',
-		'presswow-forms/visibility-controls',
-		withVisibilityControls
-	);
-	addFilter(
-		'editor.BlockListBlock',
-		'presswow-forms/visibility-indicator',
-		withVisibilityIndicator
-	);
+	[
+		[
+			'blocks.registerBlockType',
+			'presswow-forms/visibility-attribute',
+			addVisibilityConditionAttribute,
+		],
+		[
+			'editor.BlockEdit',
+			'presswow-forms/visibility-controls',
+			withVisibilityControls,
+		],
+		[
+			'editor.BlockListBlock',
+			'presswow-forms/visibility-indicator',
+			withVisibilityIndicator,
+		],
+	].forEach( ( args ) => addFilter( ...args ) );
 };
 
 registerBlockVisibility();

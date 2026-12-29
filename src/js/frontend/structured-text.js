@@ -1,479 +1,418 @@
-const parsedTypes = new Set( [
-	'number',
-	'date',
-	'time',
-	'decimal',
-	'currency',
-] );
-const displayTypes = new Set( [ 'date', 'time', 'decimal', 'currency' ] );
+const PARSED = new Set( [ 'number', 'date', 'time', 'decimal', 'currency' ] );
+const DISPLAY = new Set( [ 'date', 'time', 'decimal', 'currency' ] );
+const EDGE_WS =
+	/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu;
+const TAG_START = /^(?:<\/?[A-Za-z]|<![A-Za-z]|<\?)/u;
+const TAG_NAME = /^<(script|style)\b/iu;
+const OCTET_RE = /%[a-f0-9]{2}/giu;
+const DATE_PATTERNS = {
+	'DD.MM.YYYY': [ /^(\d{2})\.(\d{2})\.(\d{4})$/u, [ 3, 2, 1 ] ],
+	'DD/MM/YYYY': [ /^(\d{2})\/(\d{2})\/(\d{4})$/u, [ 3, 2, 1 ] ],
+	'MM/DD/YYYY': [ /^(\d{2})\/(\d{2})\/(\d{4})$/u, [ 3, 1, 2 ] ],
+	'YYYY-MM-DD': [ /^(\d{4})-(\d{2})-(\d{2})$/u, [ 1, 2, 3 ] ],
+};
+const TIME_COLON = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+const TIME_DOT = /^([01]\d|2[0-3])\.([0-5]\d)$/u;
+const TIME_AMPM = /^(0?[1-9]|1[0-2]):?([0-5]\d)[ \u00a0\u202f]*(AM|PM)$/iu;
+const FLEX_RE = {
+	' ': /^\d{1,3}(?: \d{3})+(?:[.,]\d+)?$/u,
+	"'": /^\d{1,3}(?:'\d{3})+(?:[.,]\d+)?$/u,
+};
+const ONLY_GROUP_RE = {
+	',': /^\d{1,3}(?:,\d{3})+$/u,
+	'.': /^\d{1,3}(?:\.\d{3})+$/u,
+};
+const DAYS = [ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ];
+const parseCache = new Map();
+const currencyCache = new Map();
 
-const unicodeEdgeTrim = ( value ) =>
-	String( value ).replace(
-		/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu,
-		''
-	);
+const trimEdge = ( v ) => String( v ).replace( EDGE_WS, '' );
+const escRe = ( v ) => v.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' );
+const pad2 = ( n ) => String( n ).padStart( 2, '0' );
 
-const markupTagEnd = ( source, start ) => {
-	let quote = '';
-	for ( let index = start + 1; index < source.length; index++ ) {
-		const character = source[ index ];
-		if ( quote ) {
-			if ( character === quote ) {
-				quote = '';
+const findTagEnd = ( s, from ) => {
+	let q = '';
+	for ( let i = from + 1; i < s.length; i += 1 ) {
+		const ch = s[ i ];
+		if ( q ) {
+			if ( ch === q ) {
+				q = '';
 			}
-			continue;
-		}
-		if ( character === '"' || character === "'" ) {
-			quote = character;
-		} else if ( character === '>' ) {
-			return index;
+		} else if ( ch === '"' || ch === "'" ) {
+			q = ch;
+		} else if ( ch === '>' ) {
+			return i;
 		}
 	}
-	return null;
+	return -1;
 };
 
-const stripEvidenceMarkup = ( source ) => {
-	let output = '';
-	let cursor = 0;
-	while ( cursor < source.length ) {
-		const lessThan = source.indexOf( '<', cursor );
-		if ( lessThan < 0 ) {
-			return output + source.slice( cursor );
+const stripEvidenceMarkup = ( src ) => {
+	if ( ! src.includes( '<' ) ) {
+		return src;
+	}
+	let out = '';
+	let pos = 0;
+	let lower = null;
+	while ( pos < src.length ) {
+		const lt = src.indexOf( '<', pos );
+		if ( lt < 0 ) {
+			return out + src.slice( pos );
 		}
-		output += source.slice( cursor, lessThan );
-		if ( source.slice( lessThan, lessThan + 4 ) === '<!--' ) {
-			const commentEnd = source.indexOf( '-->', lessThan + 4 );
-			if ( commentEnd < 0 ) {
-				return (
-					output + source.slice( lessThan ).replace( /</gu, '&lt;' )
-				);
+		out += src.slice( pos, lt );
+		if ( src.startsWith( '<!--', lt ) ) {
+			const end = src.indexOf( '-->', lt + 4 );
+			if ( end < 0 ) {
+				return out + src.slice( lt ).replace( /</gu, '&lt;' );
 			}
-			cursor = commentEnd + 3;
+			pos = end + 3;
 			continue;
 		}
-		const candidate = source.slice( lessThan );
-		if ( ! /^(?:<\/?[A-Za-z]|<![A-Za-z]|<\?)/u.test( candidate ) ) {
-			output += '&lt;';
-			cursor = lessThan + 1;
+		const tail = src.slice( lt );
+		if ( ! TAG_START.test( tail ) ) {
+			out += '&lt;';
+			pos = lt + 1;
 			continue;
 		}
-		const tagEnd = markupTagEnd( source, lessThan );
-		if ( tagEnd === null ) {
-			return output + candidate.replace( /</gu, '&lt;' );
+		const end = findTagEnd( src, lt );
+		if ( end < 0 ) {
+			return out + tail.replace( /</gu, '&lt;' );
 		}
-		const tag = source.slice( lessThan, tagEnd + 1 );
-		const name = tag.match( /^<([A-Za-z][A-Za-z0-9:-]*)\b/u )?.[ 1 ];
-		if ( name && [ 'script', 'style' ].includes( name.toLowerCase() ) ) {
-			const closingTag = `</${ name.toLowerCase() }>`;
-			const closingStart = source
-				.toLowerCase()
-				.indexOf( closingTag, tagEnd + 1 );
-			if ( closingStart >= 0 ) {
-				cursor = closingStart + closingTag.length;
+		const block = src.slice( lt, end + 1 ).match( TAG_NAME )?.[ 1 ];
+		if ( block ) {
+			lower ??= src.toLowerCase();
+			const close = `</${ block.toLowerCase() }>`;
+			const at = lower.indexOf( close, end + 1 );
+			if ( at >= 0 ) {
+				pos = at + close.length;
 				continue;
 			}
 		}
-		cursor = tagEnd + 1;
+		pos = end + 1;
 	}
-	return output;
+	return out;
 };
 
-const sanitizeStructuredEvidence = ( source ) => {
-	let value = stripEvidenceMarkup( String( source ) );
-	value = value.replace( /[\r\n\t ]+/gu, ' ' );
-	let removedOctet = false;
-	while ( /%[a-f0-9]{2}/iu.test( value ) ) {
-		value = value.replace( /%[a-f0-9]{2}/giu, '' );
-		removedOctet = true;
+const sanitizeEvidence = ( src ) => {
+	let v = stripEvidenceMarkup( String( src ) ).replace( /[\r\n\t ]+/gu, ' ' );
+	if ( v.includes( '%' ) ) {
+		let prev;
+		do {
+			prev = v;
+			v = v.replace( OCTET_RE, '' );
+		} while ( v !== prev );
+		v = v.replace( / +/gu, ' ' );
 	}
-	if ( removedOctet ) {
-		value = value.replace( / +/gu, ' ' );
-	}
-	return unicodeEdgeTrim( value );
+	return trimEdge( v );
 };
 
-const settings = ( control ) => ( {
-	type: control?.dataset?.pwformsType || '',
-	pattern: control?.dataset?.pwformsFormatPattern || '',
-	places: Math.min(
-		15,
-		Math.max(
-			0,
-			Number.parseInt(
-				control?.dataset?.pwformsDecimalPlaces || '2',
-				10
-			) || 0
-		)
-	),
-	decimal: control?.dataset?.pwformsDecimalSeparator === ',' ? ',' : '.',
-	grouping: control?.dataset?.pwformsGroupingSeparator || '',
-	symbol: control?.dataset?.pwformsCurrencySymbol || '',
-} );
+const settings = ( el ) => {
+	const d = el?.dataset;
+	return {
+		type: d?.pwformsType || '',
+		pattern: d?.pwformsFormatPattern || '',
+		places: Math.min(
+			15,
+			Math.max(
+				0,
+				Number.parseInt( d?.pwformsDecimalPlaces || '2', 10 ) || 0
+			)
+		),
+		decimal: d?.pwformsDecimalSeparator === ',' ? ',' : '.',
+		grouping: d?.pwformsGroupingSeparator || '',
+		symbol: d?.pwformsCurrencySymbol || '',
+	};
+};
 
-export const isStructuredControl = ( control ) =>
-	parsedTypes.has( control?.dataset?.pwformsType || '' );
+export const isStructuredControl = ( el ) =>
+	PARSED.has( el?.dataset?.pwformsType || '' );
 
-const parseInteger = ( source ) => {
-	const value = unicodeEdgeTrim( source );
-	if ( ! /^-?[0-9]+$/u.test( value ) ) {
+const parseInteger = ( src ) => {
+	const v = trimEdge( src );
+	if ( ! /^-?[0-9]+$/u.test( v ) ) {
 		return null;
 	}
-	const digits = value.replace( /^-/, '' ).replace( /^0+/, '' ) || '0';
+	const digits = v.replace( /^-/, '' ).replace( /^0+/, '' ) || '0';
 	if ( digits.length > 15 ) {
 		return null;
 	}
-	return value.startsWith( '-' ) && digits !== '0' ? `-${ digits }` : digits;
+	return v.startsWith( '-' ) && digits !== '0' ? `-${ digits }` : digits;
 };
 
-const validDate = ( year, month, day ) => {
-	if ( year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 ) {
-		return false;
+const parseDate = ( src, pattern ) => {
+	const v = trimEdge( src );
+	let def = DATE_PATTERNS[ pattern ] || DATE_PATTERNS[ 'DD.MM.YYYY' ];
+	let m = v.match( def[ 0 ] );
+	if ( ! m && pattern !== 'YYYY-MM-DD' ) {
+		def = DATE_PATTERNS[ 'YYYY-MM-DD' ];
+		m = v.match( def[ 0 ] );
 	}
-	const leap = year % 4 === 0 && ( year % 100 !== 0 || year % 400 === 0 );
-	const days = [ 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ];
-	return day <= days[ month - 1 ];
-};
-
-const parseDate = ( source, pattern ) => {
-	const value = unicodeEdgeTrim( source );
-	const definitions = {
-		'DD.MM.YYYY': [ /^(\d{2})\.(\d{2})\.(\d{4})$/u, [ 3, 2, 1 ] ],
-		'DD/MM/YYYY': [ /^(\d{2})\/(\d{2})\/(\d{4})$/u, [ 3, 2, 1 ] ],
-		'MM/DD/YYYY': [ /^(\d{2})\/(\d{2})\/(\d{4})$/u, [ 3, 1, 2 ] ],
-		'YYYY-MM-DD': [ /^(\d{4})-(\d{2})-(\d{2})$/u, [ 1, 2, 3 ] ],
-	};
-	let definition = definitions[ pattern ] || definitions[ 'DD.MM.YYYY' ];
-	let match = value.match( definition[ 0 ] );
-	if ( ! match && pattern !== 'YYYY-MM-DD' ) {
-		definition = definitions[ 'YYYY-MM-DD' ];
-		match = value.match( definition[ 0 ] );
-	}
-	if ( ! match ) {
+	if ( ! m ) {
 		return null;
 	}
-	const [ year, month, day ] = definition[ 1 ].map( ( index ) =>
-		Number.parseInt( match[ index ], 10 )
-	);
-	return validDate( year, month, day )
-		? `${ String( year ).padStart( 4, '0' ) }-${ String( month ).padStart(
-				2,
-				'0'
-			) }-${ String( day ).padStart( 2, '0' ) }`
-		: null;
+	const [ y, mo, d ] = def[ 1 ].map( ( i ) => Number.parseInt( m[ i ], 10 ) );
+	const leap = y % 4 === 0 && ( y % 100 !== 0 || y % 400 === 0 );
+	const maxD = mo === 2 && leap ? 29 : DAYS[ mo - 1 ];
+	if ( y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > maxD ) {
+		return null;
+	}
+	return `${ String( y ).padStart( 4, '0' ) }-${ pad2( mo ) }-${ pad2( d ) }`;
 };
 
-const parseTime = ( source, pattern ) => {
-	const value = unicodeEdgeTrim( source );
-	const canonical = value.match( /^([01]\d|2[0-3]):([0-5]\d)$/u );
-	if ( canonical ) {
-		return `${ canonical[ 1 ] }:${ canonical[ 2 ] }`;
+const parseTime = ( src, pattern ) => {
+	const v = trimEdge( src );
+	const c = v.match( TIME_COLON );
+	if ( c ) {
+		return `${ c[ 1 ] }:${ c[ 2 ] }`;
 	}
 	if ( pattern === 'HH:MM AM/PM' ) {
-		const match = value.match(
-			/^(0?[1-9]|1[0-2]):?([0-5]\d)[ \u00a0\u202f]*(AM|PM)$/iu
-		);
-		if ( ! match ) {
+		const m = v.match( TIME_AMPM );
+		if ( ! m ) {
 			return null;
 		}
-		const hour =
-			( Number.parseInt( match[ 1 ], 10 ) % 12 ) +
-			( match[ 3 ].toUpperCase() === 'PM' ? 12 : 0 );
-		return `${ String( hour ).padStart( 2, '0' ) }:${ match[ 2 ] }`;
+		const h =
+			( Number.parseInt( m[ 1 ], 10 ) % 12 ) +
+			( m[ 3 ].toUpperCase() === 'PM' ? 12 : 0 );
+		return `${ pad2( h ) }:${ m[ 2 ] }`;
 	}
-	const regex =
-		pattern === 'HH.MM'
-			? /^([01]\d|2[0-3])\.([0-5]\d)$/u
-			: /^([01]\d|2[0-3]):([0-5]\d)$/u;
-	const match = value.match( regex );
-	return match ? `${ match[ 1 ] }:${ match[ 2 ] }` : null;
+	const m = pattern === 'HH.MM' ? v.match( TIME_DOT ) : null;
+	return m ? `${ m[ 1 ] }:${ m[ 2 ] }` : null;
 };
 
-const escapeRegex = ( value ) => value.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' );
-
-const stripCurrency = ( source, symbol ) => {
-	const value = unicodeEdgeTrim( source );
-	if ( ! symbol ) {
-		return value;
+const stripCurrency = ( src, symbol ) => {
+	const v = trimEdge( src );
+	if ( ! symbol || ! v.includes( symbol ) ) {
+		return v;
 	}
-	if ( value.split( symbol ).length - 1 > 1 ) {
+	if ( v.indexOf( symbol ) !== v.lastIndexOf( symbol ) ) {
 		return null;
 	}
-	if ( ! value.includes( symbol ) ) {
-		return value;
+	let pats = currencyCache.get( symbol );
+	if ( ! pats ) {
+		const esc = escRe( symbol );
+		pats = [
+			new RegExp( `^\\s*${ esc }\\s*(.+)$`, 'u' ),
+			new RegExp( `^(.+?)\\s*${ esc }\\s*$`, 'u' ),
+		];
+		currencyCache.set( symbol, pats );
 	}
-	const escaped = escapeRegex( symbol );
-	const left = value.match( new RegExp( `^\\s*${ escaped }\\s*(.+)$`, 'u' ) );
-	const right = value.match(
-		new RegExp( `^(.+?)\\s*${ escaped }\\s*$`, 'u' )
-	);
-	return ( left?.[ 1 ] || right?.[ 1 ] || '' ).trim() || null;
+	const m = v.match( pats[ 0 ] ) || v.match( pats[ 1 ] );
+	return ( m?.[ 1 ] || '' ).trim() || null;
 };
 
-const parseWith = ( value, decimal, grouping, places ) => {
-	const integer = grouping
-		? `(?:\\d+|\\d{1,3}(?:${ escapeRegex( grouping ) }\\d{3})+)`
-		: '\\d+';
-	const fraction =
-		places > 0
-			? `(?:${ escapeRegex( decimal ) }(\\d{1,${ places }}))?`
-			: '';
-	const match = value.match(
-		new RegExp( `^(${ integer })${ fraction }$`, 'u' )
-	);
-	return match
-		? [
-				grouping ? match[ 1 ].split( grouping ).join( '' ) : match[ 1 ],
-				match[ 2 ] || '',
-			]
+const parseWith = ( v, dec, grp, places ) => {
+	const key = `${ dec }|${ grp }|${ places }`;
+	let re = parseCache.get( key );
+	if ( ! re ) {
+		const intP = grp
+			? `(?:\\d+|\\d{1,3}(?:${ escRe( grp ) }\\d{3})+)`
+			: '\\d+';
+		const fracP =
+			places > 0 ? `(?:${ escRe( dec ) }(\\d{1,${ places }}))?` : '';
+		re = new RegExp( `^(${ intP })${ fracP }$`, 'u' );
+		parseCache.set( key, re );
+	}
+	const m = v.match( re );
+	return m
+		? [ grp ? m[ 1 ].replaceAll( grp, '' ) : m[ 1 ], m[ 2 ] || '' ]
 		: null;
 };
 
-const parseFlexible = ( source, configuredDecimal, places ) => {
-	let value = source;
-	for ( const separator of [ ' ', "'" ] ) {
-		if ( value.includes( separator ) ) {
-			if (
-				! new RegExp(
-					`^\\d{1,3}(?:${ escapeRegex(
-						separator
-					) }\\d{3})+(?:[.,]\\d+)?$`,
-					'u'
-				).test( value )
-			) {
+const parseFlexible = ( src, cfgDec, places ) => {
+	let v = src;
+	for ( const sep of [ ' ', "'" ] ) {
+		if ( v.includes( sep ) ) {
+			if ( ! FLEX_RE[ sep ].test( v ) ) {
 				return null;
 			}
-			value = value.split( separator ).join( '' );
+			v = v.replaceAll( sep, '' );
 		}
 	}
-	const comma = value.lastIndexOf( ',' );
-	const dot = value.lastIndexOf( '.' );
+	const comma = v.lastIndexOf( ',' );
+	const dot = v.lastIndexOf( '.' );
 	if ( comma >= 0 && dot >= 0 ) {
-		const decimal = comma > dot ? ',' : '.';
-		return parseWith( value, decimal, decimal === ',' ? '.' : ',', places );
+		const dec = comma > dot ? ',' : '.';
+		return parseWith( v, dec, dec === ',' ? '.' : ',', places );
 	}
-	let separator = '';
+	let sep = '';
 	if ( comma >= 0 ) {
-		separator = ',';
+		sep = ',';
 	} else if ( dot >= 0 ) {
-		separator = '.';
+		sep = '.';
 	}
-	if ( ! separator ) {
-		return /^\d+$/u.test( value ) ? [ value, '' ] : null;
+	if ( ! sep ) {
+		return /^\d+$/u.test( v ) ? [ v, '' ] : null;
 	}
-	if (
-		separator !== configuredDecimal &&
-		new RegExp(
-			`^\\d{1,3}(?:${ escapeRegex( separator ) }\\d{3})+$`,
-			'u'
-		).test( value )
-	) {
-		return [ value.split( separator ).join( '' ), '' ];
+	if ( sep !== cfgDec && ONLY_GROUP_RE[ sep ].test( v ) ) {
+		return [ v.replaceAll( sep, '' ), '' ];
 	}
-	return parseWith( value, separator, '', places );
+	return parseWith( v, sep, '', places );
 };
 
-const parseDecimal = ( source, config ) => {
-	let value = String( source )
-		.replace( /[\u00a0\u202f]/gu, ' ' )
-		.replace( /[’‘]/gu, "'" )
-		.replace(
-			/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu,
-			''
-		);
-	if ( config.type === 'currency' ) {
-		value = stripCurrency( value, config.symbol );
-		if ( value === null ) {
+const parseDecimal = ( src, cfg ) => {
+	let v = trimEdge(
+		String( src )
+			.replace( /[\u00a0\u202f]/gu, ' ' )
+			.replace( /[’‘]/gu, "'" )
+	);
+	if ( cfg.type === 'currency' ) {
+		v = stripCurrency( v, cfg.symbol );
+		if ( v === null ) {
 			return null;
 		}
 	}
-	if ( ! /^-?[0-9.,' ]+$/u.test( value ) ) {
+	if ( ! /^-?[0-9.,' ]+$/u.test( v ) ) {
 		return null;
 	}
-	const negative = value.startsWith( '-' );
-	value = negative ? value.slice( 1 ) : value;
-	let parts = parseWith(
-		value,
-		config.decimal,
-		config.grouping,
-		config.places
-	);
-	parts ||= parseFlexible( value, config.decimal, config.places );
+	const neg = v.startsWith( '-' );
+	v = neg ? v.slice( 1 ) : v;
+	const parts =
+		parseWith( v, cfg.decimal, cfg.grouping, cfg.places ) ||
+		parseFlexible( v, cfg.decimal, cfg.places );
 	if ( ! parts ) {
 		return null;
 	}
-	let [ integer, fraction ] = parts;
-	if ( fraction.length > config.places || fraction.length > 15 ) {
+	let [ integer, frac ] = parts;
+	if ( frac.length > cfg.places || frac.length > 15 ) {
 		return null;
 	}
 	integer = integer.replace( /^0+/, '' ) || '0';
-	fraction = fraction.replace( /0+$/, '' );
-	if ( `${ integer }${ fraction }`.replace( /^0+/, '' ).length > 15 ) {
+	frac = frac.replace( /0+$/, '' );
+	if ( `${ integer }${ frac }`.replace( /^0+/, '' ).length > 15 ) {
 		return null;
 	}
-	const canonical = integer + ( fraction ? `.${ fraction }` : '' );
-	return negative && canonical !== '0' ? `-${ canonical }` : canonical;
+	const canon = integer + ( frac ? `.${ frac }` : '' );
+	return neg && canon !== '0' ? `-${ canon }` : canon;
 };
 
-const parseEvidence = ( config, evidence ) => {
-	if ( evidence === '' ) {
+const parseEvidence = ( cfg, raw ) => {
+	if ( raw === '' ) {
 		return '';
 	}
-	if ( config.type === 'number' ) {
-		return parseInteger( evidence );
+	if ( cfg.type === 'number' ) {
+		return parseInteger( raw );
 	}
-	if ( config.type === 'date' ) {
-		return parseDate( evidence, config.pattern );
+	if ( cfg.type === 'date' ) {
+		return parseDate( raw, cfg.pattern );
 	}
-	if ( config.type === 'time' ) {
-		return parseTime( evidence, config.pattern );
+	if ( cfg.type === 'time' ) {
+		return parseTime( raw, cfg.pattern );
 	}
-	return parseDecimal( evidence, config );
+	return parseDecimal( raw, cfg );
 };
 
-export const parseStructuredValue = (
-	control,
-	value = control?.value || ''
-) => {
-	const config = settings( control );
-	if ( ! parsedTypes.has( config.type ) ) {
-		return null;
-	}
-	return parseEvidence( config, sanitizeStructuredEvidence( value ) );
+const inspect = ( el, value ) => {
+	const cfg = settings( el );
+	const raw = sanitizeEvidence( value );
+	return { cfg, raw, parsed: parseEvidence( cfg, raw ) };
 };
 
-export const normalizeStructuredValue = (
-	control,
-	value = control?.value || ''
-) => {
-	const raw = sanitizeStructuredEvidence( value );
-	const parsed = parseEvidence( settings( control ), raw );
+export const parseStructuredValue = ( el, value = el?.value || '' ) => {
+	const { cfg, parsed } = inspect( el, value );
+	return PARSED.has( cfg.type ) ? parsed : null;
+};
+
+export const normalizeStructuredValue = ( el, value = el?.value || '' ) => {
+	const { raw, parsed } = inspect( el, value );
 	return parsed === null ? raw : parsed;
 };
 
-/**
- * Return raw and canonical evidence for the compiled validation runtime.
- *
- * @param {HTMLInputElement} control Structured text control.
- * @param {string}           value   Optional display value override.
- * @return {{raw: string, normalized: string, parseValid: boolean}} Evidence.
- */
-export const structuredValueEvidence = (
-	control,
-	value = control?.value || ''
-) => {
-	const raw = sanitizeStructuredEvidence( value );
-	const parsed = parseEvidence( settings( control ), raw );
-	return {
-		raw,
-		normalized: parsed === null ? '' : parsed,
-		parseValid: parsed !== null,
-	};
+export const structuredValueEvidence = ( el, value = el?.value || '' ) => {
+	const { raw, parsed } = inspect( el, value );
+	return { raw, normalized: parsed ?? '', parseValid: parsed !== null };
 };
 
-export const formatStructuredValue = (
-	control,
-	value = control?.value || ''
-) => {
-	const canonical = parseStructuredValue( control, value );
-	if ( canonical === null || canonical === '' ) {
-		return String( value );
+const formatCanonical = ( cfg, canon ) => {
+	if ( cfg.type === 'date' ) {
+		const [ y, m, d ] = canon.split( '-' );
+		const map = {
+			'DD/MM/YYYY': `${ d }/${ m }/${ y }`,
+			'MM/DD/YYYY': `${ m }/${ d }/${ y }`,
+			'YYYY-MM-DD': canon,
+		};
+		return map[ cfg.pattern ] || `${ d }.${ m }.${ y }`;
 	}
-	const config = settings( control );
-	if ( config.type === 'date' ) {
-		const [ year, month, day ] = canonical.split( '-' );
-		switch ( config.pattern ) {
-			case 'DD/MM/YYYY':
-				return `${ day }/${ month }/${ year }`;
-			case 'MM/DD/YYYY':
-				return `${ month }/${ day }/${ year }`;
-			case 'YYYY-MM-DD':
-				return canonical;
-			default:
-				return `${ day }.${ month }.${ year }`;
+	if ( cfg.type === 'time' ) {
+		const [ rh, m ] = canon.split( ':' );
+		if ( cfg.pattern === 'HH:MM AM/PM' ) {
+			const h = Number.parseInt( rh, 10 );
+			return `${ pad2( h % 12 || 12 ) }:${ m } ${ h < 12 ? 'AM' : 'PM' }`;
 		}
+		return cfg.pattern === 'HH.MM' ? `${ rh }.${ m }` : canon;
 	}
-	if ( config.type === 'time' ) {
-		const [ rawHour, minute ] = canonical.split( ':' );
-		const hour = Number.parseInt( rawHour, 10 );
-		if ( config.pattern === 'HH:MM AM/PM' ) {
-			return `${ String( hour % 12 || 12 ).padStart(
-				2,
-				'0'
-			) }:${ minute } ${ hour < 12 ? 'AM' : 'PM' }`;
-		}
-		return config.pattern === 'HH.MM'
-			? `${ rawHour }.${ minute }`
-			: canonical;
-	}
-	const negative = canonical.startsWith( '-' );
-	const [ rawInteger, rawFraction = '' ] = canonical
-		.replace( /^-/, '' )
-		.split( '.' );
-	const integer = config.grouping
-		? rawInteger.replace( /\B(?=(\d{3})+(?!\d))/gu, config.grouping )
-		: rawInteger;
-	const fraction =
-		config.type === 'currency'
-			? rawFraction.padEnd( config.places, '0' )
-			: rawFraction;
-	return `${ negative ? '-' : '' }${ integer }${
-		fraction ? config.decimal + fraction : ''
-	}`;
+	const neg = canon.startsWith( '-' );
+	const [ rInt, rFrac = '' ] = canon.replace( /^-/, '' ).split( '.' );
+	const intPart = cfg.grouping
+		? rInt.replace( /\B(?=(\d{3})+(?!\d))/gu, cfg.grouping )
+		: rInt;
+	const frac =
+		cfg.type === 'currency' ? rFrac.padEnd( cfg.places, '0' ) : rFrac;
+	return `${ neg ? '-' : '' }${ intPart }${ frac ? cfg.decimal + frac : '' }`;
 };
 
-const partialPattern = ( control ) => {
-	const config = settings( control );
-	if ( config.type === 'time' && config.pattern === 'HH:MM AM/PM' ) {
-		return control.value.toUpperCase();
+export const formatStructuredValue = ( el, value = el?.value || '' ) => {
+	const { cfg, parsed } = inspect( el, value );
+	return ! PARSED.has( cfg.type ) || ! parsed
+		? String( value )
+		: formatCanonical( cfg, parsed );
+};
+
+const partialPattern = ( cfg, raw ) => {
+	if ( cfg.type === 'time' && cfg.pattern === 'HH:MM AM/PM' ) {
+		return raw.toUpperCase();
 	}
-	const digits = control.value.replace( /\D+/gu, '' );
-	let offset = 0;
-	let result = '';
-	for ( const character of config.pattern ) {
-		if ( /[DMYH]/u.test( character ) ) {
-			if ( offset >= digits.length ) {
+	const digits = raw.replace( /\D+/gu, '' );
+	let i = 0;
+	let out = '';
+	for ( const ch of cfg.pattern ) {
+		if ( 'DMYH'.includes( ch ) ) {
+			if ( i >= digits.length ) {
 				break;
 			}
-			result += digits[ offset++ ];
-		} else if ( offset > 0 && offset < digits.length ) {
-			result += character;
+			out += digits[ i++ ];
+		} else if ( i > 0 && i < digits.length ) {
+			out += ch;
 		}
 	}
-	return result;
+	return out;
 };
 
 export const bindStructuredTextFields = ( form ) => {
-	form.querySelectorAll( 'input[data-pwforms-type]' ).forEach(
-		( control ) => {
-			if (
-				! displayTypes.has( control?.dataset?.pwformsType || '' ) ||
-				control.dataset.pwformsStructuredBound === 'true'
-			) {
-				return;
+	for ( const el of form.querySelectorAll( 'input[data-pwforms-type]' ) ) {
+		if (
+			! DISPLAY.has( el?.dataset?.pwformsType || '' ) ||
+			el.dataset.pwformsStructuredBound === 'true'
+		) {
+			continue;
+		}
+		el.dataset.pwformsStructuredBound = 'true';
+		el.dataset.pwformsIdlePlaceholder = el.placeholder || '';
+		const cfg = settings( el );
+		const formatNow = () => {
+			if ( el.value ) {
+				const parsed = parseEvidence(
+					cfg,
+					sanitizeEvidence( el.value )
+				);
+				if ( parsed ) {
+					el.value = formatCanonical( cfg, parsed );
+				}
 			}
-			control.dataset.pwformsStructuredBound = 'true';
-			control.dataset.pwformsIdlePlaceholder = control.placeholder || '';
-			const config = settings( control );
-			if ( control.value ) {
-				control.value = formatStructuredValue( control );
+		};
+		formatNow();
+		el.addEventListener( 'focus', () => {
+			if ( ! el.value ) {
+				el.placeholder = el.dataset.pwformsMask || '';
 			}
-			control.addEventListener( 'focus', () => {
-				if ( ! control.value ) {
-					control.placeholder = control.dataset.pwformsMask || '';
-				}
-			} );
-			control.addEventListener( 'input', () => {
-				if ( config.type === 'date' || config.type === 'time' ) {
-					control.value = partialPattern( control );
-				}
-			} );
-			control.addEventListener( 'blur', () => {
-				control.placeholder =
-					control.dataset.pwformsIdlePlaceholder || '';
-				if ( control.value ) {
-					control.value = formatStructuredValue( control );
-				}
+		} );
+		if ( cfg.type === 'date' || cfg.type === 'time' ) {
+			el.addEventListener( 'input', () => {
+				el.value = partialPattern( cfg, el.value );
 			} );
 		}
-	);
+		el.addEventListener( 'blur', () => {
+			el.placeholder = el.dataset.pwformsIdlePlaceholder || '';
+			formatNow();
+		} );
+	}
 };

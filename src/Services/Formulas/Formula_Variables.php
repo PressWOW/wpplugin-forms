@@ -9,25 +9,31 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Services\Formulas;
 
-/**
- * Resolves ordered field keys before unique labels, without object access.
- */
+/** Resolves ordered field keys before unique labels, without object access. */
 final class Formula_Variables {
 
-	/** @var array<string, array{key: string, label: string, index: int}> */
-	private array $keys = array();
+	public const UNICODE_WHITESPACE = '\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}';
 
-	/** @var array<string, array<int, array{key: string, label: string, index: int}>> */
-	private array $all_labels = array();
+	private const INDEX_LIMIT = 64;
+	private const ASCII_WS    = " \t\n\r\x0B\x0C";
+	private const MISSING     = array(
+		'found' => false,
+		'key'   => null,
+		'value' => null,
+		'error' => 'formula_unknown_variable',
+	);
 
-	/**
-	 * Prepared descriptor indexes reused across boundaries during one request.
-	 *
-	 * @var array<string, array{keys: array<string, array{key: string, label: string, index: int}>, labels: array<string, array<int, array{key: string, label: string, index: int}>>}>
-	 */
+	/** @var array<string, array{0: string, 1: int}> */
+	private array $keys;
+
+	/** @var array<string, array<int, array{0: string, 1: int}>> */
+	private array $all_labels;
+
+	/** @var array<string, array{0: array<string, array{0: string, 1: int}>, 1: array<string, array<int, array{0: string, 1: int}>>}> */
 	private static array $descriptor_indexes = array();
 
-	private const DESCRIPTOR_INDEX_LIMIT = 64;
+	/** @var array<string, array<string, array{0: string, 1: int}>> */
+	private static array $value_key_indexes = array();
 
 	/** @var array<string, mixed> */
 	private array $values;
@@ -38,127 +44,63 @@ final class Formula_Variables {
 	 * @param int                                           $before_index Exclusive document-order boundary.
 	 */
 	public function __construct( array $descriptors, array $values, private int $before_index = PHP_INT_MAX ) {
-		$this->values     = $values;
-		$index            = self::descriptor_index( $descriptors );
-		$this->keys       = $index['keys'];
-		$this->all_labels = $index['labels'];
+		$this->values                          = $values;
+		list( $this->keys, $this->all_labels ) = self::descriptor_index( $descriptors );
 	}
 
-	/**
-	 * Prepare the immutable key and label maps for one descriptor sequence.
-	 *
-	 * @param array<int, array{key?: mixed, label?: mixed}> $descriptors Ordered field descriptors.
-	 * @return array{keys: array<string, array{key: string, label: string, index: int}>, labels: array<string, array<int, array{key: string, label: string, index: int}>>}
-	 */
-	private static function descriptor_index( array $descriptors ): array {
-		$identity = array();
-		foreach ( $descriptors as $descriptor ) {
-			$identity[] = array(
-				'key'   => is_string( $descriptor['key'] ?? null ) ? $descriptor['key'] : null,
-				'label' => is_string( $descriptor['label'] ?? null ) ? $descriptor['label'] : null,
-			);
-		}
-		$fingerprint = '';
-		foreach ( $identity as $descriptor ) {
-			foreach ( array( 'key', 'label' ) as $property ) {
-				$value        = $descriptor[ $property ];
-				$fingerprint .= is_string( $value ) ? 's' . strlen( $value ) . ':' . $value : 'n';
-			}
-		}
-		if ( array_key_exists( $fingerprint, self::$descriptor_indexes ) ) {
-			return self::$descriptor_indexes[ $fingerprint ];
-		}
-
-		$keys   = array();
-		$labels = array();
-		foreach ( $identity as $index => $descriptor ) {
-			$key = is_string( $descriptor['key'] ) ? self::trim_identifier( $descriptor['key'] ) : '';
-			if ( '' === $key ) {
-				continue;
-			}
-
-			$entry      = array(
-				'key'   => $key,
-				'label' => is_string( $descriptor['label'] ) ? $descriptor['label'] : '',
-				'index' => $index,
-			);
-			$folded_key = self::fold_identifier( $key );
-			if ( '' !== $folded_key && ! array_key_exists( $folded_key, $keys ) ) {
-				$keys[ $folded_key ] = $entry;
-			}
-
-			$folded_label = self::fold_identifier( $entry['label'] );
-			if ( '' === $folded_label ) {
-				continue;
-			}
-			$labels[ $folded_label ] ??= array();
-			$labels[ $folded_label ][] = $entry;
-		}
-
-		if ( count( self::$descriptor_indexes ) >= self::DESCRIPTOR_INDEX_LIMIT ) {
-			array_shift( self::$descriptor_indexes );
-		}
-		self::$descriptor_indexes[ $fingerprint ] = array(
-			'keys'   => $keys,
-			'labels' => $labels,
-		);
-
-		return self::$descriptor_indexes[ $fingerprint ];
-	}
-
-	/**
-	 * Build a resolver for an associative value map.
-	 *
-	 * @param array<string, mixed> $values Values.
-	 * @return self
-	 */
+	/** @param array<string, mixed> $values Values. */
 	public static function from_values( array $values ): self {
-		$descriptors = array();
-		foreach ( $values as $key => $_value ) {
-			$descriptors[] = array( 'key' => (string) $key );
+		$instance = new self( array(), $values );
+		if ( array() === $values ) {
+			return $instance;
 		}
-		return new self( $descriptors, $values );
+		$raw_keys = array_keys( $values );
+		$sig      = implode( "\0", $raw_keys );
+		if ( ! isset( self::$value_key_indexes[ $sig ] ) ) {
+			$keys = array();
+			foreach ( $raw_keys as $index => $raw ) {
+				$key    = self::trim_identifier( (string) $raw );
+				$folded = '' !== $key ? self::fold_identifier( $key ) : '';
+				if ( '' !== $folded && ! isset( $keys[ $folded ] ) ) {
+					$keys[ $folded ] = array( $key, $index );
+				}
+			}
+			if ( count( self::$value_key_indexes ) >= self::INDEX_LIMIT ) {
+				unset( self::$value_key_indexes[ array_key_first( self::$value_key_indexes ) ] );
+			}
+			self::$value_key_indexes[ $sig ] = $keys;
+		}
+		$instance->keys = self::$value_key_indexes[ $sig ];
+		return $instance;
 	}
 
-	/**
-	 * Resolve one identifier.
-	 *
-	 * @param string $identifier Authored key or label.
-	 * @return array{found: bool, key: string|null, value: mixed, error: string|null}
-	 */
+	/** @return array{found: bool, key: string|null, value: mixed, error: string|null} */
 	public function resolve( string $identifier ): array {
-		$folded = self::fold_identifier( $identifier );
+		$folded = isset( $this->keys[ $identifier ] ) ? $identifier : self::fold_identifier( $identifier );
 		if ( '' === $folded ) {
-			return $this->missing();
+			return self::MISSING;
 		}
-
-		if ( array_key_exists( $folded, $this->keys ) ) {
-			return $this->resolve_entry( $this->keys[ $folded ] );
+		if ( isset( $this->keys[ $folded ] ) ) {
+			return $this->entry_result( $this->keys[ $folded ] );
 		}
-
-		$all    = $this->all_labels[ $folded ] ?? array();
-		$scoped = array_values(
-			array_filter(
-				$all,
-				fn( array $entry ): bool => $entry['index'] < $this->before_index
-			)
-		);
-		if ( 1 === count( $scoped ) ) {
-			return $this->found( $scoped[0] );
+		$all = $this->all_labels[ $folded ] ?? array();
+		if ( array() === $all ) {
+			return self::MISSING;
 		}
-		if ( count( $scoped ) > 1 ) {
-			return $this->missing();
+		$matched = null;
+		foreach ( $all as $entry ) {
+			if ( $entry[1] >= $this->before_index ) {
+				continue;
+			}
+			if ( null !== $matched ) {
+				return self::MISSING;
+			}
+			$matched = $entry;
 		}
-
-		if ( 1 === count( $all ) ) {
-			return $this->out_of_scope( $all[0] );
-		}
-		return $this->missing();
+		return null !== $matched ? $this->entry_result( $matched ) : ( 1 === count( $all ) ? $this->entry_result( $all[0] ) : self::MISSING );
 	}
 
 	/**
-	 * Canonicalize authored dependency identifiers.
-	 *
 	 * @param array<int, string> $identifiers Identifiers.
 	 * @return array{keys: array<int, string>, errors: array<int, array{identifier: string, error: string|null}>}
 	 */
@@ -172,9 +114,7 @@ final class Formula_Variables {
 					'identifier' => $identifier,
 					'error'      => $resolved['error'],
 				);
-				continue;
-			}
-			if ( ! in_array( $resolved['key'], $keys, true ) ) {
+			} elseif ( ! in_array( $resolved['key'], $keys, true ) ) {
 				$keys[] = $resolved['key'];
 			}
 		}
@@ -184,75 +124,82 @@ final class Formula_Variables {
 		);
 	}
 
-	/**
-	 * Locale-neutral full case fold.
-	 *
-	 * @param mixed $value Candidate identifier.
-	 * @return string
-	 */
+	/** Locale-neutral full case fold. */
 	public static function fold_identifier( mixed $value ): string {
-		if ( ! is_string( $value ) ) {
+		$trimmed = is_string( $value ) ? self::trim_identifier( $value ) : '';
+		if ( '' === $trimmed ) {
 			return '';
 		}
-		return mb_convert_case( self::trim_identifier( $value ), MB_CASE_FOLD, 'UTF-8' );
+		return ctype_print( $trimmed ) ? strtolower( $trimmed ) : mb_convert_case( $trimmed, MB_CASE_FOLD, 'UTF-8' );
 	}
 
-	/**
-	 * Match ECMAScript String.trim's Unicode whitespace set.
-	 *
-	 * @param string $value Authored identifier or scalar text.
-	 * @return string
-	 */
+	/** Match ECMAScript String.trim's Unicode whitespace set. */
 	public static function trim_identifier( string $value ): string {
-		$trimmed = preg_replace(
-			'/^[\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]+|[\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]+$/u',
-			'',
-			$value
-		);
-		return is_string( $trimmed ) ? $trimmed : $value;
+		if ( '' === $value ) {
+			return '';
+		}
+		$trimmed = trim( $value, self::ASCII_WS );
+		if ( '' === $trimmed || ( ord( $trimmed[0] ) < 0x80 && ord( $trimmed[ strlen( $trimmed ) - 1 ] ) < 0x80 ) ) {
+			return $trimmed;
+		}
+		$unicode = preg_replace( '/^[' . self::UNICODE_WHITESPACE . ']+|[' . self::UNICODE_WHITESPACE . ']+$/u', '', $value );
+		return is_string( $unicode ) ? $unicode : $value;
 	}
 
 	/**
-	 * @param array{key: string, label: string, index: int} $entry Field descriptor.
+	 * @param array{0: string, 1: int} $entry Key and document index.
 	 * @return array{found: bool, key: string|null, value: mixed, error: string|null}
 	 */
-	private function resolve_entry( array $entry ): array {
-		return $entry['index'] < $this->before_index ? $this->found( $entry ) : $this->out_of_scope( $entry );
-	}
-
-	/**
-	 * @param array{key: string, label: string, index: int} $entry Field descriptor.
-	 * @return array{found: bool, key: string|null, value: mixed, error: string|null}
-	 */
-	private function found( array $entry ): array {
+	private function entry_result( array $entry ): array {
+		$in_scope = $entry[1] < $this->before_index;
 		return array(
-			'found' => true,
-			'key'   => $entry['key'],
-			'value' => array_key_exists( $entry['key'], $this->values ) ? $this->values[ $entry['key'] ] : '',
-			'error' => null,
+			'found' => $in_scope,
+			'key'   => $entry[0],
+			'value' => $in_scope ? ( $this->values[ $entry[0] ] ?? '' ) : null,
+			'error' => $in_scope ? null : ( $entry[1] === $this->before_index ? 'formula_self_reference' : 'formula_forward_reference' ),
 		);
 	}
 
 	/**
-	 * @param array{key: string, label: string, index: int} $entry Field descriptor.
-	 * @return array{found: bool, key: string|null, value: mixed, error: string|null}
+	 * @param array<int, array{key?: mixed, label?: mixed}> $descriptors Ordered field descriptors.
+	 * @return array{0: array<string, array{0: string, 1: int}>, 1: array<string, array<int, array{0: string, 1: int}>>}
 	 */
-	private function out_of_scope( array $entry ): array {
-		return $this->missing(
-			$entry['index'] === $this->before_index ? 'formula_self_reference' : 'formula_forward_reference',
-			$entry['key']
-		);
-	}
+	private static function descriptor_index( array $descriptors ): array {
+		if ( array() === $descriptors ) {
+			return array( array(), array() );
+		}
+		$fingerprint = '';
+		foreach ( $descriptors as $d ) {
+			$k            = is_string( $d['key'] ?? null ) ? $d['key'] : null;
+			$l            = is_string( $d['label'] ?? null ) ? $d['label'] : null;
+			$fingerprint .= ( null !== $k ? 's' . strlen( $k ) . ':' . $k : 'n' ) . ( null !== $l ? 's' . strlen( $l ) . ':' . $l : 'n' );
+		}
+		if ( isset( self::$descriptor_indexes[ $fingerprint ] ) ) {
+			return self::$descriptor_indexes[ $fingerprint ];
+		}
 
-	/**
-	 * @return array{found: bool, key: string|null, value: mixed, error: string|null}
-	 */
-	private function missing( string $error = 'formula_unknown_variable', ?string $key = null ): array {
-		return array(
-			'found' => false,
-			'key'   => $key,
-			'value' => null,
-			'error' => $error,
-		);
+		$keys   = array();
+		$labels = array();
+		$index  = 0;
+		foreach ( $descriptors as $d ) {
+			$key = is_string( $d['key'] ?? null ) ? self::trim_identifier( $d['key'] ) : '';
+			if ( '' !== $key ) {
+				$entry = array( $key, $index );
+				$fk    = self::fold_identifier( $key );
+				if ( '' !== $fk && ! isset( $keys[ $fk ] ) ) {
+					$keys[ $fk ] = $entry;
+				}
+				$fl = self::fold_identifier( is_string( $d['label'] ?? null ) ? $d['label'] : '' );
+				if ( '' !== $fl ) {
+					$labels[ $fl ][] = $entry;
+				}
+			}
+			++$index;
+		}
+		if ( count( self::$descriptor_indexes ) >= self::INDEX_LIMIT ) {
+			unset( self::$descriptor_indexes[ array_key_first( self::$descriptor_indexes ) ] );
+		}
+		self::$descriptor_indexes[ $fingerprint ] = array( $keys, $labels );
+		return self::$descriptor_indexes[ $fingerprint ];
 	}
 }

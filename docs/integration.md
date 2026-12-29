@@ -1,6 +1,6 @@
 # Integration
 
-Integrations consume PressWOW Forms through documented constants, content types, blocks, REST routes, Abilities, hooks, filters, action/validation interfaces, and frontend CSS contracts rather than resolving internal services from `PressWOW\Forms\Plugin`. All features are self-contained (`PressWOW Multi-Language`, `Polylang`, and `Akismet` are optional runtime integrations).
+Use the constants, hooks, REST endpoints, Abilities, actions and styling contracts below. PressWOW Multi-Language and Akismet are optional.
 
 ## Constants and Native Updates
 
@@ -8,17 +8,18 @@ Bootstrap defines `PWFORMS_VERSION`, `PWFORMS_FILE`, `PWFORMS_PATH`, `PWFORMS_UR
 
 ## Content Types and Post Meta
 
-- `pwforms_form`: private reusable form block post type (`wp/v2/pwforms_form`), translatable (`pll_get_post_types`, `pwmlang_supported_post_types`), no shortcodes. Meta (`show_in_rest: true`, `edit_post`): `_pwforms_redirect_url`, `_pwforms_recipient_email`, `_pwforms_email_subject`, `_pwforms_label_position` (`left|top|inside`), `_pwforms_from_name`, `_pwforms_reply_to_field`, `_pwforms_actions` (max 20 envelopes `{ id, type, requirement?, settings }`), plus integration-managed `_pwforms_pwmlang_language_map`.
+- `pwforms_form` is a private, revision-enabled document exposed at `wp/v2/pwforms_form`. It supports `pwmlang_supported_post_types`. Users with `edit_post` can save `_pwforms_redirect_url`, `_pwforms_label_position` (`left|top|inside`) and `_pwforms_actions` (up to 20 ordered envelopes with `id`, `type`, optional `requirement` and `settings`). The integration manages `_pwforms_pwmlang_language_map`.
+- New forms without action metadata persist one Email action with a UUID and the admin email address. Imports, revisions, autosaves and updates skip seeding. An explicitly empty list stays empty.
 - `pwforms_submission`: private draft/submission post type (never translatable, no revisions). Administrative REST endpoint `wp/v2/pwforms_submission` grants list/read/delete only to `manage_options` and rejects all creates/updates with `403 rest_submission_immutable`. Standard meta writes are denied (`auth_callback => __return_false`).
-  - REST-readable `_pwforms_*` meta: `_pwforms_form_id`, `_pwforms_source_id`, `_pwforms_embed_key` (stores immutable embed UUID), `_pwforms_page_url` (canonical permalink; empty for fragments without public URLs), `_pwforms_source_url` (browser-reported, explicitly untrusted), `_pwforms_page_title`, `_pwforms_payload`, `_pwforms_labels`, `_pwforms_email_sent`, `_pwforms_email_error`, `_pwforms_submitted_at`, `_pwforms_action_results`, `_pwforms_started_at`, `_pwforms_current_page`.
+  - REST-readable `_pwforms_*` meta: `_pwforms_form_id`, `_pwforms_source_id`, `_pwforms_embed_key` (stores immutable embed UUID), `_pwforms_page_url` (canonical permalink; empty for fragments without public URLs), `_pwforms_source_url` (browser-reported, explicitly untrusted), `_pwforms_page_title`, `_pwforms_payload`, `_pwforms_labels`, `_pwforms_submitted_at`, `_pwforms_action_results`, `_pwforms_started_at`, `_pwforms_current_page`.
   - Server-only protected meta (`show_in_rest: false`): `_pwforms_final_payload`, `_pwforms_final_labels`, `_pwforms_client_id`, `_pwforms_locale`, `_pwforms_effective_settings`, `_pwforms_effective_settings_version`, `_pwforms_response_schema_snapshot`, `_pwforms_token`, `_pwforms_expires_at`, `_pwforms_retention_state`, `_pwforms_user_agent`, `_pwforms_ip_hash`, `_pwforms_attempt_id`, `_pwforms_payload_hash`, `_pwforms_lifecycle_state`, `_pwforms_public_response`, `_pwforms_page_history`, `_pwforms_touched_fields`.
 - Option `pwforms_settings` (`show_in_rest: false`) stores `akismet_enabled` and registered global action settings namespaces (`Action_Type::settings_definition()`); use registered contracts rather than reading options directly. `Settings_Repository::sanitize()` preserves previously stored unknown namespaces while ignoring unknown keys supplied in raw input.
 
 ## Blocks and Structural Persistence Contract
 
-Registered block names (all `apiVersion: 3`, zero shortcodes):
+Forms registers ten API version 3 blocks and provides no shortcodes.
 
-- `pwforms/form`, `pwforms/page`, `pwforms/textfield` (`text`, `email`, `tel`, `url`, `number`, `password`, `date`, `time`, `decimal`, `currency`), `pwforms/textarea`, `pwforms/single-checkbox`, `pwforms/multiple-checkboxes`, `pwforms/radio-buttons`, `pwforms/dropdown`, `pwforms/buttons`, `pwforms/button` (`submit|reset|next|previous`), and legacy `pwforms/submit-button` (compatibility only, hidden from inserter).
+- `pwforms/form`, `pwforms/page`, `pwforms/textfield` (`text`, `email`, `tel`, `url`, `number`, `password`, `date`, `time`, `decimal`, `currency`), `pwforms/textarea`, `pwforms/single-checkbox`, `pwforms/multiple-checkboxes`, `pwforms/radio-buttons`, `pwforms/dropdown`, `pwforms/buttons` and `pwforms/button` (`submit|reset|next|previous`).
 - Core variation `pwforms/form-columns` on `core/columns` adds `pwformsRole` and `pwformsLabelPosition` (`inherit|left|top|inside`). Core content/layout blocks allowed inside `pwforms/page` support `visibilityCondition`.
 
 Persistence and structural rules for external authors/REST writers:
@@ -29,7 +30,7 @@ Persistence and structural rules for external authors/REST writers:
 - `semanticPurpose` stores `""|inherit|none|name|email|organization|tel|url|message`; descriptors expose `semanticPurpose`, `semanticPurposeSource`, and `semanticPolicy`.
 - Copied blocks in Gutenberg are reconciled in one atomic transaction remapping internal `fieldKey`s, formulas, visibility conditions, and `validationRules` parameters (`field` / `formula` semantic types). Integrations extending `pwforms_validation_rule_definitions` must declare parameter semantic types accurately.
 - Rendered pagination buttons expose runtime `data-pwforms-action` and unavailability state (`disabled`, `aria-disabled="true"`, `data-pwforms-action-unavailable`: `no-next-page`, `no-previous-page`, `inactive-page`).
-- `pwforms/form` requires unique `embedId` UUID per placement for per-embed overrides (`embed_key` request arg is ignored); legacy embeds without `embedId` and non-overriding template-part or theme-injected embeds still resolve canonical host title and permalink provenance at form defaults. Changing `formId` must atomically clear `overrideLabelPosition`, `labelPosition`, `overrideRedirect`, `redirectUrl`, `overrideActions`, and `actions`. Rendered `<form>` always sets `aria-label` to the effective translated title.
+- `pwforms/form` requires unique `embedId` UUID per placement for per-embed overrides. Non-overriding template-part or theme-injected embeds still resolve canonical host title and permalink provenance at form defaults. Changing `formId` must atomically clear `overrideLabelPosition`, `labelPosition`, `overrideRedirect`, `redirectUrl`, `overrideActions`, and `actions`. Rendered `<form>` always sets `aria-label` to the effective translated title.
 
 ## REST API
 
@@ -48,7 +49,7 @@ All plugin routes live under `pwforms/v1`. Admin routes require capability + Wor
 
 Response and safety contracts:
 
-- **Terminal receipt**: Accepted, spam-rejected, and anonymous rate-limited (`>10` published submissions per `_pwforms_client_id` within 1h; `CF-Connecting-IP` > `X-Forwarded-For` > `X-Real-IP` > `REMOTE_ADDR`) terminal completions all return HTTP `200` with `{ success: true, confirmation: { redirect_url }, attempt_id? }` (plus top-level `redirect_url` on `/submissions`), omitting `submission_id` and any rejection marker.
+- Accepted, spam-rejected and rate-limited completions return HTTP 200 with `{ success: true, confirmation: { redirect_url }, attempt_id? }`. Read the redirect from `confirmation.redirect_url`. The receipt omits submission IDs and rejection indicators.
 - **Validation & Blocking Errors**: Return HTTP `400` (`pwforms_validation_failed` or `invalid_fields`) with `data.field_errors: { [fieldKey]: string[] }`. Decimal/Currency controls keep formatted display separate from canonical string transport. Failed blocking actions (such as `register_user`, where `Action_Type::is_blocking()` is true) project into this same `400` format without confirmation/redirect while retaining the stored record/audit.
 - **Attempt Idempotency**: Optional per-instance UUID v4 `attempt_id` retries identically (`409 pwforms_attempt_payload_conflict` or `pwforms_attempt_inconsistent` on mismatch/Trash).
 
@@ -60,11 +61,13 @@ Registered under category `presswow-forms` (`wp_abilities_api_categories_init` /
 | --- | --- | --- | --- |
 | `presswow-forms/list-forms` | `edit_posts`; `read_post` if `context_post_id > 0` | `{ context_post_id?, selected_form_id? }` | `{ forms: [{ id, title, translation_ids, is_fallback }] }`; `404 presswow_forms_context_not_found`. |
 | `presswow-forms/get-form-schema` | `edit_posts`; `edit_post` on `form_id` | `{ form_id (>= 1) }` | `{ form_id, title, status, fields: [{ key, block_name, label, input_type, required }] }` (no password defaults); `404 presswow_forms_form_not_found`, `422 presswow_forms_invalid_structure`. |
-| `presswow-forms/list-submissions` | `manage_options` | `{ form_id?, status? (any\|publish\|draft\|pending), limit? (1..100) }` | `{ submissions: [{ id, form_id, status, title, submitted_at, page_title, page_url, email_sent }] }` (no tokens/hashes/payloads); `404 presswow_forms_form_not_found`. |
+| `presswow-forms/list-submissions` | `manage_options` | `{ form_id?, status? (any\|publish\|draft), limit? (1..100) }` | `{ submissions: [{ id, form_id, status, title, submitted_at, page_title, page_url, email_sent }] }` (no tokens/hashes/payloads); `404 presswow_forms_form_not_found`. |
+
+`email_sent` is true when at least one Email entry in `_pwforms_action_results` succeeded. The default status filter is `publish`.
 
 ## Validation Rules and Schema
 
-`validationRules` is an ordered array of `{ id, type, parameters, messageMode, message }` (legacy `required`, `minLength`, `maxLength`, `minimumValue`, `maximumValue`, `pattern` block attributes are ignored).
+`validationRules` is an ordered array of `{ id, type, parameters, messageMode, message }`.
 
 - Max `20` rules per field (mandatory slots reserved first with deterministic IDs; malformed entries become fail-closed sentinels). Custom messages are plain text up to `500` Unicode code points.
 - Built-in optional rules: `required`, `minimum_length`, `maximum_length`, `minimum_value`, `maximum_value`, `minimum_date`, `maximum_date`, `minimum_time` (supports overnight bounds when `min > max`), `maximum_time`, `equals_field`, `custom_formula`, `wordpress_username_format`, `wordpress_username_available` (`serverOnly`), `wordpress_email_available` (`serverOnly`).
@@ -93,20 +96,22 @@ Registered under category `presswow-forms` (`wp_abilities_api_categories_init` /
 | `pwforms_submission_attempt_diagnostic` | Action | `$diagnostic` on bounded attempt failure/conflict. |
 | `pwforms_form_revision_restore_rejected` | Action | `\WP_Error $error, $post_id, $revision_id, $postarr`. |
 | `pwforms_draft_retention_ttl` | Filter | New draft TTL in seconds (default `604800` / 7 days, min `1`). |
-| `pwforms_draft_retention_legacy_grace` | Filter | One-time legacy grace in seconds (default `604800`, min `0`). |
-| `pwforms_draft_retention_batch_size` | Filter | Hourly migration/deletion batch size (default `50`, clamped `1..500`). |
+| `pwforms_draft_retention_batch_size` | Filter | Hourly deletion batch size (default `50`, clamped `1..500`). |
 | `pwforms_draft_retention_cleanup_enabled` | Filter | Boolean pause switch for cleanup (expiry enforcement stays active). |
 | `pwforms_draft_retention_completed` | Action | Counts-only `$report` (stored in option `pwforms_draft_retention_last_report`). |
-| `pwforms_draft_retention_quarantined` | Action | `$response_id, $reason` for uncertain legacy dates. |
 | `pwforms_store_abandonment_receipt` | Filter | `$store, $response_id` after permanent deletion (`false` disables replay receipt only). |
 
-WP-Cron events: `pwforms_cleanup_expired_drafts` (hourly) and `pwforms_cleanup_submission_client_ids` (daily). Privacy (`wp_privacy_personal_data_exporters` / `erasers`, key `presswow-forms`, batch size `20`) scans primary posts (`draft`, `pending`, `publish`, `private`, `trash`), matches exact emails recursively in payload projections, exports `post_content`, and replaces matches with `xxxxx@deleted` in both payloads and `post_content` while keeping posts and action audits intact.
+A response without a valid future `_pwforms_expires_at` cannot continue. Missing or invalid schema snapshots fail closed.
+
+WP-Cron events: `pwforms_cleanup_expired_drafts` (hourly) and `pwforms_cleanup_submission_client_ids` (daily). Privacy (`wp_privacy_personal_data_exporters` / `erasers`, key `presswow-forms`, batch size `20`) scans primary posts (`draft`, `publish`, `private`, `trash`), matches exact emails recursively in payload projections, exports `post_content`, and replaces matches with `xxxxx@deleted` in both payloads and `post_content` while keeping posts and action audits intact.
 
 ## Custom Action Types
 
-Extend abstract class `PressWOW\Forms\Services\Actions\Action_Type` (implementing `type()`, `sanitize()`, `run()`) and attach via `pwforms_action_types` before `init` priority `5`. Optional capability methods on `Action_Type` default to safe no-op/false values:
+Extend `PressWOW\Forms\Services\Actions\Action_Type`, implement `type()`, `sanitize()` and `run()`, and register the handler by slug through `pwforms_action_types` before `init` priority 5. `Action_Type_Registry` freezes the handler map at that priority. `Action_Planner` orders dependencies and `Action_Runner` enforces blocking failures.
 
-- Editor configuration (`definition()`): declares `label`, `description`, `icon`, `defaults`, `controls` (`text`, `textarea`, `number`, `toggle`, `select`, `field`, `output_name`, `key_value`), and `outputs` (max 200-char name, 100k scalar / 100 list items). `Action_Resolver` and `Action_Output_Validator` accept any JSON-safe scalar/list strings including strings matching PHP callable names, while rejecting closures, objects, and resources.
+Handlers receive an `Action_Context` with `Submission_Details` and return an `Action_Result`. The completion hook receives `Action_Results`. Only implementations of `Sensitive_Action_Type` receive a scoped `Sensitive_Action_Context`. The runner keeps submitted fields and accepted outputs in order using `Field_Bag`.
+
+- Editor configuration (`definition()`): declares `label`, `description`, `icon`, `defaults`, `controls` (`text`, `textarea`, `number`, `toggle`, `select`, `field`, `output_name`, `key_value`), and `outputs` (max 200-char name, 100k scalar / 100 list items). `Action_Definition_Validator` accepts any JSON-safe scalar/list strings including strings matching PHP callable names, while rejecting closures, objects, and resources.
 - Global settings (`settings_definition()`, `sanitize_settings()`, `settings_configured()`): stores global secrets under `pwforms_settings['actions'][$type]`.
 - `Sensitive_Action_Type` interface: explicitly declares Password field references (`sensitive_field_references()`) and runs via `run_sensitive($config, $safe_context, $scoped_sensitive_context)` without leaking Passwords into logs/hooks/meta.
 - Blocking failures (`is_blocking()`, `blocking_error()`): halts subsequent actions on failure and emits bounded field/summary validation errors (`400`, no redirect).
@@ -120,11 +125,13 @@ Syntax supports `=expression`, multi-segment `(=expression)`, and plain `%Field%
 
 ## Frontend CSS and Theming
 
+WordPress registers and enqueues `pwforms-frontend` as a native ES module using `wp_register_script_module()` and `wp_enqueue_script_module()`. It reads `restUrl`, `nonce`, `tokenHeader` and `i18n` from `script_module_data_pwforms-frontend` and has no `@wordpress/*` runtime dependencies.
+
 Stylesheet handle `pwforms-frontend` adapts its CSS dependencies to WordPress asset mode (`wp-block-buttons`/`wp-block-button` or `wp-block-library`). Labels/legends inherit theme typography, controls receive `:where()` zero-specificity fallbacks, and Core Button markup (`.wp-block-buttons`, `.wp-block-button__link`, `.wp-element-button`) carries zero plugin visual button styles.
 
 Stable classes: `.pwforms-form`, `.pwforms-form__content`, `.pwforms-form__message`, `.pwforms-form__validation-message`, `.pwforms-field`, `.pwforms-field__label`, `.pwforms-field__label--screen-reader`, `.pwforms-field__control`, `.pwforms-field__choices`, `.pwforms-field__choice`, `.pwforms-field__error`, `.pwforms-field__required`, `.pwforms-submit__button` (`.is-busy`), `.pwforms-form__progress`, `.pwforms-form__page-badge`, `.pwforms-form-columns`. Form label position adds `.pwforms-form--label-{left,top,inside}` (`left` collapses below `782px`); Form Columns overrides via `.pwforms-form-columns--label-{left,top,inside}`.
 
-41 custom properties declared on `.pwforms-form, .pwforms-field-editor`:
+The following 40 custom properties apply to `.pwforms-form` and `.pwforms-field-editor`.
 
 | Token | Default | Purpose |
 | --- | --- | --- |
@@ -142,8 +149,7 @@ Stable classes: `.pwforms-form`, `.pwforms-form__content`, `.pwforms-form__messa
 | `--pwforms-control-min-height` | `2.75rem` | Input and select min height |
 | `--pwforms-textarea-min-height` | `7rem` | Textarea min height |
 | `--pwforms-placeholder-color` | `#6b7280` | Placeholder color |
-| `--pwforms-control-focus` | `var(--pwforms-accent)` | Legacy focus color alias |
-| `--pwforms-focus-color` | `var(--pwforms-control-focus)` | Focus border and outline color |
+| `--pwforms-focus-color` | `var(--pwforms-accent)` | Focus border and outline color |
 | `--pwforms-focus-width` | `2px` | Focus outline width |
 | `--pwforms-focus-offset` | `2px` | Focus outline offset |
 | `--pwforms-focus-ring` | `0 0 0 3px color-mix(in srgb, var(--pwforms-accent) 28%, transparent)` | Focus ring shadow |
@@ -164,6 +170,10 @@ Stable classes: `.pwforms-form`, `.pwforms-form__content`, `.pwforms-form__messa
 
 ## Optional Multilingual Providers
 
-Forms selects one provider at `plugins_loaded` `PHP_INT_MAX`: PressWOW Multi-Language, then Polylang, then neutral fallback. Linked forms resolve the published translation matching host language, then current provider language, else fall back to the saved ID. Picker queries return `translationIds` (`[]` when integrated or off) and fallback items with `isFallback: true`. Integrated Multi-Language renders one localized form via `pwmlang_get_projected_post_content()` under scoped authorization (`pwmlang_can_read_projected_post_content`); off mode leaves raw content and picker visibility untouched. Polylang copies form settings once at translation creation and allows later divergence; submissions are never translatable.
+At the end of `plugins_loaded`, `Multilingual_Facade` selects PressWOW Multi-Language when available and a neutral provider otherwise. Submissions remain untranslated.
+
+- Linked mode prefers a published translation in the host language, then the current language, then the saved form. Picker rows expose `translationIds` and mark fallback items with `isFallback: true`. Linked forms synchronize redirect URL, label position and actions.
+- Integrated mode projects localized content from one form with `pwmlang_get_projected_post_content()` and scoped `pwmlang_can_read_projected_post_content` authorization.
+- Off mode preserves raw content and picker visibility. Integrated and off modes return empty translation ID lists.
 
 For notification emails across REST submissions, public form renders capture WordPress's active `get_locale()` in the signed `generation_token` (stored privately on `_pwforms_locale`). `Email_Action` and `Email_Service` compose and send notifications under that captured locale via `switch_to_locale()` (or scoped locale filters plus domain reload when no core language pack is installed) regardless of which multilingual provider set the frontend page locale, so localized textdomains and date formats apply consistently while always restoring the ambient locale afterward.

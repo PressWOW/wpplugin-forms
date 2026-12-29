@@ -1,9 +1,3 @@
-/**
- * Reusable-form embed identity transaction tests.
- *
- * @package
- */
-
 const {
 	embedIdentityTransaction,
 	flattenFormEmbeds,
@@ -11,23 +5,22 @@ const {
 	reconcileEmbedIdentities,
 } = require( '../../src/js/editor/blocks/embed-identities' );
 
-const uuid = ( suffix ) =>
-	`00000000-0000-4000-8000-${ String( suffix ).padStart( 12, '0' ) }`;
+const uuid = ( n ) =>
+	`00000000-0000-4000-8000-${ String( n ).padStart( 12, '0' ) }`;
 
-const embed = ( clientId, embedId, formId = 7 ) => ( {
+const embed = ( clientId, embedId, extra = {} ) => ( {
 	name: 'pwforms/form',
 	clientId,
 	attributes: {
-		formId,
+		formId: 7,
 		...( embedId === undefined ? {} : { embedId } ),
+		...extra,
 	},
 	innerBlocks: [],
 } );
 
-const embedWithActions = ( clientId, embedId, actionId ) => ( {
-	...embed( clientId, embedId ),
-	attributes: {
-		...embed( clientId, embedId ).attributes,
+const withAction = ( clientId, embedId, actionId ) =>
+	embed( clientId, embedId, {
 		overrideActions: true,
 		actions: [
 			{
@@ -36,8 +29,7 @@ const embedWithActions = ( clientId, embedId, actionId ) => ( {
 				settings: { dependency: { actionId } },
 			},
 		],
-	},
-} );
+	} );
 
 const group = ( clientId, innerBlocks ) => ( {
 	name: 'core/group',
@@ -47,30 +39,27 @@ const group = ( clientId, innerBlocks ) => ( {
 } );
 
 describe( 'form embed identity reconciliation', () => {
-	it( 'recognizes canonical UUID v4 identities only', () => {
-		expect( isEmbedId( uuid( 1 ) ) ).toBe( true );
-		expect( isEmbedId( uuid( 1 ).toUpperCase() ) ).toBe( true );
-		expect( isEmbedId( 'not-an-identity' ) ).toBe( false );
-		expect( isEmbedId( '00000000-0000-3000-8000-000000000001' ) ).toBe(
-			false
-		);
+	it.each( [
+		[ uuid( 1 ), true ],
+		[ uuid( 1 ).toUpperCase(), true ],
+		[ 'not-an-identity', false ],
+		[ '00000000-0000-3000-8000-000000000001', false ],
+	] )( 'validates canonical UUID v4 identity %s -> %s', ( value, valid ) => {
+		expect( isEmbedId( value ) ).toBe( valid );
 	} );
 
-	it( 'flattens nested and reusable-container placements in document order', () => {
-		const blocks = [
+	it( 'flattens nested placements and migrates legacy/malformed IDs in document order', () => {
+		const nested = [
 			embed( 'a', uuid( 1 ) ),
 			group( 'outer', [
 				embed( 'b', uuid( 2 ) ),
 				group( 'inner', [ embed( 'c', uuid( 3 ) ) ] ),
 			] ),
 		];
-
 		expect(
-			flattenFormEmbeds( blocks ).map( ( block ) => block.clientId )
+			flattenFormEmbeds( nested ).map( ( b ) => b.clientId )
 		).toEqual( [ 'a', 'b', 'c' ] );
-	} );
 
-	it( 'migrates legacy and malformed identities in deterministic document order', () => {
 		const ids = [ uuid( 10 ), uuid( 11 ) ];
 		expect(
 			reconcileEmbedIdentities(
@@ -87,42 +76,51 @@ describe( 'form embed identity reconciliation', () => {
 		] );
 	} );
 
-	it( 'preserves immutable identities across reorder and insertion', () => {
+	it( 'preserves identities across reorder/insert and preserves prior owners on duplicates', () => {
 		const before = [ embed( 'a', uuid( 1 ) ), embed( 'b', uuid( 2 ) ) ];
-		const after = [
-			embed( 'inserted', uuid( 3 ) ),
-			embed( 'b', uuid( 2 ) ),
-			embed( 'a', uuid( 1 ) ),
-		];
-
-		expect( reconcileEmbedIdentities( after, before ) ).toEqual( [] );
-	} );
-
-	it( 'regenerates a duplicate while preserving the prior owner', () => {
-		const before = [ embed( 'source', uuid( 1 ) ) ];
-		const after = [
-			embed( 'copy', uuid( 1 ) ),
-			embed( 'source', uuid( 1 ) ),
-		];
+		expect(
+			reconcileEmbedIdentities(
+				[ embed( 'ins', uuid( 3 ) ), before[ 1 ], before[ 0 ] ],
+				before
+			)
+		).toEqual( [] );
 
 		expect(
-			reconcileEmbedIdentities( after, before, () => uuid( 2 ) )
+			reconcileEmbedIdentities(
+				[ embed( 'copy', uuid( 1 ) ), embed( 'source', uuid( 1 ) ) ],
+				[ embed( 'source', uuid( 1 ) ) ],
+				() => uuid( 2 )
+			)
 		).toEqual( [
 			{ clientId: 'copy', attributes: { embedId: uuid( 2 ) } },
+		] );
+
+		expect(
+			reconcileEmbedIdentities(
+				[
+					embed( 'old-copy', uuid( 1 ) ),
+					embed( 'source', uuid( 1 ) ),
+				],
+				[
+					embed( 'source', uuid( 1 ) ),
+					embed( 'old-copy', uuid( 1 ) ),
+				],
+				() => uuid( 2 )
+			)
+		).toEqual( [
+			{ clientId: 'old-copy', attributes: { embedId: uuid( 2 ) } },
 		] );
 	} );
 
 	it( 'regenerates copied action identities and typed references atomically', () => {
-		const actionId = uuid( 20 );
-		const before = [ embedWithActions( 'source', uuid( 1 ), actionId ) ];
-		const after = [
-			...before,
-			embedWithActions( 'copy', uuid( 1 ), actionId ),
-		];
-		const generated = [ uuid( 2 ), uuid( 21 ) ];
-
+		const before = [ withAction( 'source', uuid( 1 ), uuid( 20 ) ) ];
+		const ids = [ uuid( 2 ), uuid( 21 ) ];
 		expect(
-			reconcileEmbedIdentities( after, before, () => generated.shift() )
+			reconcileEmbedIdentities(
+				[ ...before, withAction( 'copy', uuid( 1 ), uuid( 20 ) ) ],
+				before,
+				() => ids.shift()
+			)
 		).toEqual( [
 			{
 				clientId: 'copy',
@@ -132,9 +130,7 @@ describe( 'form embed identity reconciliation', () => {
 						{
 							id: uuid( 21 ),
 							type: 'fixture',
-							settings: {
-								dependency: { actionId: uuid( 21 ) },
-							},
+							settings: { dependency: { actionId: uuid( 21 ) } },
 						},
 					],
 				},
@@ -142,72 +138,53 @@ describe( 'form embed identity reconciliation', () => {
 		] );
 	} );
 
-	it( 'keeps the original prior owner when corrupt duplicates are reordered', () => {
+	it( 'regenerates forest-wide copies, retries colliding factories, and builds one transaction', () => {
 		const before = [
-			embed( 'source', uuid( 1 ) ),
-			embed( 'old-copy', uuid( 1 ) ),
-		];
-		const after = [
-			embed( 'old-copy', uuid( 1 ) ),
-			embed( 'source', uuid( 1 ) ),
-		];
-
-		expect(
-			reconcileEmbedIdentities( after, before, () => uuid( 2 ) )
-		).toEqual( [
-			{ clientId: 'old-copy', attributes: { embedId: uuid( 2 ) } },
-		] );
-	} );
-
-	it( 'regenerates every copied placement in one forest-wide ordered patch set', () => {
-		const before = [
-			group( 'source-group', [
-				embed( 'source-a', uuid( 1 ) ),
-				embed( 'source-b', uuid( 2 ) ),
+			group( 'src', [
+				embed( 'src-a', uuid( 1 ) ),
+				embed( 'src-b', uuid( 2 ) ),
 			] ),
 		];
-		const after = [
-			...before,
-			group( 'copy-group', [
-				embed( 'copy-a', uuid( 1 ) ),
-				embed( 'copy-b', uuid( 2 ) ),
-			] ),
-		];
-		const ids = [ uuid( 3 ), uuid( 4 ) ];
-
+		const copyIds = [ uuid( 3 ), uuid( 4 ) ];
 		expect(
-			reconcileEmbedIdentities( after, before, () => ids.shift() )
+			reconcileEmbedIdentities(
+				[
+					...before,
+					group( 'copy', [
+						embed( 'copy-a', uuid( 1 ) ),
+						embed( 'copy-b', uuid( 2 ) ),
+					] ),
+				],
+				before,
+				() => copyIds.shift()
+			)
 		).toEqual( [
 			{ clientId: 'copy-a', attributes: { embedId: uuid( 3 ) } },
 			{ clientId: 'copy-b', attributes: { embedId: uuid( 4 ) } },
 		] );
-	} );
 
-	it( 'retries colliding factories without disturbing existing identities', () => {
-		const ids = [ uuid( 1 ), 'invalid', uuid( 2 ) ];
+		const retryIds = [ uuid( 1 ), 'invalid', uuid( 2 ) ];
 		expect(
 			reconcileEmbedIdentities(
-				[ embed( 'source', uuid( 1 ) ), embed( 'legacy' ) ],
+				[ embed( 'src', uuid( 1 ) ), embed( 'legacy' ) ],
 				[],
-				() => ids.shift()
+				() => retryIds.shift()
 			)
 		).toEqual( [
 			{ clientId: 'legacy', attributes: { embedId: uuid( 2 ) } },
 		] );
-	} );
 
-	it( 'produces one unique-by-block Gutenberg transaction', () => {
-		const ids = [ uuid( 1 ), uuid( 2 ) ];
-		const transaction = embedIdentityTransaction(
-			[ embed( 'legacy-a' ), embed( 'legacy-b' ) ],
-			[],
-			() => ids.shift()
-		);
-
-		expect( transaction.clientIds ).toEqual( [ 'legacy-a', 'legacy-b' ] );
-		expect( transaction.attributes ).toEqual( {
-			'legacy-a': { embedId: uuid( 1 ) },
-			'legacy-b': { embedId: uuid( 2 ) },
+		const txIds = [ uuid( 1 ), uuid( 2 ) ];
+		expect(
+			embedIdentityTransaction( [ embed( 'a' ), embed( 'b' ) ], [], () =>
+				txIds.shift()
+			)
+		).toEqual( {
+			clientIds: [ 'a', 'b' ],
+			attributes: {
+				a: { embedId: uuid( 1 ) },
+				b: { embedId: uuid( 2 ) },
+			},
 		} );
 	} );
 } );

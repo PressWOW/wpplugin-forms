@@ -9,33 +9,12 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Services\Visibility;
 
-/**
- * Builds ordered visibility descriptors and an annotated rendering tree.
- */
+use PressWOW\Forms\Services\Formulas\Formula_Source_Catalog;
+
+/** Builds ordered visibility descriptors and an annotated rendering tree. */
 final class Visibility_Schema {
 
-	private const FIELD_BLOCKS = array(
-		'pwforms/textfield',
-		'pwforms/textarea',
-		'pwforms/single-checkbox',
-		'pwforms/multiple-checkboxes',
-		'pwforms/radio-buttons',
-		'pwforms/dropdown',
-	);
-
-	private const CORE_BLOCKS = array(
-		'core/paragraph',
-		'core/heading',
-		'core/image',
-		'core/list',
-		'core/list-item',
-		'core/quote',
-		'core/separator',
-		'core/spacer',
-		'core/columns',
-		'core/column',
-		'core/group',
-	);
+	private const CORE_BLOCKS = array( 'core/paragraph', 'core/heading', 'core/image', 'core/list', 'core/list-item', 'core/quote', 'core/separator', 'core/spacer', 'core/columns', 'core/column', 'core/group' );
 
 	/** @var array<int, mixed> */
 	private array $blocks;
@@ -53,13 +32,10 @@ final class Visibility_Schema {
 	private array $resolved_field_keys;
 
 	private int $field_boundary = 0;
-
-	private int $page_index = 0;
+	private int $page_index     = 0;
 
 	/**
-	 * Build a schema from a tree whose field keys have already been resolved.
-	 *
-	 * @param array<int, mixed>                                      $blocks Parsed blocks.
+	 * @param array<int, mixed>                                     $blocks          Parsed blocks.
 	 * @param array<string, array<string, mixed>>|array<int, mixed> $resolved_fields Ordered resolved schema or keys.
 	 */
 	public function __construct( array $blocks, array $resolved_fields = array() ) {
@@ -69,20 +45,12 @@ final class Visibility_Schema {
 		$this->blocks              = $this->walk( $blocks );
 	}
 
-	/**
-	 * Return a copy of the annotated tree used only for rendering.
-	 *
-	 * @return array<int, mixed>
-	 */
+	/** @return array<int, mixed> */
 	public function blocks(): array {
 		return $this->blocks;
 	}
 
-	/**
-	 * Return ordered condition descriptors.
-	 *
-	 * @return array<int, array<string, mixed>>
-	 */
+	/** @return array<int, array<string, mixed>> */
 	public function descriptors(): array {
 		return $this->descriptors;
 	}
@@ -98,11 +66,8 @@ final class Visibility_Schema {
 	}
 
 	/**
-	 * Walk a sibling list in depth-first document order.
-	 *
-	 * @param array<int, mixed>  $blocks       Parsed blocks.
-	 * @param string             $parent_path  Parent document path.
-	 * @param array<int, string> $ancestors   Condition-bearing ancestor IDs.
+	 * @param array<int, mixed>  $blocks    Parsed blocks.
+	 * @param array<int, string> $ancestors Condition-bearing ancestor IDs.
 	 * @return array<int, mixed>
 	 */
 	private function walk( array $blocks, string $parent_path = '', array $ancestors = array(), ?int $page_context = null ): array {
@@ -110,53 +75,46 @@ final class Visibility_Schema {
 			if ( ! is_array( $block ) ) {
 				continue;
 			}
-
-			$name           = (string) ( $block['blockName'] ?? '' );
-			$path           = '' === $parent_path ? (string) $index : $parent_path . '.' . $index;
-			$attr           = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-			$had_runtime_id = array_key_exists( 'pwformsConditionId', $attr );
-			unset( $attr['pwformsConditionId'] );
-			if ( $had_runtime_id ) {
+			$name = (string) ( $block['blockName'] ?? '' );
+			$path = '' === $parent_path ? (string) $index : $parent_path . '.' . $index;
+			$attr = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+			if ( array_key_exists( 'pwformsConditionId', $attr ) ) {
+				unset( $attr['pwformsConditionId'] );
 				$blocks[ $index ]['attrs'] = $attr;
 			}
+
 			$is_page      = 'pwforms/page' === $name;
 			$current_page = $is_page ? $this->page_index++ : $page_context;
+			$page_key     = '';
 			if ( $is_page ) {
 				$attr['pageIndex']         = $current_page;
 				$blocks[ $index ]['attrs'] = $attr;
+				$page_key                  = sanitize_key( (string) ( $attr['pageKey'] ?? '' ) );
+				$page_key                  = '' !== $page_key ? $page_key : 'page-' . (string) $current_page;
 			}
-			$is_field    = in_array( $name, self::FIELD_BLOCKS, true );
-			$is_eligible = $is_page || $is_field || in_array( $name, self::CORE_BLOCKS, true );
+
+			$is_field    = Formula_Source_Catalog::is_field_block( $name );
+			$field_key   = $is_field ? ( $this->resolved_field_keys[ $this->field_boundary ] ?? (string) ( $attr['fieldKey'] ?? '' ) ) : '';
 			$source      = is_string( $attr['visibilityCondition'] ?? null ) ? $attr['visibilityCondition'] : '';
-			$child_chain = $ancestors;
-			$own_id      = null;
+			$child_chain = array_values( $ancestors );
 
-			if ( $is_eligible && '' !== $source ) {
-				$id     = $this->condition_id( $path, $name );
-				$own_id = $id;
-
+			if ( '' !== $source && ( $is_page || $is_field || in_array( $name, self::CORE_BLOCKS, true ) ) ) {
+				$id         = 'pwforms-condition-' . str_replace( '.', '-', $path ) . '-' . str_replace( '/', '-', $name );
 				$descriptor = array(
 					'id'            => $id,
 					'source'        => $source,
 					'blockName'     => $name,
 					'path'          => $path,
 					'fieldBoundary' => $this->field_boundary,
-					'ancestorIds'   => array_values( $ancestors ),
+					'ancestorIds'   => $child_chain,
 				);
-
 				if ( $is_field ) {
-					$descriptor['fieldKey'] = $this->resolved_field_keys[ $this->field_boundary ] ?? (string) ( $attr['fieldKey'] ?? '' );
+					$descriptor['fieldKey'] = $field_key;
 				}
-
 				if ( $is_page ) {
-					$page_key = sanitize_key( (string) ( $attr['pageKey'] ?? '' ) );
-					if ( '' === $page_key ) {
-						$page_key = 'page-' . (string) $current_page;
-					}
 					$descriptor['pageIndex'] = $current_page;
 					$descriptor['pageKey']   = $page_key;
 				}
-
 				$this->descriptors[]        = $descriptor;
 				$attr['pwformsConditionId'] = $id;
 				$blocks[ $index ]['attrs']  = $attr;
@@ -164,54 +122,28 @@ final class Visibility_Schema {
 			}
 
 			if ( $is_page ) {
-				$page_key = sanitize_key( (string) ( $attr['pageKey'] ?? '' ) );
-				if ( '' === $page_key ) {
-					$page_key = 'page-' . (string) $current_page;
-				}
 				$this->pages[] = array(
 					'index'        => $current_page,
 					'key'          => $page_key,
 					'path'         => $path,
-					'conditionIds' => array_values( null === $own_id ? $ancestors : array_merge( $ancestors, array( $own_id ) ) ),
+					'conditionIds' => $child_chain,
 				);
 			}
-
 			if ( $is_field ) {
-				$field_key = $this->resolved_field_keys[ $this->field_boundary ] ?? (string) ( $attr['fieldKey'] ?? '' );
-
 				$this->fields[] = array(
 					'key'          => $field_key,
 					'position'     => $this->field_boundary,
 					'path'         => $path,
 					'pageIndex'    => $current_page,
-					'conditionIds' => array_values( null === $own_id ? $ancestors : array_merge( $ancestors, array( $own_id ) ) ),
+					'conditionIds' => $child_chain,
 				);
-			}
-
-			// A field itself is at the current exclusive boundary. Its descendants,
-			// if malformed saved content supplies any, occur after that field.
-			if ( $is_field ) {
 				++$this->field_boundary;
 			}
 
-			$inner = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
-			if ( array() !== $inner ) {
-				$blocks[ $index ]['innerBlocks'] = $this->walk(
-					$inner,
-					$path,
-					$child_chain,
-					$current_page
-				);
+			if ( is_array( $block['innerBlocks'] ?? null ) && array() !== $block['innerBlocks'] ) {
+				$blocks[ $index ]['innerBlocks'] = $this->walk( $block['innerBlocks'], $path, $child_chain, $current_page );
 			}
 		}
-
 		return $blocks;
-	}
-
-	/**
-	 * Derive a stable, HTML-safe runtime ID from document position and name.
-	 */
-	private function condition_id( string $path, string $name ): string {
-		return 'pwforms-condition-' . str_replace( '.', '-', $path ) . '-' . str_replace( '/', '-', $name );
 	}
 }

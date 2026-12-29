@@ -14,15 +14,19 @@ import {
 	TextareaControl,
 	ToggleControl,
 } from '@wordpress/components';
-import { Fragment, useRef } from '@wordpress/element';
+import { useRef } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 
-import { FormulaTextControl } from '../formulas/FormulaTextControl';
+import { HStack, VStack } from '../compat/experimental-components';
 import {
 	conditionFormulaDiagnostics,
 	formulaChoices,
 } from '../formulas/field-formulas';
+import { FormulaTextControl } from '../formulas/FormulaTextControl';
+import { iconChevronDown, iconChevronUp, iconPlus, iconTrash } from '../icons';
+import { isActionControlVisible } from './action-control-visibility';
 import {
+	actionOutputChoices,
 	availableFieldsForAction,
 	canAddAction,
 	isSensitiveActionControl,
@@ -33,209 +37,212 @@ import {
 	removeAt,
 	sensitiveFieldsForActionControl,
 } from './actions-model';
-import { iconChevronDown, iconChevronUp, iconPlus, iconTrash } from '../icons';
-import { HStack, VStack } from '../compat/experimental-components';
-import { isActionControlVisible } from './action-control-visibility';
 
 const MAX_ACTIONS = 20;
-const actionLabel = ( action, definition ) =>
-	definition?.label || action.type || __( 'Unknown', 'presswow-forms' );
 
-const actionGroupLabel = ( action, definition, index, count ) =>
-	sprintf(
-		/* translators: 1: action label, 2: position, 3: total actions. */
-		__( '%1$s action %2$d of %3$d', 'presswow-forms' ),
-		actionLabel( action, definition ),
-		index + 1,
-		count
+const REQUIREMENT_MESSAGES = {
+	formula_syntax_error: __(
+		'Enter a valid condition that begins with =.',
+		'presswow-forms'
+	),
+	formula_invalid_source: __(
+		'This condition contains unsupported characters.',
+		'presswow-forms'
+	),
+	formula_source_too_long: __(
+		'This condition is too long. Shorten it and try again.',
+		'presswow-forms'
+	),
+	formula_unknown_function: __(
+		'This condition uses an unsupported function.',
+		'presswow-forms'
+	),
+};
+
+const deferFocus = ( getEl ) => window.setTimeout( () => getEl()?.focus(), 0 );
+
+const focusAfterRemove = ( index, remaining, getEl, fallbackRef ) =>
+	deferFocus( () =>
+		remaining
+			? getEl( Math.min( index, remaining - 1 ) )
+			: fallbackRef.current
 	);
 
-const requirementDiagnostics = ( source, choices ) =>
-	! source
-		? []
-		: conditionFormulaDiagnostics(
-				source,
-				Array.isArray( choices ) ? choices : [],
-				Array.isArray( choices ) ? choices.length : 0
-			).map( ( diagnostic ) => {
-				if ( diagnostic.code === 'formula_unknown_variable' ) {
-					return {
-						...diagnostic,
-						message: sprintf(
+const actionLabel = ( action, def ) =>
+	def?.label || action.type || __( 'Unknown', 'presswow-forms' );
+
+const requirementDiagnostics = ( source, choices ) => {
+	if ( ! source ) {
+		return [];
+	}
+	const list = Array.isArray( choices ) ? choices : [];
+	return conditionFormulaDiagnostics( source, list, list.length ).map(
+		( d ) => ( {
+			...d,
+			message:
+				d.code === 'formula_unknown_variable'
+					? sprintf(
 							/* translators: %s: item label. */
 							__(
 								'No available field matches “%s”.',
 								'presswow-forms'
 							),
-							diagnostic.identifier || ''
-						),
-					};
-				}
-				const messages = {
-					formula_syntax_error: __(
-						'Enter a valid condition that begins with =.',
-						'presswow-forms'
-					),
-					formula_invalid_source: __(
-						'This condition contains unsupported characters.',
-						'presswow-forms'
-					),
-					formula_source_too_long: __(
-						'This condition is too long. Shorten it and try again.',
-						'presswow-forms'
-					),
-					formula_unknown_function: __(
-						'This condition uses an unsupported function.',
-						'presswow-forms'
-					),
-				};
-				return {
-					...diagnostic,
-					message:
-						messages[ diagnostic.code ] ||
+							d.identifier || ''
+						)
+					: REQUIREMENT_MESSAGES[ d.code ] ||
 						__(
 							'Check this condition for errors.',
 							'presswow-forms'
 						),
-				};
-			} );
+		} )
+	);
+};
 
 const fieldOptions = ( choices, inputTypes ) => {
 	const allowed = Array.isArray( inputTypes ) ? inputTypes : [];
-	return [
-		{ label: __( '— None —', 'presswow-forms' ), value: '' },
-		...( Array.isArray( choices ) ? choices : [] )
-			.filter(
-				( choice ) =>
-					choice?.source !== 'details' &&
-					typeof choice?.value === 'string' &&
-					( allowed.length === 0 ||
-						allowed.includes(
-							choice.source === 'action'
-								? choice.outputType || 'string'
-								: choice.inputType || ''
-						) )
+	const out = [ { label: __( '— None —', 'presswow-forms' ), value: '' } ];
+	for ( const c of Array.isArray( choices ) ? choices : [] ) {
+		if ( c?.source === 'details' || typeof c?.value !== 'string' ) {
+			continue;
+		}
+		const type =
+			c.source === 'action'
+				? c.outputType || 'string'
+				: c.inputType || '';
+		if ( allowed.length && ! allowed.includes( type ) ) {
+			continue;
+		}
+		out.push( {
+			label:
+				c.source === 'action'
+					? sprintf(
+							/* translators: 1: output name, 2: source action. */
+							__( '%1$s — from %2$s', 'presswow-forms' ),
+							c.label,
+							c.actionLabel
+						)
+					: c.label,
+			value: c.value,
+		} );
+	}
+	return out;
+};
+
+const passwordFieldChoices = ( fields, action, control ) =>
+	action?.type === 'register_user' &&
+	control?.key === 'passwordField' &&
+	control?.type === 'field' &&
+	Array.isArray( control.inputTypes ) &&
+	control.inputTypes.includes( 'password' )
+		? formulaChoices(
+				( Array.isArray( fields ) ? fields : [] ).filter(
+					( f ) => f?.inputType === 'password'
+				),
+				[],
+				{ includePasswords: true }
 			)
-			.map( ( choice ) => ( {
-				label:
-					choice.source === 'action'
-						? sprintf(
-								/* translators: 1: output name, 2: source action. */
-								__( '%1$s — from %2$s', 'presswow-forms' ),
-								choice.label,
-								choice.actionLabel
-							)
-						: choice.label,
-				value: choice.value,
-			} ) ),
-	];
-};
+		: [];
 
-const passwordFieldMappingChoices = ( fields, action, control ) => {
+const handleNumberChange = ( next, onChange ) => {
 	if (
-		action?.type !== 'register_user' ||
-		control?.key !== 'passwordField' ||
-		control?.type !== 'field' ||
-		! Array.isArray( control.inputTypes ) ||
-		! control.inputTypes.includes( 'password' )
+		next === null ||
+		next === undefined ||
+		( typeof next === 'string' && ! next.trim() )
 	) {
-		return [];
+		onChange( '' );
+	} else if ( Number.isFinite( Number( next ) ) ) {
+		onChange( Number( next ) );
 	}
-
-	return formulaChoices(
-		( Array.isArray( fields ) ? fields : [] ).filter(
-			( field ) => field?.inputType === 'password'
-		),
-		[],
-		{ includePasswords: true }
-	);
 };
 
-const KeyValueKeyControl = ( {
-	control,
-	row,
-	rowIndex,
-	onChange,
-	choices,
-} ) => {
-	const label = sprintf(
-		/* translators: 1: setting label, 2: row number. */
-		__( '%1$s key %2$d', 'presswow-forms' ),
-		control.label,
-		rowIndex + 1
-	);
-
-	if ( Array.isArray( control.keyOptions ) ) {
-		return (
-			<SelectControl
-				label={ label }
-				value={ row?.key || '' }
-				onChange={ onChange }
-				options={ control.keyOptions }
-			/>
-		);
-	}
-
-	if ( control.keyPlaceholders ) {
-		return (
-			<FormulaTextControl
-				component={ TextControl }
-				label={ label }
-				value={ row?.key || '' }
-				onChange={ onChange }
-				choices={ choices }
-			/>
-		);
-	}
-
-	return (
-		<TextControl
-			label={ label }
-			value={ row?.key || '' }
-			onChange={ onChange }
+const ItemOrderButtons = ( {
+	className,
+	justify,
+	reorderable = true,
+	index,
+	count,
+	labels: [ upLabel, downLabel, removeLabel ],
+	removeClassName,
+	onMove,
+	onRemove,
+} ) => (
+	<HStack
+		className={ className }
+		spacing={ 1 }
+		justify={ justify }
+		expanded={ false }
+	>
+		{ reorderable && (
+			<>
+				<Button
+					icon={ iconChevronUp }
+					size="small"
+					label={ upLabel }
+					disabled={ index === 0 }
+					onClick={ () => onMove( index - 1 ) }
+				/>
+				<Button
+					icon={ iconChevronDown }
+					size="small"
+					label={ downLabel }
+					disabled={ index === count - 1 }
+					onClick={ () => onMove( index + 1 ) }
+				/>
+			</>
+		) }
+		<Button
+			className={ removeClassName }
+			icon={ iconTrash }
+			size="small"
+			isDestructive
+			label={ removeLabel }
+			onClick={ onRemove }
 		/>
+	</HStack>
+);
+
+const TextOrFormula = ( {
+	component: Component = TextControl,
+	placeholders,
+	formulas,
+	choices,
+	value,
+	...props
+} ) =>
+	placeholders || formulas ? (
+		<FormulaTextControl
+			component={ Component }
+			allowFormulas={ formulas === true }
+			choices={ choices }
+			value={ value }
+			{ ...props }
+		/>
+	) : (
+		<Component value={ value ?? '' } { ...props } />
 	);
-};
 
 const KeyValueControl = ( { control, value, onChange, choices } ) => {
 	const rows = Array.isArray( value ) ? value : [];
 	const rowRefs = useRef( [] );
-	const addButtonRef = useRef();
-	const focusRow = ( rowIndex ) => {
-		window.setTimeout( () => {
-			rowRefs.current[ rowIndex ]
-				?.querySelector( 'input, textarea, button' )
-				?.focus();
-		}, 0 );
-	};
-	const updateRow = ( rowIndex, key, nextValue ) =>
+	const addRef = useRef();
+	const rowInput = ( i ) =>
+		rowRefs.current[ i ]?.querySelector( 'input, textarea, button' );
+
+	const updateRow = ( idx, key, val ) =>
 		onChange(
-			rows.map( ( row, index ) =>
-				index === rowIndex ? { ...row, [ key ]: nextValue } : row
-			)
+			rows.map( ( r, i ) => ( i === idx ? { ...r, [ key ]: val } : r ) )
 		);
 	const moveRow = ( from, to ) => {
-		if ( to < 0 || to >= rows.length ) {
-			return;
+		const next = moveAction( rows, from, to );
+		if ( next !== rows ) {
+			onChange( next );
+			deferFocus( () => rowInput( to ) );
 		}
-		const next = [ ...rows ];
-		const [ moved ] = next.splice( from, 1 );
-		next.splice( to, 0, moved );
-		onChange( next );
-		focusRow( to );
 	};
-	const removeRow = ( rowIndex ) => {
-		const next = rows.filter( ( ignored, index ) => index !== rowIndex );
+	const removeRow = ( idx ) => {
+		const next = removeAt( rows, idx );
 		onChange( next );
-		window.setTimeout( () => {
-			if ( next.length ) {
-				rowRefs.current[ Math.min( rowIndex, next.length - 1 ) ]
-					?.querySelector( 'input, textarea, button' )
-					?.focus();
-			} else {
-				addButtonRef.current?.focus();
-			}
-		}, 0 );
+		focusAfterRemove( idx, next.length, rowInput, addRef );
 	};
 
 	return (
@@ -243,118 +250,95 @@ const KeyValueControl = ( { control, value, onChange, choices } ) => {
 			<legend>{ control.label }</legend>
 			{ control.help && <p>{ control.help }</p> }
 			<VStack spacing={ 3 }>
-				{ rows.map( ( row, rowIndex ) => (
-					<div
-						key={ rowIndex }
-						className="pwforms-actions__key-value-row"
-						ref={ ( node ) => {
-							rowRefs.current[ rowIndex ] = node;
-						} }
-					>
-						<KeyValueKeyControl
-							control={ control }
-							row={ row }
-							rowIndex={ rowIndex }
-							onChange={ ( next ) =>
-								updateRow( rowIndex, 'key', next )
-							}
-							choices={ choices }
-						/>
-						{ control.valuePlaceholders || control.formulas ? (
-							<FormulaTextControl
-								component={ TextControl }
-								label={ sprintf(
-									/* translators: 1: setting label, 2: row number. */
-									__( '%1$s value %2$d', 'presswow-forms' ),
-									control.label,
-									rowIndex + 1
-								) }
-								allowFormulas={ control.formulas === true }
+				{ rows.map( ( row, i ) => {
+					const pos = i + 1;
+					const keyLabel = sprintf(
+						/* translators: 1: setting label, 2: row number. */
+						__( '%1$s key %2$d', 'presswow-forms' ),
+						control.label,
+						pos
+					);
+					const valLabel = sprintf(
+						/* translators: 1: setting label, 2: row number. */
+						__( '%1$s value %2$d', 'presswow-forms' ),
+						control.label,
+						pos
+					);
+					const onKey = ( v ) => updateRow( i, 'key', v );
+					return (
+						<div
+							key={ i }
+							className="pwforms-actions__key-value-row"
+							ref={ ( n ) => {
+								rowRefs.current[ i ] = n;
+							} }
+						>
+							{ Array.isArray( control.keyOptions ) ? (
+								<SelectControl
+									label={ keyLabel }
+									value={ row?.key || '' }
+									onChange={ onKey }
+									options={ control.keyOptions }
+								/>
+							) : (
+								<TextOrFormula
+									label={ keyLabel }
+									value={ row?.key || '' }
+									onChange={ onKey }
+									placeholders={ control.keyPlaceholders }
+									choices={ choices }
+								/>
+							) }
+							<TextOrFormula
+								label={ valLabel }
 								value={ row?.value || '' }
-								onChange={ ( next ) =>
-									updateRow( rowIndex, 'value', next )
-								}
+								onChange={ ( v ) => updateRow( i, 'value', v ) }
+								placeholders={ control.valuePlaceholders }
+								formulas={ control.formulas }
 								choices={ choices }
 							/>
-						) : (
-							<TextControl
-								label={ sprintf(
-									/* translators: 1: setting label, 2: row number. */
-									__( '%1$s value %2$d', 'presswow-forms' ),
-									control.label,
-									rowIndex + 1
-								) }
-								value={ row?.value || '' }
-								onChange={ ( next ) =>
-									updateRow( rowIndex, 'value', next )
-								}
-							/>
-						) }
-						<HStack
-							className="pwforms-actions__key-value-controls"
-							spacing={ 1 }
-							expanded={ false }
-						>
-							{ control.reorderable && (
-								<>
-									<Button
-										icon={ iconChevronUp }
-										size="small"
-										label={ sprintf(
-											/* translators: 1: setting label, 2: row number. */
-											__(
-												'Move %1$s row %2$d up',
-												'presswow-forms'
-											),
-											control.label,
-											rowIndex + 1
-										) }
-										disabled={ rowIndex === 0 }
-										onClick={ () =>
-											moveRow( rowIndex, rowIndex - 1 )
-										}
-									/>
-									<Button
-										icon={ iconChevronDown }
-										size="small"
-										label={ sprintf(
-											/* translators: 1: setting label, 2: row number. */
-											__(
-												'Move %1$s row %2$d down',
-												'presswow-forms'
-											),
-											control.label,
-											rowIndex + 1
-										) }
-										disabled={
-											rowIndex === rows.length - 1
-										}
-										onClick={ () =>
-											moveRow( rowIndex, rowIndex + 1 )
-										}
-									/>
-								</>
-							) }
-							<Button
-								icon={ iconTrash }
-								size="small"
-								isDestructive
-								label={ sprintf(
-									/* translators: 1: setting label, 2: row number. */
-									__(
-										'Remove %1$s row %2$d',
-										'presswow-forms'
+							<ItemOrderButtons
+								className="pwforms-actions__key-value-controls"
+								reorderable={ !! control.reorderable }
+								index={ i }
+								count={ rows.length }
+								labels={ [
+									sprintf(
+										/* translators: 1: setting label, 2: row number. */
+										__(
+											'Move %1$s row %2$d up',
+											'presswow-forms'
+										),
+										control.label,
+										pos
 									),
-									control.label,
-									rowIndex + 1
-								) }
-								onClick={ () => removeRow( rowIndex ) }
+									sprintf(
+										/* translators: 1: setting label, 2: row number. */
+										__(
+											'Move %1$s row %2$d down',
+											'presswow-forms'
+										),
+										control.label,
+										pos
+									),
+									sprintf(
+										/* translators: 1: setting label, 2: row number. */
+										__(
+											'Remove %1$s row %2$d',
+											'presswow-forms'
+										),
+										control.label,
+										pos
+									),
+								] }
+								onMove={ ( to ) => moveRow( i, to ) }
+								onRemove={ () => removeRow( i ) }
 							/>
-						</HStack>
-					</div>
-				) ) }
+						</div>
+					);
+				} ) }
 				<Button
-					ref={ addButtonRef }
+					ref={ addRef }
 					variant="secondary"
 					icon={ iconPlus }
 					label={ sprintf(
@@ -384,97 +368,44 @@ const KeyValueControl = ( { control, value, onChange, choices } ) => {
 };
 
 const SettingsControl = ( { control, value, onChange, choices } ) => {
-	const shared = {
+	const base = {
 		label: control.label,
 		help: control.help,
 		value: value ?? '',
 		onChange,
 	};
+	const { type } = control;
 
-	if ( control.type === 'text' || control.type === 'textarea' ) {
-		const Component =
-			control.type === 'textarea' ? TextareaControl : TextControl;
-		return control.placeholders || control.formulas ? (
-			<FormulaTextControl
-				component={ Component }
-				label={ control.label }
-				help={ control.help }
-				allowFormulas={ control.formulas === true }
+	if ( type === 'text' || type === 'textarea' ) {
+		return (
+			<TextOrFormula
+				component={
+					type === 'textarea' ? TextareaControl : TextControl
+				}
+				{ ...base }
 				value={ value }
-				onChange={ onChange }
+				placeholders={ control.placeholders }
+				formulas={ control.formulas }
 				choices={ choices }
 			/>
-		) : (
-			<Component { ...shared } />
 		);
 	}
-	if ( control.type === 'number' ) {
-		const onNumberChange = ( next ) => {
-			if (
-				next === null ||
-				next === undefined ||
-				( typeof next === 'string' && next.trim() === '' )
-			) {
-				onChange( '' );
-				return;
-			}
-			const numeric = Number( next );
-			if ( Number.isFinite( numeric ) ) {
-				onChange( numeric );
-			}
-		};
+	if ( type === 'number' ) {
 		return (
 			<TextControl
-				{ ...shared }
-				onChange={ onNumberChange }
+				{ ...base }
 				type="number"
 				min={ control.min }
 				max={ control.max }
 				step={ control.step }
+				onChange={ ( v ) => handleNumberChange( v, onChange ) }
 			/>
 		);
 	}
-	if ( control.type === 'toggle' ) {
-		return (
-			<ToggleControl
-				label={ control.label }
-				help={ control.help }
-				checked={ !! value }
-				onChange={ onChange }
-			/>
-		);
-	}
-	if ( control.type === 'select' ) {
-		const options = control.options || [];
-		const onSelectChange = ( next ) => {
-			const selected = options.find(
-				( option ) => option.value === next
-			);
-			if ( selected?.disabled === true && next !== ( value ?? '' ) ) {
-				return;
-			}
-			onChange( next );
-		};
-		return (
-			<SelectControl
-				{ ...shared }
-				onChange={ onSelectChange }
-				options={ options }
-			/>
-		);
-	}
-	if ( control.type === 'field' ) {
-		return (
-			<SelectControl
-				{ ...shared }
-				options={ fieldOptions( choices, control.inputTypes ) }
-			/>
-		);
-	}
-	if ( control.type === 'output_name' ) {
+	if ( type === 'output_name' ) {
 		return (
 			<TextControl
-				{ ...shared }
+				{ ...base }
 				help={
 					control.help ||
 					__(
@@ -485,7 +416,39 @@ const SettingsControl = ( { control, value, onChange, choices } ) => {
 			/>
 		);
 	}
-	if ( control.type === 'key_value' ) {
+	if ( type === 'toggle' ) {
+		return (
+			<ToggleControl
+				label={ control.label }
+				help={ control.help }
+				checked={ !! value }
+				onChange={ onChange }
+			/>
+		);
+	}
+	if ( type === 'select' || type === 'field' ) {
+		const options =
+			type === 'field'
+				? fieldOptions( choices, control.inputTypes )
+				: control.options || [];
+		return (
+			<SelectControl
+				{ ...base }
+				options={ options }
+				onChange={ ( next ) => {
+					if (
+						type === 'field' ||
+						next === ( value ?? '' ) ||
+						options.find( ( o ) => o.value === next )?.disabled !==
+							true
+					) {
+						onChange( next );
+					}
+				} }
+			/>
+		);
+	}
+	if ( type === 'key_value' ) {
 		return (
 			<KeyValueControl
 				control={ control }
@@ -495,7 +458,6 @@ const SettingsControl = ( { control, value, onChange, choices } ) => {
 			/>
 		);
 	}
-
 	return null;
 };
 
@@ -512,11 +474,56 @@ const ActionCard = ( {
 	onRemove,
 	cardRef,
 } ) => {
-	const groupLabel = actionGroupLabel( action, definition, index, count );
+	const label = actionLabel( action, definition );
+	const groupLabel = sprintf(
+		/* translators: 1: action label, 2: position, 3: total actions. */
+		__( '%1$s action %2$d of %3$d', 'presswow-forms' ),
+		label,
+		index + 1,
+		count
+	);
 	const settings = action.settings || {};
-	const requirementChoices = (
-		Array.isArray( choices ) ? choices : []
-	).filter( ( choice ) => choice?.source !== 'details' );
+	const req = action.requirement || '';
+	const reqChoices = ( Array.isArray( choices ) ? choices : [] ).filter(
+		( c ) => c?.source !== 'details'
+	);
+
+	const renderControl = ( control ) => {
+		const sensitive = isSensitiveActionControl( action, control );
+		const extra = sensitive
+			? sensitiveFieldsForActionControl( fields, action, control )
+			: passwordFieldChoices( fields, action, control );
+		const el = (
+			<SettingsControl
+				key={ control.key }
+				control={ control }
+				value={ settings[ control.key ] }
+				onChange={ ( v ) => onPatch( { [ control.key ]: v } ) }
+				choices={ extra.length ? [ ...choices, ...extra ] : choices }
+			/>
+		);
+		return sensitive ? (
+			<div
+				className="pwforms-actions__sensitive-control"
+				key={ control.key }
+			>
+				<div className="pwforms-actions__sensitive-meta">
+					<strong className="pwforms-actions__sensitive-badge">
+						{ __( 'Sensitive', 'presswow-forms' ) }
+					</strong>
+					<p>
+						{ __(
+							'Inserted Password values are sent to this action. Use only a destination you trust.',
+							'presswow-forms'
+						) }
+					</p>
+				</div>
+				{ el }
+			</div>
+		) : (
+			el
+		);
+	};
 
 	return (
 		<div
@@ -534,7 +541,7 @@ const ActionCard = ( {
 			>
 				<div className="pwforms-actions__identity">
 					{ definition?.icon && <Icon icon={ definition.icon } /> }
-					<strong>{ actionLabel( action, definition ) }</strong>
+					<strong>{ label }</strong>
 					<span className="pwforms-actions__position">
 						{ sprintf(
 							/* translators: 1: action position, 2: total actions. */
@@ -544,48 +551,32 @@ const ActionCard = ( {
 						) }
 					</span>
 				</div>
-				<HStack
+				<ItemOrderButtons
 					className="pwforms-actions__controls"
-					spacing={ 1 }
 					justify="flex-end"
-					expanded={ false }
-				>
-					<Button
-						icon={ iconChevronUp }
-						size="small"
-						label={ sprintf(
+					index={ index }
+					count={ count }
+					labels={ [
+						sprintf(
 							/* translators: %s: item label. */
 							__( 'Move %s up', 'presswow-forms' ),
 							groupLabel
-						) }
-						disabled={ index === 0 }
-						onClick={ () => onMove( index - 1 ) }
-					/>
-					<Button
-						icon={ iconChevronDown }
-						size="small"
-						label={ sprintf(
+						),
+						sprintf(
 							/* translators: %s: item label. */
 							__( 'Move %s down', 'presswow-forms' ),
 							groupLabel
-						) }
-						disabled={ index === count - 1 }
-						onClick={ () => onMove( index + 1 ) }
-					/>
-					<Button
-						className="pwforms-actions__remove"
-						icon={ iconTrash }
-						size="small"
-						isDestructive
-						label={ sprintf(
+						),
+						sprintf(
 							/* translators: %s: item label. */
 							__( 'Remove %s', 'presswow-forms' ),
 							groupLabel
-						) }
-						disabled={ count === 1 }
-						onClick={ onRemove }
-					/>
-				</HStack>
+						),
+					] }
+					removeClassName="pwforms-actions__remove"
+					onMove={ onMove }
+					onRemove={ onRemove }
+				/>
 			</HStack>
 
 			<div className="pwforms-actions__requirement">
@@ -596,13 +587,10 @@ const ActionCard = ( {
 						'presswow-forms'
 					) }
 					mode="condition"
-					value={ action.requirement || '' }
+					value={ req }
 					onChange={ onRequirementChange }
-					choices={ requirementChoices }
-					diagnostics={ requirementDiagnostics(
-						action.requirement || '',
-						requirementChoices
-					) }
+					choices={ reqChoices }
+					diagnostics={ requirementDiagnostics( req, reqChoices ) }
 				/>
 			</div>
 
@@ -635,67 +623,10 @@ const ActionCard = ( {
 						</p>
 					) }
 					{ ( definition.controls || [] )
-						.filter( ( control ) =>
-							isActionControlVisible( control, settings )
+						.filter( ( c ) =>
+							isActionControlVisible( c, settings )
 						)
-						.map( ( control ) => {
-							const sensitive = isSensitiveActionControl(
-								action,
-								control
-							);
-							const passwordMappings =
-								passwordFieldMappingChoices(
-									fields,
-									action,
-									control
-								);
-							const controlChoices = sensitive
-								? [
-										...choices,
-										...sensitiveFieldsForActionControl(
-											fields,
-											action,
-											control
-										),
-									]
-								: [ ...choices, ...passwordMappings ];
-							const controlElement = (
-								<SettingsControl
-									control={ control }
-									value={ settings[ control.key ] }
-									onChange={ ( next ) =>
-										onPatch( { [ control.key ]: next } )
-									}
-									choices={ controlChoices }
-								/>
-							);
-							return sensitive ? (
-								<div
-									className="pwforms-actions__sensitive-control"
-									key={ control.key }
-								>
-									<div className="pwforms-actions__sensitive-meta">
-										<strong className="pwforms-actions__sensitive-badge">
-											{ __(
-												'Sensitive',
-												'presswow-forms'
-											) }
-										</strong>
-										<p>
-											{ __(
-												'Inserted Password values are sent to this action. Use only a destination you trust.',
-												'presswow-forms'
-											) }
-										</p>
-									</div>
-									{ controlElement }
-								</div>
-							) : (
-								<Fragment key={ control.key }>
-									{ controlElement }
-								</Fragment>
-							);
-						} ) }
+						.map( renderControl ) }
 				</VStack>
 			) : (
 				<div className="pwforms-actions__unavailable">
@@ -722,77 +653,72 @@ const ActionsSection = ( {
 	fields = [],
 } ) => {
 	const list = Array.isArray( value ) ? value : [];
-	const latestListRef = useRef( list );
-	latestListRef.current = list;
+	const latestRef = useRef( list );
+	latestRef.current = list;
 	const cardRefs = useRef( [] );
-	const addButtonRef = useRef();
+	const addRef = useRef();
 	const definitions = Object.entries( actionTypes ).filter(
-		( [ type, definition ] ) =>
-			definition?.type === type && canAddAction( type, definition, list )
+		( [ type, def ] ) =>
+			def?.type === type && canAddAction( type, def, list )
 	);
 
-	const move = ( action, definition, index, to ) => {
-		onChange( moveAction( list, index, to ) );
-		speak(
+	const commit = ( next, message, focusTarget ) => {
+		onChange( next );
+		speak( message, 'assertive' );
+		focusTarget();
+	};
+	const move = ( action, def, index, to ) =>
+		commit(
+			moveAction( list, index, to ),
 			sprintf(
 				/* translators: 1: action label, 2: new position, 3: total actions. */
 				__(
 					'%1$s action moved to position %2$d of %3$d.',
 					'presswow-forms'
 				),
-				actionLabel( action, definition ),
+				actionLabel( action, def ),
 				to + 1,
 				list.length
 			),
-			'assertive'
+			() => deferFocus( () => cardRefs.current[ to ] )
 		);
-		window.setTimeout( () => cardRefs.current[ to ]?.focus(), 0 );
-	};
-	const remove = ( action, definition, index ) => {
+	const remove = ( action, def, index ) => {
 		const next = removeAt( list, index );
-		onChange( next );
-		speak(
+		commit(
+			next,
 			sprintf(
 				/* translators: %s: item label. */
 				__( '%s action removed.', 'presswow-forms' ),
-				actionLabel( action, definition )
+				actionLabel( action, def )
 			),
-			'assertive'
+			() =>
+				focusAfterRemove(
+					index,
+					next.length,
+					( i ) => cardRefs.current[ i ],
+					addRef
+				)
 		);
-		window.setTimeout( () => {
-			if ( next.length ) {
-				cardRefs.current[ Math.min( index, next.length - 1 ) ]?.focus();
-			} else {
-				addButtonRef.current?.focus();
-			}
-		}, 0 );
 	};
-	const add = ( type, definition ) => {
-		const latestList = latestListRef.current;
-		if ( latestList.length >= MAX_ACTIONS ) {
+	const add = ( type, def ) => {
+		const cur = latestRef.current;
+		if ( cur.length >= MAX_ACTIONS || ! canAddAction( type, def, cur ) ) {
 			return;
 		}
-		if ( ! canAddAction( type, definition, latestList ) ) {
-			return;
-		}
-		const next = [
-			...latestList,
-			newAction( type, definition, latestList ),
-		];
-		onChange( next );
-		speak(
+		const next = [ ...cur, newAction( type, def, cur ) ];
+		commit(
+			next,
 			sprintf(
 				/* translators: %s: item label. */
 				__( '%s action added.', 'presswow-forms' ),
-				definition.label || type
+				def.label || type
 			),
-			'assertive'
-		);
-		window.setTimeout(
-			() => cardRefs.current[ next.length - 1 ]?.focus(),
-			0
+			() => deferFocus( () => cardRefs.current[ next.length - 1 ] )
 		);
 	};
+
+	const baseChoices = availableFieldsForAction( fields, [], actionTypes, 0 );
+	const precedingOutputs = [];
 
 	return (
 		<VStack spacing={ 4 } className="pwforms-actions">
@@ -802,57 +728,46 @@ const ActionsSection = ( {
 					icon={ iconPlus }
 					label={ __( 'Add action', 'presswow-forms' ) }
 					toggleProps={ {
-						ref: addButtonRef,
+						ref: addRef,
 						variant: 'secondary',
 						disabled: list.length >= MAX_ACTIONS,
 						__next40pxDefaultSize: true,
 					} }
-					controls={ definitions.map( ( [ type, definition ] ) => ( {
-						title: definition.label,
-						icon: definition.icon,
-						onClick: () => add( type, definition ),
+					controls={ definitions.map( ( [ type, def ] ) => ( {
+						title: def.label,
+						icon: def.icon,
+						onClick: () => add( type, def ),
 					} ) ) }
 				/>
 			</div>
 			<div className="pwforms-actions__list">
 				{ list.map( ( action, index ) => {
-					const definition = actionTypes[ action.type ];
+					const def = actionTypes[ action.type ];
+					const choices = precedingOutputs.length
+						? [ ...baseChoices, ...precedingOutputs ]
+						: baseChoices;
+					precedingOutputs.push(
+						...actionOutputChoices( action, def, index )
+					);
 					return (
 						<ActionCard
 							key={ action.id }
 							action={ action }
-							definition={ definition }
+							definition={ def }
 							index={ index }
 							count={ list.length }
 							fields={ fields }
-							choices={ availableFieldsForAction(
-								fields,
-								list,
-								actionTypes,
-								index
-							) }
-							onPatch={ ( patch ) =>
-								onChange(
-									patchSettingsAt( list, index, patch )
-								)
+							choices={ choices }
+							onPatch={ ( p ) =>
+								onChange( patchSettingsAt( list, index, p ) )
 							}
-							onRequirementChange={ ( requirement ) =>
-								onChange(
-									patchRequirementAt(
-										list,
-										index,
-										requirement
-									)
-								)
+							onRequirementChange={ ( r ) =>
+								onChange( patchRequirementAt( list, index, r ) )
 							}
-							onMove={ ( to ) =>
-								move( action, definition, index, to )
-							}
-							onRemove={ () =>
-								remove( action, definition, index )
-							}
-							cardRef={ ( node ) => {
-								cardRefs.current[ index ] = node;
+							onMove={ ( to ) => move( action, def, index, to ) }
+							onRemove={ () => remove( action, def, index ) }
+							cardRef={ ( n ) => {
+								cardRefs.current[ index ] = n;
 							} }
 						/>
 					);

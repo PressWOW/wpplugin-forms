@@ -58,12 +58,8 @@
 	--pwforms-textarea-min-height: 7rem;
 	--pwforms-placeholder-color: #6b7280;
 
-	/* Focus ring — a clear, keyboard-visible accent halo on every control.
-	 * `--pwforms-control-focus` is kept as a back-compat alias for the prior
-	 * public focus token; `--pwforms-focus-color` reads it so an existing theme
-	 * override of either continues to work. */
-	--pwforms-control-focus: var(--pwforms-accent);
-	--pwforms-focus-color: var(--pwforms-control-focus);
+	/* Focus ring — a clear, keyboard-visible accent halo on every control. */
+	--pwforms-focus-color: var(--pwforms-accent);
 	--pwforms-focus-width: 2px;
 	--pwforms-focus-offset: 2px;
 

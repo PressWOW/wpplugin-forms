@@ -1,6 +1,6 @@
 import { newFieldSemanticPurposePatches } from '../../src/js/editor/fields/semantic-purpose-initialization';
 
-const field = ( clientId, name = 'pwforms/textfield', purpose ) => ( {
+const f = ( clientId, name = 'pwforms/textfield', purpose ) => ( {
 	clientId,
 	name,
 	attributes: purpose === undefined ? {} : { semanticPurpose: purpose },
@@ -9,7 +9,7 @@ const field = ( clientId, name = 'pwforms/textfield', purpose ) => ( {
 
 describe( 'semantic purpose authoring boundary', () => {
 	it( 'never rewrites missing purpose during persisted document hydration', () => {
-		const legacy = [ field( 'legacy' ) ];
+		const legacy = [ f( 'legacy' ) ];
 		expect( newFieldSemanticPurposePatches( legacy, [], false ) ).toEqual(
 			[]
 		);
@@ -22,18 +22,15 @@ describe( 'semantic purpose authoring boundary', () => {
 		expect(
 			newFieldSemanticPurposePatches(
 				[
-					field( 'old' ),
-					field( 'email' ),
-					field( 'textarea', 'pwforms/textarea' ),
+					f( 'old' ),
+					f( 'email' ),
+					f( 'textarea', 'pwforms/textarea' ),
 				],
-				[ field( 'old' ) ],
+				[ f( 'old' ) ],
 				true
 			)
 		).toEqual( [
-			{
-				clientId: 'email',
-				attributes: { semanticPurpose: 'inherit' },
-			},
+			{ clientId: 'email', attributes: { semanticPurpose: 'inherit' } },
 			{
 				clientId: 'textarea',
 				attributes: { semanticPurpose: 'inherit' },
@@ -44,7 +41,7 @@ describe( 'semantic purpose authoring boundary', () => {
 	it( 'preserves explicit purpose on newly inserted fields', () => {
 		expect(
 			newFieldSemanticPurposePatches(
-				[ field( 'authored', 'pwforms/textfield', 'name' ) ],
+				[ f( 'authored', 'pwforms/textfield', 'name' ) ],
 				[],
 				true
 			)
@@ -52,16 +49,12 @@ describe( 'semantic purpose authoring boundary', () => {
 	} );
 
 	it( 'never re-patches a previously seen legacy field restored via Undo', () => {
-		const knownClientIds = new Set( [ 'legacy-email' ] );
 		expect(
 			newFieldSemanticPurposePatches(
-				[
-					field( 'legacy-email', 'pwforms/textfield' ),
-					field( 'fresh-field', 'pwforms/textfield' ),
-				],
-				[ field( 'transformed-textarea', 'pwforms/textarea' ) ],
+				[ f( 'legacy-email' ), f( 'fresh-field' ) ],
+				[ f( 'transformed-textarea', 'pwforms/textarea' ) ],
 				true,
-				knownClientIds
+				new Set( [ 'legacy-email' ] )
 			)
 		).toEqual( [
 			{

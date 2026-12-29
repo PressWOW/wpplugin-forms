@@ -9,14 +9,13 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\PostTypes;
 
+use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\Services\Choice_Option_Persistence_Validator;
 use PressWOW\Forms\Services\Form_Document_Structure_Validator;
 use PressWOW\Forms\Services\Form_Revision_Restore_Guard;
 use PressWOW\Forms\Services\Formulas\Formula_Persistence_Validator;
 
-/**
- * Registers reusable form templates.
- */
+/** Registers reusable form templates. */
 final class Form_Post_Type {
 
 	public const POST_TYPE = 'pwforms_form';
@@ -28,13 +27,9 @@ final class Form_Post_Type {
 		private Form_Revision_Restore_Guard $revision_restore_guard = new Form_Revision_Restore_Guard()
 	) {}
 
-	/**
-	 * Register WordPress hooks.
-	 *
-	 * @return void
-	 */
 	public function register_hooks(): void {
 		add_action( 'init', array( self::class, 'register_post_type' ) );
+		add_action( 'save_post_' . self::POST_TYPE, array( self::class, 'seed_default_actions' ), 10, 3 );
 		add_action( 'load-revision.php', array( $this->revision_restore_guard, 'guard_admin_restore' ) );
 		add_filter( 'wp_insert_post_empty_content', array( $this->revision_restore_guard, 'prevent_invalid_restore' ), 10, 2 );
 		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $this->structure_validator, 'validate_request' ), 9, 2 );
@@ -44,11 +39,6 @@ final class Form_Post_Type {
 		add_filter( 'rest_dispatch_request', array( $this->choice_option_validator, 'validate_autosave_dispatch' ), 11, 2 );
 	}
 
-	/**
-	 * Register the post type.
-	 *
-	 * @return void
-	 */
 	public static function register_post_type(): void {
 		register_post_type(
 			self::POST_TYPE,
@@ -95,19 +85,44 @@ final class Form_Post_Type {
 		);
 	}
 
-	/**
-	 * Get the default block template for new forms.
-	 *
-	 * @return array<int, array{0: string, 1?: array<string, mixed>, 2?: array<int, mixed>}>
-	 */
+	/** Seed a newly created form with one canonical default Email action. */
+	public static function seed_default_actions( mixed $post_id, mixed $post = null, mixed $update = false ): void {
+		unset( $post );
+		$id = is_numeric( $post_id ) ? (int) $post_id : 0;
+		if (
+			$id <= 0
+			|| (bool) $update
+			|| ( defined( 'WP_IMPORTING' ) && WP_IMPORTING )
+			|| wp_is_post_revision( $id )
+			|| wp_is_post_autosave( $id )
+			|| metadata_exists( 'post', $id, Meta_Keys::ACTIONS )
+		) {
+			return;
+		}
+
+		add_post_meta( $id, Meta_Keys::ACTIONS, wp_slash( self::default_actions() ), true );
+	}
+
+	/** @return array<int, array{id: string, type: string, requirement: string, settings: array<string, string>}> */
+	public static function default_actions(): array {
+		return array(
+			array(
+				'id'          => wp_generate_uuid4(),
+				'type'        => 'email',
+				'requirement' => '',
+				'settings'    => array(
+					'to'                => sanitize_email( (string) get_option( 'admin_email' ) ),
+					'subject'           => __( 'New submission', 'presswow-forms' ),
+					'fromName'          => '',
+					'replyToField'      => '',
+					'additionalContent' => '',
+				),
+			),
+		);
+	}
+
+	/** @return array<int, array{0: string, 1?: array<string, mixed>, 2?: array<int, mixed>}> */
 	public static function get_default_template(): array {
-		// New forms are a single-page form out of the box, wrapped in one
-		// `pwforms/page` (pageIndex 0). Inside the page, in order: an H2 heading
-		// (the visible page title), the starter fields, an empty paragraph (an
-		// obvious "add a control here" insertion point), then the `pwforms/buttons`
-		// block with a Submit button. This mirrors PAGE_DEFAULT_TEMPLATE in the
-		// editor. Adding a step is inserting another `pwforms/page`. Existing forms
-		// are not migrated; the parser treats an un-paged form as one implicit page.
 		return array(
 			array(
 				'pwforms/page',
@@ -159,9 +174,7 @@ final class Form_Post_Type {
 					),
 					array(
 						'core/paragraph',
-						array(
-							'placeholder' => __( 'Add fields above. Buttons go below.', 'presswow-forms' ),
-						),
+						array( 'placeholder' => __( 'Add fields above. Buttons go below.', 'presswow-forms' ) ),
 					),
 					array(
 						'pwforms/buttons',

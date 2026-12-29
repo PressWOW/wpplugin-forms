@@ -31,8 +31,7 @@
 	"attributes": {
 		"pageIndex": { "type": "number", "default": 0 },
 		"pageKey": { "type": "string", "default": "" },
-		"visibilityCondition": { "type": "string", "default": "" },
-		"branchingRules": { "type": "array", "default": [] }
+		"visibilityCondition": { "type": "string", "default": "" }
 	},
 	"providesContext": {
 		"pwforms/pageIndex": "pageIndex"
@@ -55,6 +54,5 @@
 			}
 		]
 	},
-	"editorStyle": "pwforms-editor",
-	"style": "file:./page.css"
+	"editorStyle": "pwforms-editor"
 }

@@ -19,6 +19,8 @@
 
 declare( strict_types=1 );
 
+use PressWOW\Forms\Generated\Plugin_Kernel;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -31,43 +33,7 @@ define( 'PWFORMS_BASENAME', plugin_basename( __FILE__ ) );
 
 require_once PWFORMS_PATH . 'src/Generated/Plugin_Kernel.php';
 
-/**
- * Check plugin requirements.
- *
- * @return bool True when requirements are met.
- */
-function pwforms_check_requirements(): bool {
-	return \PressWOW\Forms\Generated\Plugin_Kernel::check_requirements();
-}
-
-/**
- * Load Composer autoloader.
- *
- * @return bool True when the autoloader exists and was loaded.
- */
-function pwforms_load_autoloader(): bool {
-	return \PressWOW\Forms\Generated\Plugin_Kernel::load_autoloader();
-}
-
-/**
- * Initialize plugin services.
- *
- * @return void
- */
-function pwforms_init(): void {
-	\PressWOW\Forms\Generated\Plugin_Kernel::boot();
-}
-add_action( 'plugins_loaded', 'pwforms_init' );
-
-/**
- * Initialize the Console update client.
- *
- * @return void
- */
-function pwforms_init_update_checker(): void {
-	\PressWOW\Forms\Generated\Plugin_Kernel::init_update_checker();
-}
-add_action( 'init', 'pwforms_init_update_checker' );
+Plugin_Kernel::register_hooks();
 
 /**
  * Plugin activation.
@@ -76,7 +42,7 @@ add_action( 'init', 'pwforms_init_update_checker' );
  * @return void
  */
 function pwforms_activate( mixed $network_wide = false ): void {
-	if ( ! pwforms_load_autoloader() ) {
+	if ( ! Plugin_Kernel::load_autoloader() ) {
 		return;
 	}
 
@@ -98,39 +64,20 @@ function pwforms_activate( mixed $network_wide = false ): void {
 }
 
 /**
- * Auto-enable Akismet integration when Akismet was active on plugin activation.
- *
- * @return void
- */
-function pwforms_maybe_enable_akismet(): void {
-	if ( ! class_exists( \PressWOW\Forms\Options\Settings_Repository::class ) ) {
-		return;
-	}
-
-	$settings = new \PressWOW\Forms\Options\Settings_Repository();
-	if ( ! $settings->consume_akismet_auto_enable() ) {
-		return;
-	}
-
-	$settings->update( 'akismet_enabled', true );
-}
-add_action( 'admin_init', 'pwforms_maybe_enable_akismet', 25 );
-
-/**
  * Plugin deactivation.
  *
  * @param mixed $network_wide Whether deactivated network-wide.
  * @return void
  */
 function pwforms_deactivate( mixed $network_wide = false ): void {
-	if ( pwforms_load_autoloader() ) {
+	if ( Plugin_Kernel::load_autoloader() ) {
 		$is_network_wide = (bool) $network_wide;
 		\PressWOW\Forms\Services\Draft_Retention::deactivate( $is_network_wide );
 		\PressWOW\Forms\Services\Submission_Rate_Limiter::deactivate( $is_network_wide );
 	}
 	flush_rewrite_rules();
 }
-\PressWOW\Forms\Generated\Plugin_Kernel::register_lifecycle_hooks(
+Plugin_Kernel::register_lifecycle_hooks(
 	'pwforms_activate',
 	'pwforms_deactivate',
 	activation_accepts_network: true,

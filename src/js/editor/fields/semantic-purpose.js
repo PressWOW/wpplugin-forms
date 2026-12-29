@@ -11,35 +11,44 @@ export const SEMANTIC_PURPOSE_OPTIONS = [
 	{ value: 'message', label: __( 'Message', 'presswow-forms' ) },
 ];
 
-const allowedValues = SEMANTIC_PURPOSE_OPTIONS.map(
-	( option ) => option.value
-);
+const makeBucket = ( allowed ) => {
+	const values = new Set(
+		allowed || SEMANTIC_PURPOSE_OPTIONS.map( ( o ) => o.value )
+	);
+	return {
+		values,
+		options: allowed
+			? SEMANTIC_PURPOSE_OPTIONS.filter( ( o ) => values.has( o.value ) )
+			: SEMANTIC_PURPOSE_OPTIONS,
+	};
+};
+
+const ALL = makeBucket();
+const BASE = makeBucket( [ 'inherit', 'none' ] );
+const TEXTAREA = makeBucket( [ 'inherit', 'none', 'message' ] );
+const TEXT_TYPES = new Set( [ 'text', 'email', 'tel', 'url' ] );
+
+const bucketFor = ( blockType, inputType ) => {
+	if ( inputType === 'password' ) {
+		return BASE;
+	}
+	if ( blockType === 'textarea' ) {
+		return TEXTAREA;
+	}
+	return TEXT_TYPES.has( inputType ) ? ALL : BASE;
+};
 
 export const defaultSemanticPurpose = ( blockType, inputType ) => {
 	if ( blockType === 'textarea' ) {
 		return 'message';
 	}
-	return [ 'email', 'tel', 'url' ].includes( inputType ) ? inputType : 'none';
+	return inputType !== 'text' && TEXT_TYPES.has( inputType )
+		? inputType
+		: 'none';
 };
 
-export const semanticPurposeOptionsForField = ( blockType, inputType ) => {
-	if ( inputType === 'password' ) {
-		return SEMANTIC_PURPOSE_OPTIONS.filter( ( option ) =>
-			[ 'inherit', 'none' ].includes( option.value )
-		);
-	}
-	if ( blockType === 'textarea' ) {
-		return SEMANTIC_PURPOSE_OPTIONS.filter( ( option ) =>
-			[ 'inherit', 'none', 'message' ].includes( option.value )
-		);
-	}
-	if ( ! [ 'text', 'email', 'tel', 'url' ].includes( inputType ) ) {
-		return SEMANTIC_PURPOSE_OPTIONS.filter( ( option ) =>
-			[ 'inherit', 'none' ].includes( option.value )
-		);
-	}
-	return SEMANTIC_PURPOSE_OPTIONS;
-};
+export const semanticPurposeOptionsForField = ( blockType, inputType ) =>
+	bucketFor( blockType, inputType ).options;
 
 export const effectiveSemanticPurpose = ( {
 	blockType,
@@ -49,25 +58,15 @@ export const effectiveSemanticPurpose = ( {
 	if ( purpose === '' || purpose === undefined || purpose === 'inherit' ) {
 		return defaultSemanticPurpose( blockType, inputType );
 	}
-	if ( ! allowedValues.includes( purpose ) ) {
-		return 'none';
-	}
-	const allowed = semanticPurposeOptionsForField( blockType, inputType ).some(
-		( option ) => option.value === purpose
-	);
-	return allowed ? purpose : 'none';
+	return bucketFor( blockType, inputType ).values.has( purpose )
+		? purpose
+		: 'none';
 };
 
-export const reconcileSemanticPurpose = ( purpose, blockType, inputType ) => {
-	if ( ! purpose ) {
-		return 'inherit';
-	}
-	return semanticPurposeOptionsForField( blockType, inputType ).some(
-		( option ) => option.value === purpose
-	)
+export const reconcileSemanticPurpose = ( purpose, blockType, inputType ) =>
+	purpose && bucketFor( blockType, inputType ).values.has( purpose )
 		? purpose
 		: 'inherit';
-};
 
 export const semanticPurposeControlProps = ( {
 	blockType,
@@ -75,32 +74,27 @@ export const semanticPurposeControlProps = ( {
 	purpose,
 	onChange,
 } ) => {
-	const effectivePurpose = effectiveSemanticPurpose( {
+	const effective = effectiveSemanticPurpose( {
 		blockType,
 		inputType,
 		purpose,
 	} );
+	const template = purpose
+		? /* translators: %s: effective semantic input purpose. */
+			__(
+				'Effective purpose: %s. Labels do not change this value.',
+				'presswow-forms'
+			)
+		: /* translators: %s: inherited semantic input purpose. */
+			__(
+				'Inherited purpose: %s. Choose a purpose to make legacy or default semantics explicit; labels are never guessed.',
+				'presswow-forms'
+			);
 	return {
 		label: __( 'Input purpose', 'presswow-forms' ),
-		help: purpose
-			? sprintf(
-					/* translators: %s: effective semantic input purpose. */
-					__(
-						'Effective purpose: %s. Labels do not change this value.',
-						'presswow-forms'
-					),
-					effectivePurpose
-				)
-			: sprintf(
-					/* translators: %s: inherited semantic input purpose. */
-					__(
-						'Inherited purpose: %s. Choose a purpose to make legacy or default semantics explicit; labels are never guessed.',
-						'presswow-forms'
-					),
-					effectivePurpose
-				),
+		help: sprintf( template, effective ),
 		value: purpose || 'inherit',
-		options: semanticPurposeOptionsForField( blockType, inputType ),
+		options: bucketFor( blockType, inputType ).options,
 		onChange,
 	};
 };

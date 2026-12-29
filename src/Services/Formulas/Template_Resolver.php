@@ -12,9 +12,7 @@ namespace PressWOW\Forms\Services\Formulas;
 use PressWOW\Forms\Services\Field_Value_Formatter;
 use PressWOW\Forms\Services\Placeholder_Resolver;
 
-/**
- * Scans authored text once and evaluates only explicit formula segments.
- */
+/** Scans authored text once and evaluates only explicit formula segments. */
 final class Template_Resolver {
 
 	private const SEGMENT_LIMIT = 100;
@@ -26,13 +24,73 @@ final class Template_Resolver {
 	) {}
 
 	/**
+	 * Scan a template into alternating literal and `(=...)` formula segments.
+	 *
+	 * @return array{segments: array<int, array{type: 'literal'|'formula'|'unclosed', value: string}>, error: string|null}
+	 */
+	public static function scan_segments( string $template, ?int $segment_limit = null ): array {
+		$segments = array();
+		$offset   = 0;
+		$length   = strlen( $template );
+		while ( $offset < $length ) {
+			$start = strpos( $template, '(=', $offset );
+			if ( false === $start ) {
+				$segments[] = self::segment( 'literal', substr( $template, $offset ) );
+				break;
+			}
+			if ( $start > $offset ) {
+				$segments[] = self::segment( 'literal', substr( $template, $offset, $start - $offset ) );
+			}
+			$end = self::find_formula_end( $template, $start + 2, $length );
+			if ( null === $end ) {
+				$segments[] = self::segment( 'unclosed', substr( $template, $start + 2 ) );
+				return array(
+					'segments' => $segments,
+					'error'    => 'formula_syntax_error',
+				);
+			}
+			$segments[] = self::segment( 'formula', substr( $template, $start + 2, $end - $start - 2 ) );
+			if ( null !== $segment_limit && count( $segments ) > $segment_limit ) {
+				return array(
+					'segments' => $segments,
+					'error'    => 'formula_too_many_segments',
+				);
+			}
+			$offset = $end + 1;
+		}
+		if ( array() === $segments ) {
+			$segments[] = self::segment( 'literal', '' );
+		}
+		return array(
+			'segments' => $segments,
+			'error'    => null !== $segment_limit && count( $segments ) > $segment_limit ? 'formula_too_many_segments' : null,
+		);
+	}
+
+	/** Advance past a quoted string literal starting at `$start`, respecting `\` escapes. */
+	public static function skip_quoted( string $text, int $start, int $length ): int {
+		$quote = $text[ $start ];
+		$pos   = $start + 1;
+		while ( $pos < $length ) {
+			$pos += strcspn( $text, $quote . '\\', $pos );
+			if ( $pos >= $length ) {
+				return $length;
+			}
+			if ( '\\' === $text[ $pos ] ) {
+				$pos += 2;
+				continue;
+			}
+			return $pos + 1;
+		}
+		return $length;
+	}
+
+	/**
 	 * Resolve literals, legacy placeholders, and `(=...)` formula segments.
 	 *
-	 * Resolved output is appended as data and is never scanned again.
-	 *
-	 * @param array<string, mixed>  $payload Normalized values and accepted action outputs.
-	 * @param array<string, string> $labels  Key-to-label map.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values excluded from action payloads.
+	 * @param array<string, mixed>  $payload          Normalized values and accepted action outputs.
+	 * @param array<string, string> $labels           Key-to-label map.
+	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
 	 * @param array<string, string> $resolver_labels  Resolver-only labels.
 	 */
 	public function resolve(
@@ -50,35 +108,47 @@ final class Template_Resolver {
 		if ( ! $validation->success ) {
 			return Template_Result::error( (string) $validation->error );
 		}
-
-		$variables = $this->variables( $payload, $labels, $resolver_payload, $resolver_labels );
 		if ( $allow_whole_formula && str_starts_with( $template, '=' ) ) {
-			return $this->evaluate_segment( substr( $template, 1 ), $variables, $encode_formula_segments, $strict_formula_references );
+			return $this->evaluate_segment( substr( $template, 1 ), $this->variables( $payload, $labels, $resolver_payload, $resolver_labels ), $encode_formula_segments, $strict_formula_references );
 		}
-		$segments = $this->scan( $template );
-		if ( is_string( $segments ) ) {
-			return Template_Result::error( $segments );
+		if ( ! str_contains( $template, '(=' ) ) {
+			$plain = Placeholder_Resolver::scan( $template, $payload, $labels, $encode_plain_placeholders, $resolver_payload, $resolver_labels );
+			if ( '' !== $plain['resolved'] && ! ctype_print( $plain['resolved'] ) && ! mb_check_encoding( $plain['resolved'], 'UTF-8' ) ) {
+				return Template_Result::error( 'formula_invalid_source', $plain['dependencies'] );
+			}
+			if ( strlen( $plain['resolved'] ) > self::OUTPUT_LIMIT && mb_strlen( $plain['resolved'], 'UTF-8' ) > self::OUTPUT_LIMIT ) {
+				return Template_Result::error( 'formula_output_too_long', $plain['dependencies'] );
+			}
+			return Template_Result::success( $plain['resolved'], $plain['dependencies'] );
 		}
 
-		$output = '';
-		/** @var array<int, string> $dependencies */
+		$scanned = self::scan_segments( $template, self::SEGMENT_LIMIT );
+		if ( null !== $scanned['error'] ) {
+			return Template_Result::error( $scanned['error'] );
+		}
+
+		$variables    = null;
+		$output       = '';
 		$dependencies = array();
-		foreach ( $segments as $segment ) {
+		foreach ( $scanned['segments'] as $segment ) {
 			if ( 'formula' === $segment['type'] ) {
-				$result = $this->evaluate_segment( $segment['value'], $variables, $encode_formula_segments, $strict_formula_references );
-				$this->merge_dependencies( $dependencies, $result->dependencies );
+				$variables  ??= $this->variables( $payload, $labels, $resolver_payload, $resolver_labels );
+				$result       = $this->evaluate_segment( $segment['value'], $variables, $encode_formula_segments, $strict_formula_references );
+				$dependencies = array_values( array_unique( array_merge( $dependencies, $result->dependencies ) ) );
 				if ( ! $result->success ) {
 					return Template_Result::error( (string) $result->code, $dependencies );
 				}
-				$output .= $result->value;
+				$chunk = (string) $result->value;
 			} else {
-				$output .= Placeholder_Resolver::resolve( $segment['value'], $payload, $labels, $encode_plain_placeholders, $resolver_payload, $resolver_labels );
-				$this->merge_dependencies( $dependencies, $this->inspect_plain_dependencies( $segment['value'], $payload, $labels, $resolver_payload, $resolver_labels ) );
+				$plain        = Placeholder_Resolver::scan( $segment['value'], $payload, $labels, $encode_plain_placeholders, $resolver_payload, $resolver_labels );
+				$dependencies = array_values( array_unique( array_merge( $dependencies, $plain['dependencies'] ) ) );
+				$chunk        = $plain['resolved'];
 			}
-			if ( 1 !== preg_match( '//u', $output ) ) {
+			if ( '' !== $chunk && ! ctype_print( $chunk ) && ! mb_check_encoding( $chunk, 'UTF-8' ) ) {
 				return Template_Result::error( 'formula_invalid_source', $dependencies );
 			}
-			if ( mb_strlen( $output, 'UTF-8' ) > self::OUTPUT_LIMIT ) {
+			$output .= $chunk;
+			if ( strlen( $output ) > self::OUTPUT_LIMIT && mb_strlen( $output, 'UTF-8' ) > self::OUTPUT_LIMIT ) {
 				return Template_Result::error( 'formula_output_too_long', $dependencies );
 			}
 		}
@@ -87,32 +157,48 @@ final class Template_Resolver {
 	}
 
 	/**
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
+	 * @param array<string, mixed>  $payload          Values.
+	 * @param array<string, string> $labels           Labels.
+	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
+	 * @param array<string, string> $resolver_labels  Resolver-only labels.
+	 * @return array<int, string>
+	 */
+	public function inspect_plain_dependencies( string $source, array $payload, array $labels, array $resolver_payload = array(), array $resolver_labels = array() ): array {
+		return Placeholder_Resolver::scan( $source, $payload, $labels, false, $resolver_payload, $resolver_labels )['dependencies'];
+	}
+
+	/**
+	 * @param array<string, mixed>  $payload          Values.
+	 * @param array<string, string> $labels           Labels.
+	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
+	 * @param array<string, string> $resolver_labels  Resolver-only labels.
+	 * @return array<int, int>
+	 */
+	public function inspect_plain_dependency_offsets( string $source, array $payload, array $labels, array $resolver_payload = array(), array $resolver_labels = array() ): array {
+		return array_column( Placeholder_Resolver::scan( $source, $payload, $labels, false, $resolver_payload, $resolver_labels )['tokens'], 'offset' );
+	}
+
+	/**
+	 * @param array<string, mixed>  $payload          Values.
+	 * @param array<string, string> $labels           Labels.
 	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
 	 * @param array<string, string> $resolver_labels  Resolver-only labels.
 	 */
 	private function variables( array $payload, array $labels, array $resolver_payload, array $resolver_labels ): Formula_Variables {
 		$descriptors = array();
 		$values      = array();
-		foreach ( $payload as $key => $value ) {
-			$key            = (string) $key;
-			$descriptors[]  = array(
-				'key'   => $key,
-				'label' => (string) ( $labels[ $key ] ?? '' ),
-			);
-			$values[ $key ] = Field_Value_Formatter::format( $value );
-		}
-		foreach ( $resolver_payload as $key => $value ) {
-			$key = (string) $key;
-			if ( array_key_exists( $key, $values ) ) {
-				continue;
+		foreach ( array( array( $payload, $labels ), array( $resolver_payload, $resolver_labels ) ) as [ $source, $source_labels ] ) {
+			foreach ( $source as $key => $value ) {
+				$key = (string) $key;
+				if ( array_key_exists( $key, $values ) ) {
+					continue;
+				}
+				$descriptors[]  = array(
+					'key'   => $key,
+					'label' => (string) ( $source_labels[ $key ] ?? '' ),
+				);
+				$values[ $key ] = Field_Value_Formatter::format( $value );
 			}
-			$descriptors[]  = array(
-				'key'   => $key,
-				'label' => (string) ( $resolver_labels[ $key ] ?? '' ),
-			);
-			$values[ $key ] = Field_Value_Formatter::format( $value );
 		}
 		return new Formula_Variables( $descriptors, $values );
 	}
@@ -124,339 +210,65 @@ final class Template_Resolver {
 			if ( null !== $inspection['error'] ) {
 				return Template_Result::error( $inspection['error'], $inspection['dependencies'] );
 			}
-			foreach ( $inspection['dependencies'] as $identifier ) {
-				$resolved   = $variables->resolve( $identifier );
-				$dependency = $resolved['found'] ? (string) $resolved['key'] : $identifier;
-				$this->merge_dependencies( $dependencies, array( $dependency ) );
+			foreach ( $inspection['dependencies'] as $id ) {
+				$resolved = $variables->resolve( $id );
+				$key      = $resolved['found'] ? (string) $resolved['key'] : $id;
+				if ( ! in_array( $key, $dependencies, true ) ) {
+					$dependencies[] = $key;
+				}
 				if ( ! $resolved['found'] ) {
 					return Template_Result::error( $resolved['error'] ?? 'formula_unknown_variable', $dependencies );
 				}
 			}
 		}
-		$result = $this->engine->evaluate( $source, $variables );
-		$this->merge_dependencies( $dependencies, $result->dependencies );
+		$result       = $this->engine->evaluate( $source, $variables );
+		$dependencies = array_values( array_unique( array_merge( $dependencies, $result->dependencies ) ) );
 		if ( ! $result->success ) {
 			return Template_Result::error( (string) $result->error, $dependencies );
 		}
-		$value = $this->canonical( $result );
-		if ( 1 !== preg_match( '//u', $value ) ) {
+		$value = match ( $result->type ) {
+			'boolean' => $result->value ? 'true' : 'false',
+			'number'  => is_int( $result->value ) || is_float( $result->value ) ? Formula_Engine::format_number( $result->value ) : '',
+			default   => (string) $result->value,
+		};
+		if ( '' !== $value && ! ctype_print( $value ) && ! mb_check_encoding( $value, 'UTF-8' ) ) {
 			return Template_Result::error( 'formula_invalid_source', $dependencies );
 		}
-		if ( $encode ) {
-			$value = rawurlencode( $value );
-		}
-		return Template_Result::success( $value, $dependencies );
-	}
-
-	private function canonical( Formula_Result $result ): string {
-		if ( 'boolean' === $result->type ) {
-			return $result->value ? 'true' : 'false';
-		}
-		if ( 'number' !== $result->type ) {
-			return (string) $result->value;
-		}
-		$value = $result->value;
-		if ( is_int( $value ) ) {
-			return (string) $value;
-		}
-		if ( ! is_float( $value ) ) {
-			return '';
-		}
-		$encoded = wp_json_encode( $value, JSON_PRESERVE_ZERO_FRACTION );
-		if ( ! is_string( $encoded ) ) {
-			return '';
-		}
-		$encoded = strtolower( $encoded );
-		if ( ! str_contains( $encoded, 'e' ) ) {
-			return str_ends_with( $encoded, '.0' ) ? substr( $encoded, 0, -2 ) : $encoded;
-		}
-
-		list( $coefficient, $exponent_text ) = explode( 'e', $encoded, 2 );
-		$negative                            = str_starts_with( $coefficient, '-' );
-		$coefficient                         = ltrim( $coefficient, '+-' );
-		$parts                               = explode( '.', $coefficient, 2 );
-		$whole                               = $parts[0];
-		$fraction                            = rtrim( $parts[1] ?? '', '0' );
-		$digits                              = $whole . $fraction;
-		$decimal_position                    = strlen( $whole ) + (int) $exponent_text;
-		$sign                                = $negative ? '-' : '';
-		$absolute                            = abs( $value );
-
-		if ( $absolute >= 0.000001 && $absolute < 1.0e21 ) {
-			if ( $decimal_position <= 0 ) {
-				return $sign . '0.' . str_repeat( '0', -$decimal_position ) . $digits;
-			}
-			if ( $decimal_position >= strlen( $digits ) ) {
-				return $sign . $digits . str_repeat( '0', $decimal_position - strlen( $digits ) );
-			}
-			return $sign . substr( $digits, 0, $decimal_position ) . '.' . substr( $digits, $decimal_position );
-		}
-
-		$scientific_exponent = $decimal_position - 1;
-		$fraction_digits     = rtrim( substr( $digits, 1 ), '0' );
-		$scientific          = $sign . $digits[0] . ( '' !== $fraction_digits ? '.' . $fraction_digits : '' );
-		return $scientific . 'e' . ( $scientific_exponent >= 0 ? '+' : '' ) . (string) $scientific_exponent;
+		return Template_Result::success( $encode ? rawurlencode( $value ) : $value, $dependencies );
 	}
 
 	/**
-	 * @return array<int, array{type: string, value: string}>|string Segments or error code.
+	 * @param 'literal'|'formula'|'unclosed' $type  Segment type.
+	 * @param string                         $value Segment value.
+	 * @return array{type: 'literal'|'formula'|'unclosed', value: string}
 	 */
-	private function scan( string $template ): array|string {
-		$segments = array();
-		$literal  = '';
-		$length   = strlen( $template );
-		for ( $position = 0; $position < $length; ++$position ) {
-			if ( '(=' !== substr( $template, $position, 2 ) ) {
-				$literal .= $template[ $position ];
-				continue;
-			}
-			if ( '' !== $literal ) {
-				$segments[] = array(
-					'type'  => 'literal',
-					'value' => $literal,
-				);
-				$literal    = '';
-			}
-			$end = $this->formula_end( $template, $position + 2 );
-			if ( null === $end ) {
-				return 'formula_syntax_error';
-			}
-			$segments[] = array(
-				'type'  => 'formula',
-				'value' => substr( $template, $position + 2, $end - $position - 2 ),
-			);
-			if ( count( $segments ) > self::SEGMENT_LIMIT ) {
-				return 'formula_too_many_segments';
-			}
-			$position = $end;
-		}
-		if ( '' !== $literal || array() === $segments ) {
-			$segments[] = array(
-				'type'  => 'literal',
-				'value' => $literal,
-			);
-		}
-		return count( $segments ) > self::SEGMENT_LIMIT ? 'formula_too_many_segments' : $segments;
-	}
-
-	private function formula_end( string $template, int $start ): ?int {
-		$depth   = 1;
-		$quote   = '';
-		$escaped = false;
-		$length  = strlen( $template );
-		for ( $position = $start; $position < $length; ++$position ) {
-			$character = $template[ $position ];
-			if ( '' !== $quote ) {
-				if ( $escaped ) {
-					$escaped = false;
-				} elseif ( '\\' === $character ) {
-					$escaped = true;
-				} elseif ( $quote === $character ) {
-					$quote = '';
-				}
-				continue;
-			}
-			if ( "'" === $character || '"' === $character ) {
-				$quote = $character;
-			} elseif ( '(' === $character ) {
-				++$depth;
-			} elseif ( ')' === $character && 0 === --$depth ) {
-				return $position;
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * @param array<int, string> $target       Destination list.
-	 * @param array<int, string> $dependencies Dependencies to merge.
-	 * @param-out array<int, string> $target
-	 */
-	private function merge_dependencies( array &$target, array $dependencies ): void {
-		foreach ( $dependencies as $dependency ) {
-			if ( ! in_array( $dependency, $target, true ) ) {
-				$target[] = $dependency;
-			}
-		}
-	}
-
-	/**
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
-	 * @param array<string, string> $resolver_labels  Resolver-only labels.
-	 * @return array<int, string>
-	 */
-	public function inspect_plain_dependencies(
-		string $source,
-		array $payload,
-		array $labels,
-		array $resolver_payload = array(),
-		array $resolver_labels = array()
-	): array {
-		$dependencies = array();
-		foreach ( $this->inspect_plain_dependency_tokens( $source, $payload, $labels, $resolver_payload, $resolver_labels ) as $token ) {
-			if ( ! in_array( $token['key'], $dependencies, true ) ) {
-				$dependencies[] = $token['key'];
-			}
-		}
-		return $dependencies;
-	}
-
-	/**
-	 * Return byte offsets for recognized legacy placeholders while ignoring
-	 * literal percent octets.
-	 *
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
-	 * @param array<string, string> $resolver_labels  Resolver-only labels.
-	 * @return array<int, int>
-	 */
-	public function inspect_plain_dependency_offsets(
-		string $source,
-		array $payload,
-		array $labels,
-		array $resolver_payload = array(),
-		array $resolver_labels = array()
-	): array {
-		return array_column( $this->inspect_plain_dependency_tokens( $source, $payload, $labels, $resolver_payload, $resolver_labels ), 'offset' );
-	}
-
-	/**
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
-	 * @param array<string, string> $resolver_labels  Resolver-only labels.
-	 * @return array<int, array{key: string, offset: int}>
-	 */
-	private function inspect_plain_dependency_tokens(
-		string $source,
-		array $payload,
-		array $labels,
-		array $resolver_payload,
-		array $resolver_labels
-	): array {
-		$tokens = array();
-		$length = strlen( $source );
-		for ( $position = 0; $position < $length; ++$position ) {
-			if ( '%' !== $source[ $position ] ) {
-				continue;
-			}
-			$end = strpos( $source, '%', $position + 1 );
-			if ( false === $end ) {
-				if ( $this->percent_octet_at( $source, $position ) ) {
-					$position += 2;
-				}
-				continue;
-			}
-			$identifier = trim( substr( $source, $position + 1, $end - $position - 1 ) );
-			if ( '' === $identifier ) {
-				continue;
-			}
-			$resolved = $this->legacy_dependency( $identifier, $payload, $labels, $resolver_payload, $resolver_labels );
-			if ( ! $resolved['found'] && $this->percent_octet_context( $source, $position, $end, $identifier, $payload, $labels, $resolver_payload, $resolver_labels ) ) {
-				$position += 2;
-				continue;
-			}
-			$dependency = $resolved['found'] ? $resolved['key'] : $identifier;
-			$tokens[]   = array(
-				'key'    => $dependency,
-				'offset' => $position,
-			);
-			$position   = $end;
-		}
-		return $tokens;
-	}
-
-	/**
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
-	 * @param array<string, string> $resolver_labels  Resolver-only labels.
-	 */
-	private function percent_octet_context(
-		string $source,
-		int $start,
-		int $end,
-		string $identifier,
-		array $payload,
-		array $labels,
-		array $resolver_payload,
-		array $resolver_labels
-	): bool {
-		if ( ! $this->percent_octet_at( $source, $start ) ) {
-			return false;
-		}
-		if ( false !== strpbrk( $identifier, "/?&=#\r\n" ) ) {
-			return true;
-		}
-		$next_end = strpos( $source, '%', $end + 1 );
-		if ( false === $next_end ) {
-			return $this->percent_octet_at( $source, $end );
-		}
-		$next_identifier = trim( substr( $source, $end + 1, $next_end - $end - 1 ) );
-		return $this->legacy_dependency( $next_identifier, $payload, $labels, $resolver_payload, $resolver_labels )['found'];
-	}
-
-	private function percent_octet_at( string $source, int $offset ): bool {
-		return 1 === preg_match( '/\A%[0-9a-f]{2}/i', substr( $source, $offset, 3 ) );
-	}
-
-	/**
-	 * @param array<string, mixed>  $payload Values.
-	 * @param array<string, string> $labels  Labels.
-	 * @param array<string, mixed>  $resolver_payload Resolver-only values.
-	 * @param array<string, string> $resolver_labels  Resolver-only labels.
-	 * @return array{found: bool, key: string}
-	 */
-	private function legacy_dependency(
-		string $identifier,
-		array $payload,
-		array $labels,
-		array $resolver_payload,
-		array $resolver_labels
-	): array {
-		$folded = $this->legacy_fold_identifier( $identifier );
-		foreach ( $payload as $key => $_value ) {
-			if ( $this->legacy_fold_identifier( (string) $key ) === $folded ) {
-				return array(
-					'found' => true,
-					'key'   => (string) $key,
-				);
-			}
-		}
-		foreach ( $resolver_payload as $key => $_value ) {
-			if ( $this->legacy_fold_identifier( (string) $key ) === $folded ) {
-				return array(
-					'found' => true,
-					'key'   => (string) $key,
-				);
-			}
-		}
-		foreach ( $payload as $key => $_value ) {
-			if ( $this->legacy_fold_identifier( (string) ( $labels[ $key ] ?? '' ) ) === $folded ) {
-				return array(
-					'found' => true,
-					'key'   => (string) $key,
-				);
-			}
-		}
-		foreach ( $resolver_payload as $key => $_value ) {
-			if ( $this->legacy_fold_identifier( (string) ( $resolver_labels[ $key ] ?? '' ) ) === $folded ) {
-				return array(
-					'found' => true,
-					'key'   => (string) $key,
-				);
-			}
-		}
+	private static function segment( string $type, string $value ): array {
 		return array(
-			'found' => false,
-			'key'   => '',
+			'type'  => $type,
+			'value' => $value,
 		);
 	}
 
-	private function legacy_fold_identifier( string $identifier ): string {
-		return mb_convert_case( trim( $identifier ), MB_CASE_FOLD, 'UTF-8' );
+	private static function find_formula_end( string $template, int $start, int $length ): ?int {
+		$depth = 1;
+		$pos   = $start;
+		while ( $pos < $length ) {
+			$pos += strcspn( $template, "'\"()", $pos );
+			if ( $pos >= $length ) {
+				return null;
+			}
+			$ch = $template[ $pos ];
+			if ( "'" === $ch || '"' === $ch ) {
+				$pos = self::skip_quoted( $template, $pos, $length );
+				continue;
+			}
+			if ( '(' === $ch ) {
+				++$depth;
+			} elseif ( 0 === --$depth ) {
+				return $pos;
+			}
+			++$pos;
+		}
+		return null;
 	}
 }

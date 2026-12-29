@@ -1,19 +1,9 @@
-/**
- * Field formula selector projection tests.
- *
- * @package
- */
-
 const {
 	createFieldFormulaContextSelector,
 } = require( '../../src/js/editor/formulas/field-formula-selector' );
 
-const selectBlocks = ( blocks ) => ( store ) => {
-	if ( store === 'core/block-editor' ) {
-		return { getBlocks: () => blocks };
-	}
-	return {};
-};
+const selectBlocks = ( blocks ) => ( store ) =>
+	store === 'core/block-editor' ? { getBlocks: () => blocks } : {};
 
 const field = ( clientId, label ) => ( {
 	clientId,
@@ -24,15 +14,17 @@ const field = ( clientId, label ) => ( {
 
 describe( 'field formula context selector', () => {
 	test( 'reuses choices and diagnostics for an unchanged editor state', () => {
-		const source = field( 'source', 'Source' );
-		const current = field( 'current', 'Current' );
+		const blocks = [
+			field( 'source', 'Source' ),
+			field( 'current', 'Current' ),
+		];
 		const selector = createFieldFormulaContextSelector(
 			'current',
 			'=%Source%'
 		);
 
-		const first = selector( selectBlocks( [ source, current ] ) );
-		const repeated = selector( selectBlocks( [ source, current ] ) );
+		const first = selector( selectBlocks( blocks ) );
+		const repeated = selector( selectBlocks( blocks ) );
 
 		expect( repeated ).toBe( first );
 		expect( repeated.choices ).toBe( first.choices );
@@ -52,7 +44,7 @@ describe( 'field formula context selector', () => {
 		const edited = selector( selectBlocks( [ source, current ] ) );
 
 		expect( edited ).not.toBe( first );
-		expect( edited.choices.map( ( choice ) => choice.label ) ).toEqual( [
+		expect( edited.choices.map( ( c ) => c.label ) ).toEqual( [
 			'Renamed',
 		] );
 		expect( edited.diagnostics ).toEqual( [

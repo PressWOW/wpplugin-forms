@@ -1,9 +1,3 @@
-/**
- * Canonical Form Page ordering regressions.
- *
- * @package
- */
-
 const {
 	canonicalPageIndexPatches,
 } = require( '../../src/js/editor/page-order' );

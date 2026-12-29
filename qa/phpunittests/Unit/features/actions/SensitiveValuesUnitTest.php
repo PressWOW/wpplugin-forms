@@ -32,8 +32,8 @@ final class SensitiveValuesUnitTest extends TestCase {
 		);
 
 		$this->assertInstanceOf( Sensitive_Values::class, $values );
-		$this->assertNull( $values->transient_bag()->scope( array( 'Password' ) )->get( 'first' ) );
-		$this->assertSame( 'requester-chosen-secret', $values->transient_bag()->scope( array( 'first' ) )->get( 'first' ) );
+		$this->assertNull( $values->scope( array( 'Password' ) )->get( 'first' ) );
+		$this->assertSame( 'requester-chosen-secret', $values->scope( array( 'first' ) )->get( 'first' ) );
 	}
 
 	public function test_rescope_rebuilds_complete_authoritative_label_catalog(): void {
@@ -57,7 +57,7 @@ final class SensitiveValuesUnitTest extends TestCase {
 		$this->assertInstanceOf( Sensitive_Values::class, $values );
 
 		$rescoped = $values->rescope( $schema, array( 'first', 'second' ) );
-		$this->assertNull( $rescoped->transient_bag()->scope( array( 'Password' ) )->get( 'first' ) );
-		$this->assertSame( 'requester-chosen-secret', $rescoped->transient_bag()->scope( array( 'first' ) )->get( 'first' ) );
+		$this->assertNull( $rescoped->scope( array( 'Password' ) )->get( 'first' ) );
+		$this->assertSame( 'requester-chosen-secret', $rescoped->scope( array( 'first' ) )->get( 'first' ) );
 	}
 }

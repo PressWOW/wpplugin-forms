@@ -1,25 +1,13 @@
 /**
- * PressWOW Forms settings modal.
- *
- * The desktop layout uses public WordPress components to reproduce Core's
- * vertical Preferences tabs. Below WordPress's medium breakpoint, the public
- * Navigator provides category and detail screens.
- *
- * WordPress has no public fill at the Featured Image position. The supported
- * entry point is therefore a full-width button in `PluginPostStatusInfo`, which
- * places it after the status rows and before Trash.
- *
- * Data binding: every control reads `meta[ config.metaKeys.X ]` from
- * `core/editor` and writes via `editPost` → POST META (not the
- * `core/preferences` user-meta store). All keys are `show_in_rest`.
+ * PressWOW Forms settings modal bound to form post meta.
  *
  * @package
  */
 
+import apiFetch from '@wordpress/api-fetch';
 import { Button } from '@wordpress/components';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { PluginPostStatusInfo } from '@wordpress/editor';
-import apiFetch from '@wordpress/api-fetch';
 import { useCallback, useEffect, useMemo, useState } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { registerPlugin } from '@wordpress/plugins';
@@ -28,212 +16,127 @@ import {
 	createFormMetaSelector,
 	createProjectedEditorBlocksSelector,
 } from '../selector-stability';
-import { collectFieldDescriptors } from './field-key';
 import { normalizeActions } from './actions-model';
-import {
-	FormSettingsModal,
-	SettingsModalBody,
-	createFormSettingsSections,
-} from './SettingsModal';
+import { collectFieldDescriptors } from './field-key';
+import { FormSettingsModal, SettingsModalBody } from './SettingsModal';
 
 const DEFAULT_CONFIG = {
 	restNamespace: '/pwforms/v1',
 	formPostType: 'pwforms_form',
 	metaKeys: {
 		redirectUrl: '_pwforms_redirect_url',
-		recipientEmail: '_pwforms_recipient_email',
-		emailSubject: '_pwforms_email_subject',
 		labelPosition: '_pwforms_label_position',
-		fromName: '_pwforms_from_name',
-		replyToField: '_pwforms_reply_to_field',
 		actions: '_pwforms_actions',
 	},
-	siteAdminEmail: '',
-	defaultSubject: '',
 	actionTypes: {},
 };
 
 const config = window.pwformsEditorConfig || DEFAULT_CONFIG;
 const KEYS = config.metaKeys;
+const EMPTY_FIELDS = Object.freeze( [] );
+const makeFieldState = ( source, fields, isLoading, isError ) => ( {
+	source,
+	fields,
+	isLoading,
+	isError,
+} );
 
-/**
- * Read/write helpers bound to core/editor post meta.
- *
- * @return {{postType: string, meta: Object, setMeta: ((...args: unknown[]) => unknown)}} Meta helpers.
- */
-const useFormMeta = () => {
+const FormSettings = () => {
+	const [ isOpen, setOpen ] = useState( false );
 	const metaSelector = useMemo( createFormMetaSelector, [] );
 	const { postType, meta } = useSelect( metaSelector, [ metaSelector ] );
 	const { editPost } = useDispatch( 'core/editor' );
-
 	const setMeta = useCallback(
 		( key, value ) => editPost( { meta: { ...meta, [ key ]: value } } ),
 		[ editPost, meta ]
 	);
-
-	return { postType, meta, setMeta };
-};
-
-// Back-compatible test seam. The actual modal now passes these same adapters to
-// SettingsModal.js, which is the only source of section descriptors.
-const useSections = (
-	meta,
-	setMeta,
-	fields,
-	fieldsLoading = false,
-	fieldsError = false
-) =>
-	useMemo(
-		() =>
-			createFormSettingsSections( {
-				settings: {
-					labelPosition: {
-						value: meta[ KEYS.labelPosition ],
-						onChange: ( value ) =>
-							setMeta( KEYS.labelPosition, value ),
-					},
-					actions: {
-						value: normalizeActions(
-							meta[ KEYS.actions ],
-							config.actionTypes,
-							config
-						),
-						onChange: ( value ) => setMeta( KEYS.actions, value ),
-						actionTypes: config.actionTypes,
-						fields,
-						loading: fieldsLoading,
-						error: fieldsError,
-					},
-					redirectUrl: {
-						value: meta[ KEYS.redirectUrl ],
-						onChange: ( value ) =>
-							setMeta( KEYS.redirectUrl, value ),
-					},
-				},
-			} ),
-		[ meta, setMeta, fields, fieldsLoading, fieldsError ]
-	);
-
-/* ------------------------------------------------------------------ */
-/* Trigger + modal + document panel, all gated to the form CPT.        */
-/* ------------------------------------------------------------------ */
-
-const FormSettings = () => {
-	const [ isOpen, setOpen ] = useState( false );
-	const { postType, meta, setMeta } = useFormMeta();
-	const editorFieldsSelector = useMemo(
+	const fieldsSelector = useMemo(
 		() => createProjectedEditorBlocksSelector( collectFieldDescriptors ),
 		[]
 	);
-	const editorFields = useSelect( editorFieldsSelector, [
-		editorFieldsSelector,
-	] );
-	const [ fieldState, setFieldState ] = useState( {
-		fields: [],
-		isLoading: true,
-		isError: false,
-		signature: '',
-	} );
-	const editorFieldsSignature = JSON.stringify( editorFields );
-	const requestFields = useMemo(
-		() => JSON.parse( editorFieldsSignature ),
-		[ editorFieldsSignature ]
+	const editorFields = useSelect( fieldsSelector, [ fieldsSelector ] );
+	const [ fieldState, setFieldState ] = useState( () =>
+		makeFieldState( null, EMPTY_FIELDS, true, false )
 	);
 
 	useEffect( () => {
 		if ( ! isOpen || postType !== config.formPostType ) {
 			return undefined;
 		}
-
 		let active = true;
-		setFieldState( {
-			fields: [],
-			isLoading: true,
-			isError: false,
-			signature: editorFieldsSignature,
-		} );
+		setFieldState(
+			makeFieldState( editorFields, EMPTY_FIELDS, true, false )
+		);
 		apiFetch( {
 			path: `${
 				config.restNamespace || DEFAULT_CONFIG.restNamespace
 			}/forms/field-descriptors`,
 			method: 'POST',
-			data: { fields: requestFields },
-		} )
-			.then( ( payload ) => {
+			data: { fields: editorFields },
+		} ).then(
+			( payload ) => {
 				if ( active ) {
-					setFieldState( {
-						fields: Array.isArray( payload?.fields )
-							? payload.fields
-							: [],
-						isLoading: false,
-						isError: ! Array.isArray( payload?.fields ),
-						signature: editorFieldsSignature,
-					} );
+					const valid = Array.isArray( payload?.fields );
+					setFieldState(
+						makeFieldState(
+							editorFields,
+							valid ? payload.fields : EMPTY_FIELDS,
+							false,
+							! valid
+						)
+					);
 				}
-			} )
-			.catch( () => {
-				if ( active ) {
-					setFieldState( {
-						fields: [],
-						isLoading: false,
-						isError: true,
-						signature: editorFieldsSignature,
-					} );
-				}
-			} );
-
+			},
+			() =>
+				active &&
+				setFieldState(
+					makeFieldState( editorFields, EMPTY_FIELDS, false, true )
+				)
+		);
 		return () => {
 			active = false;
 		};
-	}, [ editorFieldsSignature, isOpen, postType, requestFields ] );
-
-	const fieldsAreCurrent = fieldState.signature === editorFieldsSignature;
-	const fieldsLoading = ! fieldsAreCurrent || fieldState.isLoading;
-	const fieldsError = fieldsAreCurrent && fieldState.isError;
-
-	const fields = useMemo(
-		() =>
-			fieldsAreCurrent && ! fieldState.isError ? fieldState.fields : [],
-		[ fieldState.fields, fieldState.isError, fieldsAreCurrent ]
-	);
+	}, [ editorFields, isOpen, postType ] );
 
 	const storedActions = meta[ KEYS.actions ];
 	const actions = useMemo(
-		() => normalizeActions( storedActions, config.actionTypes, config ),
+		() => normalizeActions( storedActions, config.actionTypes ),
 		[ storedActions ]
 	);
-	const settings = {
-		labelPosition: {
-			value: meta[ KEYS.labelPosition ],
-			onChange: ( value ) => setMeta( KEYS.labelPosition, value ),
-		},
-		actions: {
-			value: actions,
-			onChange: ( value ) => setMeta( KEYS.actions, value ),
-			actionTypes: config.actionTypes,
-			fields,
-			loading: fieldsLoading,
-			error: fieldsError,
-		},
-		redirectUrl: {
-			value: meta[ KEYS.redirectUrl ],
-			onChange: ( value ) => setMeta( KEYS.redirectUrl, value ),
-		},
-	};
 
 	if ( postType !== config.formPostType ) {
 		return null;
 	}
 
+	const current = fieldState.source === editorFields;
 	return (
 		<>
 			{ isOpen && (
 				<FormSettingsModal
-					settings={ settings }
+					settings={ {
+						labelPosition: {
+							value: meta[ KEYS.labelPosition ],
+							onChange: ( v ) => setMeta( KEYS.labelPosition, v ),
+						},
+						actions: {
+							value: actions,
+							onChange: ( v ) => setMeta( KEYS.actions, v ),
+							actionTypes: config.actionTypes,
+							fields:
+								current && ! fieldState.isError
+									? fieldState.fields
+									: EMPTY_FIELDS,
+							loading: ! current || fieldState.isLoading,
+							error: current && fieldState.isError,
+						},
+						redirectUrl: {
+							value: meta[ KEYS.redirectUrl ],
+							onChange: ( v ) => setMeta( KEYS.redirectUrl, v ),
+						},
+					} }
 					onClose={ () => setOpen( false ) }
 				/>
 			) }
-
 			<PluginPostStatusInfo className="pwforms-settings-panel">
 				<Button
 					className="pwforms-settings-panel__toggle"
@@ -253,4 +156,4 @@ registerPlugin( 'pwforms-settings', {
 	icon: 'feedback',
 } );
 
-export { SettingsModalBody, FormSettings, useSections };
+export { SettingsModalBody, FormSettings };

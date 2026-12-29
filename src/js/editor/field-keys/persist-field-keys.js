@@ -1,16 +1,8 @@
 import { useDispatch, useSelect } from '@wordpress/data';
 import { useEffect, useRef } from '@wordpress/element';
 import { registerPlugin } from '@wordpress/plugins';
+import { walkBlocks } from '../utils';
 import { reconcileFormDocument } from './form-document-transaction';
-
-const recordClientIds = ( list, targetSet ) => {
-	( Array.isArray( list ) ? list : [] ).forEach( ( block ) => {
-		if ( block?.clientId ) {
-			targetSet.add( block.clientId );
-		}
-		recordClientIds( block?.innerBlocks, targetSet );
-	} );
-};
 
 const StableFieldIdentities = () => {
 	const previousBlocks = useRef( [] );
@@ -38,7 +30,6 @@ const StableFieldIdentities = () => {
 		if ( postType !== 'pwforms_form' ) {
 			return;
 		}
-
 		const transaction = reconcileFormDocument(
 			blocks,
 			previousBlocks.current,
@@ -48,8 +39,6 @@ const StableFieldIdentities = () => {
 			knownClientIds.current
 		);
 		if ( transaction.clientIds.length ) {
-			// Pass { history: 'ignore' } during hydration or when Redo history
-			// exists so WordPress 7.2 does not push an undo level or clear Redo.
 			__unstableMarkNextChangeAsNotPersistent?.(
 				! hasEditorUndo || hasEditorRedo
 					? { history: 'ignore' }
@@ -61,7 +50,11 @@ const StableFieldIdentities = () => {
 				{ uniqueByBlock: true }
 			);
 		}
-		recordClientIds( blocks, knownClientIds.current );
+		walkBlocks( blocks, ( block ) => {
+			if ( block.clientId ) {
+				knownClientIds.current.add( block.clientId );
+			}
+		} );
 		previousBlocks.current = blocks;
 	}, [
 		__unstableMarkNextChangeAsNotPersistent,

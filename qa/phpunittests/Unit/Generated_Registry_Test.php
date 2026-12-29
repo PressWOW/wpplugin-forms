@@ -38,6 +38,6 @@ final class Generated_Registry_Test extends TestCase {
 		}
 
 		self::assertSame( $sources, $described );
-		self::assertCount( 11, $described );
+		self::assertCount( 10, $described );
 	}
 }

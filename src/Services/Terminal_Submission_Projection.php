@@ -13,14 +13,12 @@ use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\PostTypes\Submission_Post_Type;
 use PressWOW\Forms\Services\Actions\Action_Results;
 
-/**
- * One immutable proof shared by direct and response completion.
- */
+/** One immutable proof shared by direct and response completion. */
 final readonly class Terminal_Submission_Projection {
 
 	/**
-	 * @param array<string, mixed>  $payload            Accepted payload.
-	 * @param array<string, string> $labels             Accepted labels.
+	 * @param array<string, mixed>      $payload            Accepted payload.
+	 * @param array<string, string>     $labels             Accepted labels.
 	 * @param array<string, mixed>|null $effective_settings Frozen action/confirmation settings when persisted.
 	 */
 	public function __construct(
@@ -32,46 +30,30 @@ final readonly class Terminal_Submission_Projection {
 		private Submission_Details $details,
 		private ?array $effective_settings,
 		private string $title,
-		private ?string $effective_settings_version
+		private ?string $effective_settings_version = null
 	) {}
 
 	/** @phpstan-impure Prove the accepted aggregate before any action result exists. */
 	public function matches_before_actions(): bool {
-		$matches = $this->matches_base( Submission_Summary::build( $this->payload, $this->labels, $this->details, array() ) )
+		return $this->matches_base( Submission_Summary::build( $this->payload, $this->labels, $this->details, array() ) )
 			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD )
 			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_FINAL_LABELS )
-			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS )
-			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_SENT )
-			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_ERROR );
-		return $matches;
+			&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS );
 	}
 
 	/** @phpstan-impure Prove the accepted aggregate and the exact persisted action result boundary. */
 	public function matches_after_actions( Action_Results $results ): bool {
 		$stored_results = $results->to_storage();
 		$final_fields   = $results->final_fields();
-		if (
-			! $this->matches_base( Submission_Summary::build( $this->payload, $this->labels, $this->details, $stored_results ) )
-			|| ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD )
-			|| get_post_meta( $this->submission_id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD, true ) !== $final_fields->payload()
-			|| ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_FINAL_LABELS )
-			|| get_post_meta( $this->submission_id, Meta_Keys::SUBMISSION_FINAL_LABELS, true ) !== $final_fields->labels()
-			|| ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS )
-			|| get_post_meta( $this->submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS, true ) !== $stored_results
-		) {
-			return false;
-		}
+		return $this->matches_base( Submission_Summary::build( $this->payload, $this->labels, $this->details, $stored_results ) )
+			&& $this->meta_matches( Meta_Keys::SUBMISSION_FINAL_PAYLOAD, $final_fields->payload() )
+			&& $this->meta_matches( Meta_Keys::SUBMISSION_FINAL_LABELS, $final_fields->labels() )
+			&& $this->meta_matches( Meta_Keys::SUBMISSION_ACTION_RESULTS, $stored_results );
+	}
 
-		$email = $results->first_of( 'email' );
-		if ( null === $email ) {
-			return ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_SENT )
-				&& ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_ERROR );
-		}
-
-		return metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_SENT )
-			&& (bool) get_post_meta( $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_SENT, true ) === $email->success
-			&& metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_ERROR )
-			&& (string) get_post_meta( $this->submission_id, Meta_Keys::SUBMISSION_EMAIL_ERROR, true ) === ( $email->success ? '' : sanitize_text_field( $email->message ) );
+	private function meta_matches( string $key, mixed $expected ): bool {
+		return metadata_exists( 'post', $this->submission_id, $key )
+			&& get_post_meta( $this->submission_id, $key, true ) === $expected;
 	}
 
 	private function matches_base( string $summary ): bool {
@@ -104,14 +86,15 @@ final readonly class Terminal_Submission_Projection {
 				$required[ Meta_Keys::EFFECTIVE_SETTINGS_VERSION ] = $this->effective_settings_version;
 			}
 		}
+
 		foreach ( $required as $key => $value ) {
 			$values = get_post_meta( $this->submission_id, $key, false );
 			if ( 1 !== count( $values ) || $values[0] !== $value ) {
 				return false;
 			}
 		}
-		$attempt_owned_token = metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_ATTEMPT_ID );
-		if ( metadata_exists( 'post', $this->submission_id, Meta_Keys::TOKEN ) && ! $attempt_owned_token ) {
+
+		if ( metadata_exists( 'post', $this->submission_id, Meta_Keys::TOKEN ) && ! metadata_exists( 'post', $this->submission_id, Meta_Keys::SUBMISSION_ATTEMPT_ID ) ) {
 			return false;
 		}
 		if ( null !== $this->effective_settings ) {

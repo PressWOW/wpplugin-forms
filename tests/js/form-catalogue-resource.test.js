@@ -1,9 +1,3 @@
-/**
- * Form catalogue resource-state contract.
- *
- * @package
- */
-
 import {
 	beginCatalogueLoad,
 	completeCatalogueLoad,
@@ -18,12 +12,26 @@ const deferred = () => {
 		resolve = onResolve;
 		reject = onReject;
 	} );
-
 	return { promise, resolve, reject };
 };
 
+const setupRequester = () => {
+	const first = deferred();
+	const second = deferred();
+	const fetcher = jest
+		.fn()
+		.mockReturnValueOnce( first.promise )
+		.mockReturnValueOnce( second.promise );
+	return {
+		first,
+		second,
+		fetcher,
+		request: createFormCatalogueRequester( fetcher ),
+	};
+};
+
 describe( 'form catalogue resource state', () => {
-	it( 'preserves the last good records while revalidating and after failure', () => {
+	it( 'preserves last good records across loading/error and ignores stale generations', () => {
 		const ready = {
 			status: 'ready',
 			generation: 1,
@@ -31,7 +39,6 @@ describe( 'form catalogue resource state', () => {
 			error: null,
 		};
 		const loading = beginCatalogueLoad( ready, 2 );
-
 		expect( loading ).toEqual( {
 			status: 'loading',
 			generation: 2,
@@ -46,71 +53,44 @@ describe( 'form catalogue resource state', () => {
 			records: ready.records,
 			error: expect.any( Error ),
 		} );
-	} );
 
-	it( 'ignores an older response after a newer generation commits', () => {
-		const initial = {
-			status: 'loading',
-			generation: 2,
-			records: [ { id: 1, title: 'Existing' } ],
-			error: null,
-		};
-		const newest = completeCatalogueLoad( initial, 2, [
+		const newest = completeCatalogueLoad( loading, 2, [
 			{ id: 2, title: 'Newest' },
 		] );
-
 		expect(
 			completeCatalogueLoad( newest, 1, [ { id: 3, title: 'Stale' } ] )
 		).toBe( newest );
-		expect(
-			failCatalogueLoad( newest, 1, new Error( 'late error' ) )
-		).toBe( newest );
+		expect( failCatalogueLoad( newest, 1, new Error( 'late' ) ) ).toBe(
+			newest
+		);
 	} );
 
 	it( 'coalesces only in-flight reads and refetches after settlement', async () => {
-		const first = deferred();
-		const second = deferred();
-		const fetcher = jest
-			.fn()
-			.mockReturnValueOnce( first.promise )
-			.mockReturnValueOnce( second.promise );
-		const request = createFormCatalogueRequester( fetcher );
-
+		const { first, second, fetcher, request } = setupRequester();
 		const one = request( 'host:7:selected:11', { path: '/forms?a=1' } );
-		const concurrent = request( 'host:7:selected:11', {
-			path: '/forms?a=1',
-		} );
+		expect( request( 'host:7:selected:11', { path: '/forms?a=1' } ) ).toBe(
+			one
+		);
 		expect( fetcher ).toHaveBeenCalledTimes( 1 );
-		expect( concurrent ).toBe( one );
 
 		first.resolve( [ { id: 1 } ] );
 		await one;
-		const afterSettlement = request( 'host:7:selected:11', {
-			path: '/forms?a=1',
-		} );
+		const next = request( 'host:7:selected:11', { path: '/forms?a=1' } );
 		expect( fetcher ).toHaveBeenCalledTimes( 2 );
-		expect( afterSettlement ).not.toBe( one );
-
+		expect( next ).not.toBe( one );
 		second.resolve( [ { id: 1 }, { id: 2 } ] );
-		await afterSettlement;
+		await next;
 	} );
 
 	it( 'evicts rejected reads so Retry performs a new request', async () => {
-		const first = deferred();
-		const retry = deferred();
-		const fetcher = jest
-			.fn()
-			.mockReturnValueOnce( first.promise )
-			.mockReturnValueOnce( retry.promise );
-		const request = createFormCatalogueRequester( fetcher );
-
+		const { first, second, fetcher, request } = setupRequester();
 		const failed = request( 'host:8:selected:0', { path: '/forms' } );
 		first.reject( new Error( 'offline' ) );
 		await expect( failed ).rejects.toThrow( 'offline' );
 
 		const retried = request( 'host:8:selected:0', { path: '/forms' } );
 		expect( fetcher ).toHaveBeenCalledTimes( 2 );
-		retry.resolve( [ { id: 4 } ] );
+		second.resolve( [ { id: 4 } ] );
 		await expect( retried ).resolves.toEqual( [ { id: 4 } ] );
 	} );
 } );

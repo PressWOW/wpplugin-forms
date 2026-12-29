@@ -27,23 +27,17 @@ export const StableEmbedIdentities = () => {
 		useDispatch( 'core/block-editor' );
 
 	useEffect( () => {
-		// Gutenberg can publish an empty selector result while it hydrates the
-		// persisted document. Do not let that transient value become the baseline
-		// or every loaded embed will be misclassified as a newly copied block.
 		if ( previousBlocks.current === null && blocks.length === 0 ) {
 			return;
 		}
-
-		// The first selector result is persisted editor state, not a copy event.
-		// Use it as its own baseline so missing/malformed embed IDs can migrate,
-		// while existing action identities remain untouched.
-		const baseline = previousBlocks.current ?? blocks;
-		const transaction = embedIdentityTransaction( blocks, baseline );
+		const transaction = embedIdentityTransaction(
+			blocks,
+			previousBlocks.current ?? blocks
+		);
 		previousBlocks.current = blocks;
 		if ( ! transaction.clientIds.length ) {
 			return;
 		}
-
 		__unstableMarkNextChangeAsNotPersistent?.(
 			! hasEditorUndo || hasEditorRedo ? { history: 'ignore' } : undefined
 		);

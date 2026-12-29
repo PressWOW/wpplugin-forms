@@ -9,17 +9,15 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Services\Visibility;
 
-/**
- * Carries the effective state produced by one ordered visibility pass.
- */
+/** Carries the effective state produced by one ordered visibility pass. */
 final readonly class Visibility_Result {
 
 	/**
-	 * @param array<string, bool>                 $conditions Condition results by runtime ID.
-	 * @param array<string, string|null>          $errors Stable condition errors by runtime ID.
-	 * @param array<string, bool>                 $fields Effective field visibility by key.
-	 * @param array<int, bool>                    $pages Effective page visibility by authored index.
-	 * @param array<string, mixed>                $expression_values Ordered effective formula values.
+	 * @param array<string, bool>        $conditions        Condition results by runtime ID.
+	 * @param array<string, string|null> $errors            Stable condition errors by runtime ID.
+	 * @param array<string, bool>        $fields            Effective field visibility by key.
+	 * @param array<int, bool>           $pages             Effective page visibility by authored index.
+	 * @param array<string, mixed>       $expression_values Ordered effective formula values.
 	 */
 	public function __construct(
 		private array $conditions,
@@ -72,9 +70,16 @@ final readonly class Visibility_Result {
 		return array_map( 'intval', array_keys( array_filter( $this->pages ) ) );
 	}
 
+	public function next_visible_page( int $after_index ): ?int {
+		foreach ( $this->pages as $index => $visible ) {
+			if ( $visible && (int) $index > $after_index ) {
+				return (int) $index;
+			}
+		}
+		return null;
+	}
+
 	/**
-	 * Filter a keyed value map without changing field order.
-	 *
 	 * @param array<string, mixed> $values Values.
 	 * @return array<string, mixed>
 	 */

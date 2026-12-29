@@ -12,12 +12,7 @@ namespace PressWOW\Forms\Services;
 use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\PostTypes\Submission_Post_Type;
 
-/**
- * Finds and reconciles attempt UUIDs stored on submission posts.
- *
- * This is deliberately not a repository or a second lifecycle aggregate. The
- * submission post and its protected meta remain authoritative.
- */
+/** Finds and reconciles attempt UUIDs stored on submission posts. */
 final class Submission_Attempt_Meta {
 
 	private const MAX_PUBLIC_RESPONSE_BYTES = 65536;
@@ -25,27 +20,17 @@ final class Submission_Attempt_Meta {
 	/** Return a canonical UUID v4 or a typed validation error. */
 	public function validate( string $attempt_id ): string|\WP_Error {
 		$attempt_id = strtolower( trim( $attempt_id ) );
-		if ( 1 !== preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $attempt_id ) ) {
-			return new \WP_Error(
-				'pwforms_invalid_attempt_id',
-				__( 'The submission attempt identifier is invalid.', 'presswow-forms' ),
-				array( 'status' => 400 )
-			);
-		}
-
-		return $attempt_id;
+		return wp_is_uuid( $attempt_id, 4 )
+			? $attempt_id
+			: new \WP_Error( 'pwforms_invalid_attempt_id', __( 'The submission attempt identifier is invalid.', 'presswow-forms' ), array( 'status' => 400 ) );
 	}
 
-	/**
-	 * Find the one submission post identified by an attempt UUID.
-	 *
-	 * @return \WP_Post|\WP_Error|null
-	 */
+	/** Find the one submission post identified by an attempt UUID. */
 	public function find( string $attempt_id ): \WP_Post|\WP_Error|null {
 		$ids = get_posts(
 			array(
 				'post_type'              => Submission_Post_Type::POST_TYPE,
-				'post_status'            => array( 'draft', 'pending', 'publish', 'private', 'trash' ),
+				'post_status'            => array( 'draft', 'publish', 'private', 'trash' ),
 				'posts_per_page'         => 2,
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
@@ -66,41 +51,48 @@ final class Submission_Attempt_Meta {
 		}
 
 		$post = get_post( (int) $ids[0] );
-		if ( $post instanceof \WP_Post && 'trash' === $post->post_status ) {
+		if ( ! $post instanceof \WP_Post ) {
+			return $this->inconsistent_error();
+		}
+		if ( 'trash' === $post->post_status ) {
 			$this->diagnose( 'trashed', $attempt_id, array( $post->ID ) );
 			return $this->inconsistent_error();
 		}
-		return $post instanceof \WP_Post ? $post : $this->inconsistent_error();
+		return $post;
 	}
 
-	/**
-	 * Persist the attempt identity immediately after post creation.
-	 */
+	/** Persist the attempt identity immediately after post creation. */
 	public function attach( int $submission_id, string $attempt_id, string $payload_hash, string $state ): bool {
-		$stored_id    = add_post_meta( $submission_id, Meta_Keys::SUBMISSION_ATTEMPT_ID, wp_slash( $attempt_id ), true )
-			|| hash_equals( $attempt_id, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_ATTEMPT_ID, true ) );
-		$stored_hash  = add_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, wp_slash( $payload_hash ), true )
-			|| hash_equals( $payload_hash, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, true ) );
-		$stored_state = add_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, wp_slash( $state ), true )
-			|| $state === (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- The variable is the authoritative expected value.
-
-		return $stored_id && $stored_hash && $stored_state;
+		$ok   = true;
+		$meta = array(
+			Meta_Keys::SUBMISSION_ATTEMPT_ID      => $attempt_id,
+			Meta_Keys::SUBMISSION_PAYLOAD_HASH    => $payload_hash,
+			Meta_Keys::SUBMISSION_LIFECYCLE_STATE => $state,
+		);
+		foreach ( $meta as $key => $expected ) {
+			$stored = add_post_meta( $submission_id, $key, wp_slash( $expected ), true )
+				|| hash_equals( $expected, (string) get_post_meta( $submission_id, $key, true ) );
+			$ok     = $ok && $stored;
+		}
+		return $ok;
 	}
 
 	/**
 	 * Build an HMAC of the canonical normalized payload and sensitive values.
 	 *
-	 * @param array<string, mixed> $payload Canonical ordinary values.
+	 * @param array<string, mixed> $payload   Canonical ordinary values.
 	 * @param array<string, mixed> $sensitive Canonical sensitive values.
 	 */
 	public function payload_hash( array $payload, array $sensitive = array() ): string {
-		$canonical = $this->canonicalize(
-			array(
-				'payload'   => $payload,
-				'sensitive' => $sensitive,
-			)
+		$encoded = wp_json_encode(
+			Schema_Value_Guard::canonicalize(
+				array(
+					'payload'   => $payload,
+					'sensitive' => $sensitive,
+				)
+			),
+			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
 		);
-		$encoded   = wp_json_encode( $canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 		return hash_hmac( 'sha256', is_string( $encoded ) ? $encoded : '', wp_salt( 'auth' ) );
 	}
 
@@ -109,8 +101,8 @@ final class Submission_Attempt_Meta {
 		$stored_hash = (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, true );
 		return '' !== $stored_hash
 			&& hash_equals( $stored_hash, $payload_hash )
-			&& $form_id === (int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, true ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- The arguments are the authoritative expected values.
-			&& $source_id === (int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- The arguments are the authoritative expected values.
+			&& (int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_FORM_ID, true ) === $form_id
+			&& (int) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_SOURCE_ID, true ) === $source_id
 			&& hash_equals( $embed_id, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_EMBED_ID, true ) );
 	}
 
@@ -120,16 +112,14 @@ final class Submission_Attempt_Meta {
 			return false;
 		}
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, wp_slash( $state ) );
-		return $state === (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- The variable is the authoritative expected value.
+		return hash_equals( $state, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true ) );
 	}
 
 	/** Replace the draft's empty-payload hash with its terminal canonical hash. */
 	public function finalize_payload_hash( int $submission_id, string $payload_hash ): bool {
-		$state = (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true );
-		if ( ! in_array( $state, array( 'draft', 'stored' ), true ) ) {
-			return hash_equals( $payload_hash, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, true ) );
+		if ( in_array( (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_LIFECYCLE_STATE, true ), array( 'draft', 'stored' ), true ) ) {
+			update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, wp_slash( $payload_hash ) );
 		}
-		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, wp_slash( $payload_hash ) );
 		return hash_equals( $payload_hash, (string) get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD_HASH, true ) );
 	}
 
@@ -139,8 +129,8 @@ final class Submission_Attempt_Meta {
 		if ( ! is_array( $stored ) || array() === $stored ) {
 			return null;
 		}
-		$error = $stored['error'] ?? null;
-		if ( is_array( $error ) ) {
+		if ( is_array( $stored['error'] ?? null ) ) {
+			$error = $stored['error'];
 			return new \WP_Error(
 				(string) ( $error['code'] ?? 'pwforms_submission_persistence_failed' ),
 				(string) ( $error['message'] ?? '' ),
@@ -150,11 +140,7 @@ final class Submission_Attempt_Meta {
 		return is_array( $stored['response'] ?? null ) ? $stored['response'] : null;
 	}
 
-	/**
-	 * Store one bounded visitor-facing result for ordinary replay.
-	 *
-	 * @param array<string, mixed>|\WP_Error $result Public result.
-	 */
+	/** @param array<string, mixed>|\WP_Error $result Public result. */
 	public function store_public_result( int $submission_id, array|\WP_Error $result ): bool {
 		$stored  = $result instanceof \WP_Error
 			? array(
@@ -171,7 +157,7 @@ final class Submission_Attempt_Meta {
 			return false;
 		}
 		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_PUBLIC_RESPONSE, wp_slash( $stored ) );
-		return $stored === get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PUBLIC_RESPONSE, true ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- The bounded value is the authoritative expected value.
+		return get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PUBLIC_RESPONSE, true ) === $stored;
 	}
 
 	/** Remove frozen action settings after a terminal result makes them unnecessary. */
@@ -188,41 +174,14 @@ final class Submission_Attempt_Meta {
 	}
 
 	public function conflict_error(): \WP_Error {
-		return new \WP_Error(
-			'pwforms_attempt_payload_conflict',
-			__( 'This submission attempt was already used with different form data.', 'presswow-forms' ),
-			array( 'status' => 409 )
-		);
+		return new \WP_Error( 'pwforms_attempt_payload_conflict', __( 'This submission attempt was already used with different form data.', 'presswow-forms' ), array( 'status' => 409 ) );
 	}
 
 	public function inconsistent_error(): \WP_Error {
-		return new \WP_Error(
-			'pwforms_attempt_inconsistent',
-			__( 'This submission attempt could not be resumed safely. Please retry or contact support.', 'presswow-forms' ),
-			array( 'status' => 409 )
-		);
+		return new \WP_Error( 'pwforms_attempt_inconsistent', __( 'This submission attempt could not be resumed safely. Please retry or contact support.', 'presswow-forms' ), array( 'status' => 409 ) );
 	}
 
-	/** @return mixed */
-	private function canonicalize( mixed $value ): mixed {
-		if ( ! is_array( $value ) ) {
-			return $value;
-		}
-		if ( array_is_list( $value ) ) {
-			return array_map( array( $this, 'canonicalize' ), $value );
-		}
-		ksort( $value, SORT_STRING );
-		foreach ( $value as $key => $item ) {
-			$value[ $key ] = $this->canonicalize( $item );
-		}
-		return $value;
-	}
-
-	/**
-	 * Emit bounded operational evidence without submitted values.
-	 *
-	 * @param array<int, int> $submission_ids Matching submission IDs.
-	 */
+	/** @param array<int, int> $submission_ids Matching submission IDs. */
 	private function diagnose( string $reason, string $attempt_id, array $submission_ids ): void {
 		$diagnostic = array(
 			'reason'         => sanitize_key( $reason ),

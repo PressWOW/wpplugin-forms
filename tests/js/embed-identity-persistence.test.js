@@ -1,124 +1,80 @@
-/**
- * Gutenberg persistence contract for immutable embed identities.
- *
- * @package
- */
-
 const React = require( 'react' );
-const { act } = require( 'react' );
-const { createRoot } = require( 'react-dom/client' );
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-const mockUpdateBlockAttributes = jest.fn();
-const mockMarkNextChangeAsNotPersistent = jest.fn();
-const mockRegisterPlugin = jest.fn();
-let mockBlocks = [];
-
-jest.mock(
-	'@wordpress/data',
-	() => ( {
-		useDispatch: () => ( {
-			updateBlockAttributes: mockUpdateBlockAttributes,
-			__unstableMarkNextChangeAsNotPersistent:
-				mockMarkNextChangeAsNotPersistent,
-		} ),
-		useSelect: ( selector ) =>
-			selector( () => ( { getBlocks: () => mockBlocks } ) ),
-	} ),
-	{ virtual: true }
-);
-jest.mock(
-	'@wordpress/plugins',
-	() => ( { registerPlugin: mockRegisterPlugin } ),
-	{ virtual: true }
-);
+const data = require( '@wordpress/data' );
+const { registerPlugin } = require( '@wordpress/plugins' );
+const { mount } = require( './helpers/render-react' );
 
 const {
 	StableEmbedIdentities,
 } = require( '../../src/js/editor/blocks/persist-embed-identities' );
 
-const EMBED_ID = '00000000-0000-4000-8000-000000000001';
-const COPY_ID = '00000000-0000-4000-8000-000000000002';
-const ACTION_ID = '00000000-0000-4000-8000-000000000010';
-const ACTION_COPY_ID = '00000000-0000-4000-8000-000000000011';
+const registrationCall = registerPlugin.mock.calls[ 0 ];
+const EMBED = '00000000-0000-4000-8000-000000000001';
+const COPY = '00000000-0000-4000-8000-000000000002';
+const ACT = '00000000-0000-4000-8000-000000000010';
+const ACT_COPY = '00000000-0000-4000-8000-000000000011';
 
-const embed = ( clientId, embedId ) => ( {
+const embed = ( clientId, embedId, actionId = ACT ) => ( {
 	name: 'pwforms/form',
 	clientId,
-	attributes: { formId: 7, embedId },
-	innerBlocks: [],
-} );
-
-const embedWithAction = ( clientId, embedId, actionId ) => ( {
-	...embed( clientId, embedId ),
 	attributes: {
-		...embed( clientId, embedId ).attributes,
+		formId: 7,
+		embedId,
 		overrideActions: true,
 		actions: [ { id: actionId, type: 'fixture', settings: {} } ],
 	},
+	innerBlocks: [],
 } );
 
 describe( 'embed identity persistence', () => {
-	let container;
-	let root;
+	let mockBlocks;
+	let updateBlockAttributes;
+	let markNotPersistent;
 
 	beforeEach( () => {
 		mockBlocks = [];
-		mockUpdateBlockAttributes.mockReset();
-		mockMarkNextChangeAsNotPersistent.mockReset();
-		jest.spyOn( globalThis.crypto, 'randomUUID' ).mockReturnValue(
-			COPY_ID
-		);
-		container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		root = createRoot( container );
+		updateBlockAttributes = jest.fn();
+		markNotPersistent = jest.fn();
+		jest.spyOn( globalThis.crypto, 'randomUUID' ).mockReturnValue( COPY );
+		data.__setStores( {
+			'core/block-editor': { getBlocks: () => mockBlocks },
+		} );
+		data.__setDispatchers( {
+			'core/block-editor': {
+				updateBlockAttributes,
+				__unstableMarkNextChangeAsNotPersistent: markNotPersistent,
+			},
+		} );
 	} );
 
-	afterEach( () => {
-		act( () => root.unmount() );
-		container.remove();
-		jest.restoreAllMocks();
-	} );
+	afterEach( () => jest.restoreAllMocks() );
 
 	it( 'registers one editor-wide identity owner', () => {
-		expect( mockRegisterPlugin ).toHaveBeenCalledWith(
+		expect( registrationCall ).toEqual( [
 			'pwforms-stable-embed-identities',
-			expect.objectContaining( { render: StableEmbedIdentities } )
-		);
+			expect.objectContaining( { render: StableEmbedIdentities } ),
+		] );
 	} );
 
 	it( 'repairs a copied embed with one unique-by-block update action', () => {
-		mockBlocks = [ embedWithAction( 'source', EMBED_ID, ACTION_ID ) ];
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
-		expect( mockUpdateBlockAttributes ).not.toHaveBeenCalled();
+		mockBlocks = [ embed( 'source', EMBED ) ];
+		const view = mount( React.createElement( StableEmbedIdentities ) );
+		expect( updateBlockAttributes ).not.toHaveBeenCalled();
 
 		globalThis.crypto.randomUUID
-			.mockReturnValueOnce( COPY_ID )
-			.mockReturnValueOnce( ACTION_COPY_ID );
-		mockBlocks = [
-			embedWithAction( 'source', EMBED_ID, ACTION_ID ),
-			embedWithAction( 'copy', EMBED_ID, ACTION_ID ),
-		];
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
+			.mockReturnValueOnce( COPY )
+			.mockReturnValueOnce( ACT_COPY );
+		mockBlocks = [ embed( 'source', EMBED ), embed( 'copy', EMBED ) ];
+		view.rerender( React.createElement( StableEmbedIdentities ) );
 
-		expect( mockUpdateBlockAttributes ).toHaveBeenCalledTimes( 1 );
-		expect( mockMarkNextChangeAsNotPersistent ).toHaveBeenCalledTimes( 1 );
-		expect( mockUpdateBlockAttributes ).toHaveBeenCalledWith(
+		expect( updateBlockAttributes ).toHaveBeenCalledTimes( 1 );
+		expect( markNotPersistent ).toHaveBeenCalledTimes( 1 );
+		expect( updateBlockAttributes ).toHaveBeenCalledWith(
 			[ 'copy' ],
 			{
 				copy: {
-					embedId: COPY_ID,
+					embedId: COPY,
 					actions: [
-						{
-							id: ACTION_COPY_ID,
-							type: 'fixture',
-							settings: {},
-						},
+						{ id: ACT_COPY, type: 'fixture', settings: {} },
 					],
 				},
 			},
@@ -126,43 +82,20 @@ describe( 'embed identity persistence', () => {
 		);
 	} );
 
-	it( 'ignores an empty hydration tick before baselining persisted actions', () => {
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
-		expect( mockUpdateBlockAttributes ).not.toHaveBeenCalled();
-
-		mockBlocks = [ embedWithAction( 'persisted', EMBED_ID, ACTION_ID ) ];
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
-
-		expect( mockUpdateBlockAttributes ).not.toHaveBeenCalled();
-		expect( mockMarkNextChangeAsNotPersistent ).not.toHaveBeenCalled();
-	} );
-
-	it( 'hydrates persisted action identities without rewriting them', () => {
-		const actionId = '00000000-0000-4000-8000-000000000010';
-		mockBlocks = [ embedWithAction( 'persisted', EMBED_ID, actionId ) ];
-
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
-
-		expect( mockUpdateBlockAttributes ).not.toHaveBeenCalled();
+	it( 'ignores an empty hydration tick and preserves persisted action identities', () => {
+		const view = mount( React.createElement( StableEmbedIdentities ) );
+		mockBlocks = [ embed( 'persisted', EMBED ) ];
+		view.rerender( React.createElement( StableEmbedIdentities ) );
+		expect( updateBlockAttributes ).not.toHaveBeenCalled();
+		expect( markNotPersistent ).not.toHaveBeenCalled();
 	} );
 
 	it( 'migrates a missing embed ID on hydration without changing action IDs', () => {
-		const actionId = '00000000-0000-4000-8000-000000000010';
-		mockBlocks = [ embedWithAction( 'legacy', '', actionId ) ];
-
-		act( () => {
-			root.render( React.createElement( StableEmbedIdentities ) );
-		} );
-
-		expect( mockUpdateBlockAttributes ).toHaveBeenCalledWith(
+		mockBlocks = [ embed( 'legacy', '' ) ];
+		mount( React.createElement( StableEmbedIdentities ) );
+		expect( updateBlockAttributes ).toHaveBeenCalledWith(
 			[ 'legacy' ],
-			{ legacy: { embedId: COPY_ID } },
+			{ legacy: { embedId: COPY } },
 			{ uniqueByBlock: true }
 		);
 	} );

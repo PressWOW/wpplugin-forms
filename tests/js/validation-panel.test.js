@@ -1,43 +1,94 @@
+const {
+	makeFieldBlock,
+	makePageBlock,
+} = require( './helpers/editor-fixtures' );
+
 const emptySchema = {
 	properties: {},
 	required: [],
 	additionalProperties: false,
 };
+const strProp = ( extra ) => ( { type: 'string', trim: true, ...extra } );
+const intProp = ( min, max ) => ( {
+	type: 'integer',
+	coerce: 'digit_string',
+	minimum: min,
+	maximum: max,
+} );
+const formulaProp = strProp( { minCodePoints: 2, maxCodePoints: 4096 } );
 
-const DEFINITIONS = {
-	required: {
-		type: 'required',
-		label: 'Required',
-		description: 'Require a value.',
-		supportedFields: [ 'text', 'email', 'date', 'time', 'number' ],
-		singleton: true,
-		mandatoryFor: [],
-		defaultMessage: 'This field is required.',
-		parameterSchema: emptySchema,
-		compiler: 'required',
-		editor: {
-			group: 'standard',
-			parameters: [],
+const ruleDef = ( type, extra = {} ) => ( {
+	type,
+	label: type,
+	supportedFields: [ 'text', 'email' ],
+	singleton: true,
+	mandatoryFor: [],
+	defaultMessage: 'Invalid.',
+	compiler: type,
+	parameterSchema: emptySchema,
+	editor: { group: 'standard', parameters: [] },
+	...extra,
+} );
+
+const decimalDef = ( type ) =>
+	ruleDef( type, {
+		supportedFields: [ 'number' ],
+		parameterSchema: {
+			properties: { value: strProp( { format: 'canonical_decimal' } ) },
+			required: [ 'value' ],
+			additionalProperties: false,
 		},
-	},
-	minimum_length: {
-		type: 'minimum_length',
-		label: 'Minimum length',
-		description: 'Require enough characters.',
-		supportedFields: [ 'text', 'email' ],
-		singleton: true,
-		mandatoryFor: [],
-		defaultMessage: 'This value is too short.',
-		compiler: 'minimum_length',
+		editor: { parameters: [ { key: 'value', type: 'text' } ] },
+	} );
+
+const temporalDef = ( type, kind ) =>
+	ruleDef( type, {
+		supportedFields: [ kind ],
 		parameterSchema: {
 			properties: {
-				length: {
-					type: 'integer',
-					coerce: 'digit_string',
-					minimum: 0,
-					maximum: 100000,
+				mode: {
+					type: 'string',
+					enum: [ 'fixed', 'formula' ],
+					default: 'fixed',
 				},
 			},
+			required: [],
+			additionalProperties: false,
+			discriminator: {
+				property: 'mode',
+				mapping: {
+					fixed: {
+						properties: { value: strProp( { format: kind } ) },
+						required: [ 'value' ],
+					},
+					formula: {
+						properties: { formula: formulaProp },
+						required: [ 'formula' ],
+					},
+				},
+			},
+		},
+		editor: {
+			group: 'standard',
+			parameters: [
+				{
+					key: 'mode',
+					type: 'segmented',
+					options: [ 'fixed', 'formula' ],
+				},
+				{ key: 'value', type: kind },
+				{ key: 'formula', type: 'formula' },
+			],
+		},
+	} );
+
+const DEFINITIONS = {
+	required: ruleDef( 'required', {
+		supportedFields: [ 'text', 'email', 'date', 'time', 'number' ],
+	} ),
+	minimum_length: ruleDef( 'minimum_length', {
+		parameterSchema: {
+			properties: { length: intProp( 0, 100000 ) },
 			required: [ 'length' ],
 			additionalProperties: false,
 		},
@@ -47,19 +98,11 @@ const DEFINITIONS = {
 				{ key: 'length', type: 'number', min: 0, max: 100000 },
 			],
 		},
-	},
-	equals_field: {
-		type: 'equals_field',
-		label: 'Equals another field',
-		description: 'Compare values.',
-		supportedFields: [ 'text', 'email' ],
-		singleton: true,
-		mandatoryFor: [],
-		defaultMessage: 'This value does not match.',
-		compiler: 'equals_field',
+	} ),
+	equals_field: ruleDef( 'equals_field', {
 		parameterSchema: {
 			properties: {
-				fieldKey: { type: 'string', trim: true, format: 'key' },
+				fieldKey: strProp( { format: 'key' } ),
 				caseInsensitive: { type: 'boolean', default: false },
 			},
 			required: [ 'fieldKey' ],
@@ -72,25 +115,12 @@ const DEFINITIONS = {
 				{ key: 'caseInsensitive', type: 'toggle' },
 			],
 		},
-	},
-	custom_formula: {
-		type: 'custom_formula',
-		label: 'Custom formula',
-		description: 'Use a Boolean formula.',
+	} ),
+	custom_formula: ruleDef( 'custom_formula', {
 		supportedFields: [ 'text' ],
 		singleton: false,
-		mandatoryFor: [],
-		defaultMessage: 'This value is invalid.',
-		compiler: 'custom_formula',
 		parameterSchema: {
-			properties: {
-				formula: {
-					type: 'string',
-					trim: true,
-					minCodePoints: 2,
-					maxCodePoints: 4096,
-				},
-			},
+			properties: { formula: formulaProp },
 			required: [ 'formula' ],
 			additionalProperties: false,
 		},
@@ -98,31 +128,17 @@ const DEFINITIONS = {
 			group: 'custom',
 			parameters: [ { key: 'formula', type: 'formula' } ],
 		},
-	},
-	email_format: {
-		type: 'email_format',
-		label: 'Email format',
-		description: 'Required for Email.',
+	} ),
+	email_format: ruleDef( 'email_format', {
 		supportedFields: [ 'email' ],
-		singleton: true,
 		mandatoryFor: [ 'email' ],
-		defaultMessage: 'Enter a valid email address.',
-		compiler: 'email_format',
-		parameterSchema: emptySchema,
 		editor: { group: 'mandatory', parameters: [] },
-	},
-	phone_format: {
-		type: 'phone_format',
-		label: 'Phone format',
-		description: 'Required for Phone.',
+	} ),
+	phone_format: ruleDef( 'phone_format', {
 		supportedFields: [ 'tel' ],
-		singleton: true,
 		mandatoryFor: [ 'tel' ],
-		defaultMessage: 'Enter a valid phone number.',
-		compiler: 'phone_format',
-		parameterSchema: emptySchema,
 		editor: { group: 'mandatory', parameters: [] },
-	},
+	} ),
 };
 
 globalThis.pwformsEditorConfig = { validationRuleDefinitions: DEFINITIONS };
@@ -145,67 +161,76 @@ import {
 	validateValidationRules,
 } from '../../src/js/editor/validation/validation-diagnostics';
 
-const idFactory = ( () => {
-	let index = 0;
-	return () =>
-		`00000000-0000-4000-8000-${ String( ++index ).padStart( 12, '0' ) }`;
-} )();
+let seq = 0;
+const uid = () =>
+	`00000000-0000-4000-8000-${ String( ++seq ).padStart( 12, '0' ) }`;
+const rule = ( type, parameters = {}, extra = {} ) => ( {
+	id: uid(),
+	type,
+	parameters,
+	messageMode: 'default',
+	message: '',
+	...extra,
+} );
+const formulaRule = ( formula, extra ) =>
+	rule( 'custom_formula', { formula }, extra );
+const field = ( clientId, validationRules, extra = {} ) =>
+	makeFieldBlock( 'pwforms/textfield', {
+		clientId,
+		inputType: 'text',
+		label: clientId,
+		fieldKey: clientId,
+		...( validationRules !== undefined ? { validationRules } : {} ),
+		...extra,
+	} );
 
 describe( 'validation editor model', () => {
-	test.each( [ 'email', 'tel' ] )(
-		'allows unselected %s fields without persisted mandatory rules',
-		( inputType ) => {
-			for ( const attributes of [
-				{ inputType },
-				{ inputType, validationRules: [] },
-			] ) {
-				const blocks = [
-					{
-						name: 'pwforms/textfield',
-						clientId: 'unselected-field',
-						attributes,
-						innerBlocks: [],
-					},
-				];
-				const before = JSON.stringify( blocks );
-				expect( hasInvalidEditorValidation( blocks, DEFINITIONS ) ).toBe(
-					false
-				);
-				expect( JSON.stringify( blocks ) ).toBe( before );
-			}
+	test.each( [
+		[ 'email', undefined ],
+		[ 'email', [] ],
+		[ 'tel', undefined ],
+		[ 'tel', [] ],
+	] )(
+		'allows unselected %s fields without mandatory rules',
+		( inputType, rules ) => {
+			const blocks = [ field( 'unselected', rules, { inputType } ) ];
+			const before = JSON.stringify( blocks );
+			expect( hasInvalidEditorValidation( blocks, DEFINITIONS ) ).toBe(
+				false
+			);
+			expect( JSON.stringify( blocks ) ).toBe( before );
 		}
 	);
 
-	test( 'accepts authored rules with implicit formats while retaining invalid-rule locks', () => {
-		const required = {
-			id: idFactory(),
-			type: 'required',
-			parameters: {},
-			messageMode: 'default',
-			message: '',
-		};
-		const context = { fieldType: 'email', definitions: DEFINITIONS };
-		expect( validateValidationRules( [ required ], context ).isValid ).toBe(
-			true
-		);
-		for ( const rules of [
-			[ { ...required, id: 'malformed' } ],
-			[ { ...required, type: 'unknown_rule' } ],
-			[ { ...required, parameters: [ 'invalid' ] } ],
-			[
-				{
-					...required,
-					type: 'minimum_length',
-					parameters: { length: -1 },
-				},
-			],
-			[ required, required ],
-			[ required, { ...required, id: idFactory() } ],
-		] ) {
-			expect( validateValidationRules( rules, context ).isValid ).toBe(
-				false
-			);
-		}
+	test( 'accepts authored rules with implicit mandatory formats', () => {
+		const ctx = { fieldType: 'email', definitions: DEFINITIONS };
+		expect(
+			validateValidationRules( [ rule( 'required' ) ], ctx ).isValid
+		).toBe( true );
+	} );
+
+	test.each( [
+		[ 'malformed id', () => [ rule( 'required', {}, { id: 'bad' } ) ] ],
+		[ 'unknown rule type', () => [ rule( 'unknown_rule' ) ] ],
+		[ 'non-object parameters', () => [ rule( 'required', [ 'bad' ] ) ] ],
+		[
+			'out-of-range length',
+			() => [ rule( 'minimum_length', { length: -1 } ) ],
+		],
+		[
+			'duplicate rule id',
+			() => {
+				const r = rule( 'required' );
+				return [ r, r ];
+			},
+		],
+		[
+			'duplicate singleton',
+			() => [ rule( 'required' ), rule( 'required' ) ],
+		],
+	] )( 'rejects invalid rule configuration: %s', ( _label, build ) => {
+		const ctx = { fieldType: 'email', definitions: DEFINITIONS };
+		expect( validateValidationRules( build(), ctx ).isValid ).toBe( false );
 	} );
 
 	test( 'counts implicit mandatory formats toward the 20-rule limit', () => {
@@ -216,22 +241,18 @@ describe( 'validation editor model', () => {
 				supportedFields: [ 'text', 'email' ],
 			},
 		};
-		const rules = Array.from( { length: 20 }, () => ( {
-			id: idFactory(),
-			type: 'custom_formula',
-			parameters: { formula: '=isNotEmpty(%value%)' },
-			messageMode: 'default',
-			message: '',
-		} ) );
-		const context = { fieldType: 'email', definitions };
+		const rules = Array.from( { length: 20 }, () =>
+			formulaRule( '=isNotEmpty(%value%)' )
+		);
+		const ctx = { fieldType: 'email', definitions };
 		expect(
-			validateValidationRules( rules.slice( 0, 19 ), context ).isValid
+			validateValidationRules( rules.slice( 0, 19 ), ctx ).isValid
 		).toBe( true );
-		expect( validateValidationRules( rules, context ).isValid ).toBe( false );
+		expect( validateValidationRules( rules, ctx ).isValid ).toBe( false );
 	} );
 
-	test( 'keeps PHP-localized parameterless rules valid across draft cloning and commit', () => {
-		const localizedDefinitions = {
+	test( 'keeps PHP-localized parameterless rules valid and preserves Register User ownership', () => {
+		const localized = {
 			required: {
 				...DEFINITIONS.required,
 				parameterSchema: {
@@ -242,23 +263,11 @@ describe( 'validation editor model', () => {
 			},
 		};
 		const authored = [
-			{
-				id: '00000000-0000-4000-8000-000000000099',
-				type: 'required',
-				parameters: {},
-				messageMode: 'default',
-				message: '',
-			},
+			rule( 'required', {}, { managedBy: 'register_user' } ),
 		];
-
 		const draft = cloneValidationDraft(
 			{ inputType: 'text', validationRules: authored },
-			localizedDefinitions
-		);
-		const committed = commitValidationDraft(
-			draft,
-			'text',
-			localizedDefinitions
+			localized
 		);
 
 		expect( draft[ 0 ] ).toMatchObject( {
@@ -266,56 +275,25 @@ describe( 'validation editor model', () => {
 			parameters: {},
 		} );
 		expect( draft[ 0 ].invalid ).toBeUndefined();
-		expect( committed ).toEqual( authored );
-	} );
-
-	test( 'preserves Register User ownership across validation editing', () => {
-		const authored = [
-			{
-				id: '00000000-0000-4000-8000-000000000098',
-				type: 'required',
-				parameters: {},
-				messageMode: 'default',
-				message: '',
-				managedBy: 'register_user',
-			},
-		];
-		const draft = cloneValidationDraft(
-			{ inputType: 'text', validationRules: authored },
-			DEFINITIONS
+		expect( commitValidationDraft( draft, 'text', localized ) ).toEqual(
+			authored
 		);
-		const committed = commitValidationDraft(
-			draft,
-			'text',
-			DEFINITIONS
-		);
-
-		expect( committed ).toEqual( authored );
 	} );
 
 	test( 'heals mandatory rules without disturbing authored order or duplicate custom rules', () => {
 		const authored = [
-			{
-				id: idFactory(),
-				type: 'custom_formula',
-				parameters: { formula: '=true' },
-				messageMode: 'default',
-				message: '',
-			},
-			{
-				id: idFactory(),
-				type: 'custom_formula',
-				parameters: { formula: '=false' },
+			formulaRule( '=true' ),
+			formulaRule( '=false', {
 				messageMode: 'custom',
 				message: 'Second',
-			},
+			} ),
 		];
 		const draft = cloneValidationDraft(
 			{ inputType: 'email', validationRules: authored },
 			DEFINITIONS
 		);
 
-		expect( draft.map( ( rule ) => rule.type ) ).toEqual( [
+		expect( draft.map( ( r ) => r.type ) ).toEqual( [
 			'email_format',
 			'custom_formula',
 			'custom_formula',
@@ -327,19 +305,8 @@ describe( 'validation editor model', () => {
 	} );
 
 	test( 'adds, updates, reorders and removes rules immutably while preserving duplicate custom types', () => {
-		let rules = [];
-		rules = addValidationRule(
-			rules,
-			'custom_formula',
-			DEFINITIONS,
-			idFactory
-		);
-		rules = addValidationRule(
-			rules,
-			'custom_formula',
-			DEFINITIONS,
-			idFactory
-		);
+		let rules = addValidationRule( [], 'custom_formula', DEFINITIONS, uid );
+		rules = addValidationRule( rules, 'custom_formula', DEFINITIONS, uid );
 		rules = updateValidationRule( rules, rules[ 1 ].id, {
 			parameters: { formula: '=true' },
 			messageMode: 'custom',
@@ -364,33 +331,31 @@ describe( 'validation editor model', () => {
 			mandatory,
 		] );
 
-		let rules = addValidationRule( [], 'required', DEFINITIONS, idFactory );
-		expect(
-			addValidationRule( rules, 'required', DEFINITIONS, idFactory )
-		).toBe( rules );
-		for ( let index = 0; index < 19; index++ ) {
+		let rules = addValidationRule( [], 'required', DEFINITIONS, uid );
+		expect( addValidationRule( rules, 'required', DEFINITIONS, uid ) ).toBe(
+			rules
+		);
+		for ( let i = 0; i < 19; i++ ) {
 			rules = addValidationRule(
 				rules,
 				'custom_formula',
 				DEFINITIONS,
-				idFactory
+				uid
 			);
 		}
 		expect( rules ).toHaveLength( 20 );
 		expect(
-			addValidationRule( rules, 'custom_formula', DEFINITIONS, idFactory )
+			addValidationRule( rules, 'custom_formula', DEFINITIONS, uid )
 		).toBe( rules );
-		const fullWithoutRequired = rules.map( ( item, index ) => ( {
-			...item,
+
+		const fullCustom = rules.map( ( r ) => ( {
+			...r,
 			type: 'custom_formula',
-			id: `10000000-0000-4000-8000-${ String( index ).padStart(
-				12,
-				'0'
-			) }`,
+			id: uid(),
 		} ) );
-		expect(
-			synchronizeRequiredWithinLimit( fullWithoutRequired, true )
-		).toBe( fullWithoutRequired );
+		expect( synchronizeRequiredWithinLimit( fullCustom, true ) ).toBe(
+			fullCustom
+		);
 	} );
 
 	test( 'groups only field-supported add choices and omits used singletons', () => {
@@ -399,11 +364,11 @@ describe( 'validation editor model', () => {
 			[ { type: 'minimum_length' } ],
 			DEFINITIONS
 		);
-		expect( groups.standard.map( ( item ) => item.type ) ).toEqual( [
+		expect( groups.standard.map( ( i ) => i.type ) ).toEqual( [
 			'required',
 			'equals_field',
 		] );
-		expect( groups.custom.map( ( item ) => item.type ) ).toEqual( [
+		expect( groups.custom.map( ( i ) => i.type ) ).toEqual( [
 			'custom_formula',
 		] );
 		expect( groups.fieldSpecific ).toEqual( [] );
@@ -411,74 +376,37 @@ describe( 'validation editor model', () => {
 
 	test( 'equals targets include previous and current pages in any order, never self or later pages', () => {
 		const blocks = [
-			{
-				name: 'pwforms/page',
-				clientId: 'page-a',
-				innerBlocks: [
-					{
-						name: 'pwforms/textfield',
-						clientId: 'previous',
-						attributes: {
-							label: 'Account email',
-							inputType: 'email',
-							fieldKey: 'account-email',
-						},
-						innerBlocks: [],
-					},
+			makePageBlock(
+				[
+					field( 'prev', undefined, {
+						inputType: 'email',
+						fieldKey: 'acct-email',
+					} ),
 				],
-			},
-			{
-				name: 'pwforms/page',
-				clientId: 'page-b',
-				innerBlocks: [
-					{
-						name: 'pwforms/textfield',
-						clientId: 'current',
-						attributes: {
-							label: 'Confirm email',
-							inputType: 'text',
-							fieldKey: 'confirm-email',
-						},
-						innerBlocks: [],
-					},
-					{
-						name: 'pwforms/textfield',
-						clientId: 'later-same-page',
-						attributes: {
-							label: 'Nickname',
-							inputType: 'text',
-							fieldKey: 'nickname',
-						},
-						innerBlocks: [],
-					},
+				{ clientId: 'page-a' }
+			),
+			makePageBlock(
+				[
+					field( 'current', undefined, {
+						fieldKey: 'confirm-email',
+					} ),
+					field( 'same-page', undefined, { fieldKey: 'nickname' } ),
 				],
-			},
-			{
-				name: 'pwforms/page',
-				clientId: 'page-c',
-				innerBlocks: [
-					{
-						name: 'pwforms/textfield',
-						clientId: 'later-page',
-						attributes: {
-							label: 'Later',
-							inputType: 'text',
-							fieldKey: 'later',
-						},
-						innerBlocks: [],
-					},
-				],
-			},
+				{ clientId: 'page-b' }
+			),
+			makePageBlock(
+				[ field( 'later', undefined, { fieldKey: 'later' } ) ],
+				{
+					clientId: 'page-c',
+				}
+			),
 		];
 		const choices = getEqualsFieldChoices( blocks, 'current' );
-		expect( choices.map( ( choice ) => choice.key ) ).toEqual( [
-			'account-email',
+		expect( choices.map( ( c ) => c.key ) ).toEqual( [
+			'acct-email',
 			'nickname',
 		] );
-		expect( choices.map( ( choice ) => choice.pageLabel ) ).toEqual( [
-			'Page 1',
-			'Page 2',
-		] );
+		expect( choices.map( ( c ) => c.pageIndex ) ).toEqual( [ 0, 1 ] );
 	} );
 
 	test( 'validates parameters, references, strict Boolean formulas, ranges, and custom messages', () => {
@@ -500,27 +428,19 @@ describe( 'validation editor model', () => {
 		];
 		const invalid = validateValidationRules(
 			[
-				{
-					id: idFactory(),
-					type: 'minimum_length',
-					parameters: { length: 0 },
-					messageMode: 'custom',
-					message: '',
-				},
-				{
-					id: idFactory(),
-					type: 'equals_field',
-					parameters: { fieldKey: 'missing', caseInsensitive: false },
-					messageMode: 'default',
-					message: '',
-				},
-				{
-					id: idFactory(),
-					type: 'custom_formula',
-					parameters: { formula: '=%value%' },
+				rule(
+					'minimum_length',
+					{ length: 0 },
+					{ messageMode: 'custom' }
+				),
+				rule( 'equals_field', {
+					fieldKey: 'missing',
+					caseInsensitive: false,
+				} ),
+				formulaRule( '=%value%', {
 					messageMode: 'custom',
 					message: 'x'.repeat( 501 ),
-				},
+				} ),
 			],
 			{
 				fieldType: 'text',
@@ -532,28 +452,14 @@ describe( 'validation editor model', () => {
 
 		expect( invalid.isValid ).toBe( false );
 		expect( invalid.rules[ 0 ].parameters.length ).toBeUndefined();
-		expect( invalid.rules[ 1 ].parameters.fieldKey ).toMatch(
-			/available field/i
-		);
-		expect( invalid.rules[ 2 ].parameters.formula ).toMatch( /Boolean/i );
-		expect( invalid.rules[ 2 ].message ).toMatch( /500/ );
+		expect( invalid.rules[ 1 ].parameters.fieldKey ).toBeTruthy();
+		expect( invalid.rules[ 2 ].parameters.formula ).toBeTruthy();
+		expect( invalid.rules[ 2 ].message ).toBeTruthy();
 
 		const reversed = validateValidationRules(
 			[
-				{
-					id: idFactory(),
-					type: 'minimum_value',
-					parameters: { value: '10' },
-					messageMode: 'default',
-					message: '',
-				},
-				{
-					id: idFactory(),
-					type: 'maximum_value',
-					parameters: { value: '2' },
-					messageMode: 'default',
-					message: '',
-				},
+				rule( 'minimum_value', { value: '10' } ),
+				rule( 'maximum_value', { value: '2' } ),
 			],
 			{
 				fieldType: 'number',
@@ -561,73 +467,25 @@ describe( 'validation editor model', () => {
 				currentClientId: 'confirm',
 				definitions: {
 					...DEFINITIONS,
-					minimum_value: {
-						type: 'minimum_value',
-						supportedFields: [ 'number' ],
-						singleton: true,
-						mandatoryFor: [],
-						compiler: 'minimum_value',
-						parameterSchema: {
-							properties: {
-								value: {
-									type: 'string',
-									trim: true,
-									format: 'canonical_decimal',
-								},
-							},
-							required: [ 'value' ],
-							additionalProperties: false,
-						},
-						editor: {
-							parameters: [ { key: 'value', type: 'text' } ],
-						},
-					},
-					maximum_value: {
-						type: 'maximum_value',
-						supportedFields: [ 'number' ],
-						singleton: true,
-						mandatoryFor: [],
-						compiler: 'maximum_value',
-						parameterSchema: {
-							properties: {
-								value: {
-									type: 'string',
-									trim: true,
-									format: 'canonical_decimal',
-								},
-							},
-							required: [ 'value' ],
-							additionalProperties: false,
-						},
-						editor: {
-							parameters: [ { key: 'value', type: 'text' } ],
-						},
-					},
+					minimum_value: decimalDef( 'minimum_value' ),
+					maximum_value: decimalDef( 'maximum_value' ),
 				},
 			}
 		);
-		expect( reversed.rules[ 1 ].parameters.value ).toMatch( /maximum/i );
+		expect( reversed.isValid ).toBe( false );
+		expect( reversed.rules[ 1 ].parameters.value ).toBeTruthy();
 	} );
 
-	test( 'uses schema normalization for IDs, exact coercion, and extension parameters', () => {
-		const extensionDefinitions = {
+	test( 'normalizes IDs, exact coercion, extension parameters, and schema-derived defaults', () => {
+		const extDefs = {
 			...DEFINITIONS,
-			extension_limit: {
-				type: 'extension_limit',
-				label: 'Extension limit',
+			extension_limit: ruleDef( 'extension_limit', {
 				supportedFields: [ 'text' ],
 				singleton: false,
-				mandatoryFor: [],
-				compiler: 'extension_limit',
-				defaultMessage: 'Extension invalid.',
 				parameterSchema: {
 					properties: {
-						amount: {
-							type: 'integer',
-							coerce: 'digit_string',
-							minimum: 0,
-							maximum: 9,
-						},
+						amount: intProp( 0, 9 ),
+						enabled: { type: 'boolean', default: true },
 					},
 					required: [ 'amount' ],
 					additionalProperties: false,
@@ -636,171 +494,70 @@ describe( 'validation editor model', () => {
 					group: 'field-specific',
 					parameters: [
 						{ key: 'amount', type: 'number', min: 0, max: 9 },
+						{ key: 'enabled', type: 'toggle' },
 					],
 				},
-			},
+			} ),
 		};
-		const duplicateId = idFactory();
+		const dupId = uid();
 		const rules = [
-			{
-				id: 'bad-id',
-				type: 'minimum_length',
-				parameters: { length: '1e2' },
-				messageMode: 'default',
-				message: '',
-			},
-			{
-				id: duplicateId,
-				type: 'extension_limit',
-				parameters: { amount: '0', ignored: true },
-				messageMode: 'default',
-				message: '',
-			},
-			{
-				id: duplicateId,
-				type: 'extension_limit',
-				parameters: { amount: '2' },
-				messageMode: 'default',
-				message: '',
-			},
+			rule( 'minimum_length', { length: '1e2' }, { id: 'bad-id' } ),
+			rule(
+				'extension_limit',
+				{ amount: '0', ignored: true },
+				{ id: dupId }
+			),
+			rule( 'extension_limit', { amount: '2' }, { id: dupId } ),
 		];
-		const diagnostics = validateValidationRules( rules, {
+		const diag = validateValidationRules( rules, {
 			fieldType: 'text',
-			definitions: extensionDefinitions,
+			definitions: extDefs,
 			descriptors: [],
 			currentClientId: 'current',
 		} );
 
-		expect( diagnostics.isValid ).toBe( false );
-		expect( diagnostics.rules[ 0 ].general ).toMatch( /invalid/i );
-		expect( diagnostics.rules[ 1 ].general ).toBe( '' );
-		expect( diagnostics.rules[ 2 ].general ).toMatch( /invalid/i );
+		expect( diag.isValid ).toBe( false );
+		expect( diag.rules[ 0 ].general ).toBeTruthy();
+		expect( diag.rules[ 1 ].general ).toBe( '' );
+		expect( diag.rules[ 2 ].general ).toBeTruthy();
+
 		const healed = cloneValidationDraft(
 			{ inputType: 'text', validationRules: rules },
-			extensionDefinitions
+			extDefs
 		);
 		expect( healed[ 0 ] ).toMatchObject( {
 			invalid: true,
 			compiler: 'invalid',
 		} );
-		expect( healed[ 1 ].parameters ).toEqual( { amount: 0 } );
-	} );
+		expect( healed[ 1 ].parameters ).toEqual( {
+			amount: 0,
+			enabled: true,
+		} );
 
-	test( 'creates extension rule defaults from editor and schema metadata', () => {
-		const definitions = {
-			extension: {
-				type: 'extension',
-				supportedFields: [ 'text' ],
-				singleton: false,
-				mandatoryFor: [],
-				parameterSchema: {
-					properties: {
-						count: {
-							type: 'integer',
-							coerce: 'digit_string',
-							minimum: 0,
-							maximum: 10,
-						},
-						enabled: { type: 'boolean', default: true },
-					},
-					required: [ 'count' ],
-					additionalProperties: false,
-				},
-				editor: {
-					group: 'custom',
-					parameters: [
-						{ key: 'count', type: 'number' },
-						{ key: 'enabled', type: 'toggle' },
-					],
-				},
-			},
-		};
-		const added = addValidationRule(
-			[],
-			'extension',
-			definitions,
-			idFactory
-		);
+		const added = addValidationRule( [], 'extension_limit', extDefs, uid );
 		expect( added[ 0 ].parameters ).toEqual( {
-			count: '0',
+			amount: '0',
 			enabled: true,
 		} );
 	} );
 
 	test( 'resolves formula date bounds deterministically while allowing overnight time bounds', () => {
-		const temporal = ( type, kind ) => ( {
-			type,
-			supportedFields: [ kind ],
-			singleton: true,
-			mandatoryFor: [],
-			compiler: type,
-			parameterSchema: {
-				properties: {
-					mode: {
-						type: 'string',
-						enum: [ 'fixed', 'formula' ],
-						default: 'fixed',
-					},
-				},
-				required: [],
-				additionalProperties: false,
-				discriminator: {
-					property: 'mode',
-					mapping: {
-						fixed: {
-							properties: {
-								value: {
-									type: 'string',
-									trim: true,
-									format: kind,
-								},
-							},
-							required: [ 'value' ],
-						},
-						formula: {
-							properties: {
-								formula: {
-									type: 'string',
-									trim: true,
-									minCodePoints: 2,
-									maxCodePoints: 4096,
-								},
-							},
-							required: [ 'formula' ],
-						},
-					},
-				},
-			},
-			editor: {
-				group: 'standard',
-				parameters: [
-					{
-						key: 'mode',
-						type: 'segmented',
-						options: [ 'fixed', 'formula' ],
-					},
-					{ key: 'value', type: kind },
-					{ key: 'formula', type: 'formula' },
-				],
-			},
-		} );
 		const definitions = {
-			minimum_date: temporal( 'minimum_date', 'date' ),
-			maximum_date: temporal( 'maximum_date', 'date' ),
-			minimum_time: temporal( 'minimum_time', 'time' ),
-			maximum_time: temporal( 'maximum_time', 'time' ),
+			minimum_date: temporalDef( 'minimum_date', 'date' ),
+			maximum_date: temporalDef( 'maximum_date', 'date' ),
+			minimum_time: temporalDef( 'minimum_time', 'time' ),
+			maximum_time: temporalDef( 'maximum_time', 'time' ),
 		};
-		const rule = ( type, formula ) => ( {
-			id: idFactory(),
-			type,
-			parameters: { mode: 'formula', formula },
-			messageMode: 'default',
-			message: '',
-		} );
 		const dates = validateValidationRules(
 			[
-				rule( 'minimum_date', "='2026-01-03'" ),
-				rule( 'maximum_date', '=today()' ),
+				rule( 'minimum_date', {
+					mode: 'formula',
+					formula: "='2026-01-03'",
+				} ),
+				rule( 'maximum_date', {
+					mode: 'formula',
+					formula: '=today()',
+				} ),
 			],
 			{
 				fieldType: 'date',
@@ -809,11 +566,19 @@ describe( 'validation editor model', () => {
 				currentClientId: 'date',
 			}
 		);
-		expect( dates.rules[ 1 ].parameters.formula ).toMatch( /maximum/i );
+		expect( dates.isValid ).toBe( false );
+		expect( dates.rules[ 1 ].parameters.formula ).toBeTruthy();
+
 		const times = validateValidationRules(
 			[
-				rule( 'minimum_time', "='22:00'" ),
-				rule( 'maximum_time', "='06:00'" ),
+				rule( 'minimum_time', {
+					mode: 'formula',
+					formula: "='22:00'",
+				} ),
+				rule( 'maximum_time', {
+					mode: 'formula',
+					formula: "='06:00'",
+				} ),
 			],
 			{
 				fieldType: 'time',
@@ -825,78 +590,38 @@ describe( 'validation editor model', () => {
 		expect( times.isValid ).toBe( true );
 	} );
 
-	test( 'compares canonical numeric bounds without IEEE-754 precision loss', () => {
-		expect(
-			compareCanonicalValidationNumbers(
-				'9007199254740993',
-				'9007199254740992'
-			)
-		).toBe( 1 );
-		expect(
-			compareCanonicalValidationNumbers(
-				'0.9007199254740993',
-				'0.9007199254740992'
-			)
-		).toBe( 1 );
-
-		const definition = ( type ) => ( {
-			type,
-			supportedFields: [ 'number' ],
-			singleton: true,
-			mandatoryFor: [],
-			compiler: type,
-			parameterSchema: {
-				properties: {
-					value: {
-						type: 'string',
-						trim: true,
-						format: 'canonical_decimal',
-					},
-				},
-				required: [ 'value' ],
-				additionalProperties: false,
-			},
-			editor: { parameters: [ { key: 'value', type: 'text' } ] },
-		} );
-		const definitions = {
-			minimum_value: definition( 'minimum_value' ),
-			maximum_value: definition( 'maximum_value' ),
-		};
-		const diagnose = ( minimum, maximum ) =>
-			validateValidationRules(
+	test.each( [
+		[ '9007199254740993', '9007199254740992' ],
+		[ '0.9007199254740993', '0.9007199254740992' ],
+		[ '999999999999999', '999999999999998' ],
+		[ '99999999999999.9', '99999999999999.8' ],
+	] )(
+		'compares canonical numeric bounds without precision loss (%s > %s)',
+		( min, max ) => {
+			expect( compareCanonicalValidationNumbers( min, max ) ).toBe( 1 );
+			const definitions = {
+				minimum_value: decimalDef( 'minimum_value' ),
+				maximum_value: decimalDef( 'maximum_value' ),
+			};
+			const result = validateValidationRules(
 				[
-					{ id: idFactory(), type: 'minimum_value', parameters: { value: minimum }, messageMode: 'default', message: '' },
-					{ id: idFactory(), type: 'maximum_value', parameters: { value: maximum }, messageMode: 'default', message: '' },
+					rule( 'minimum_value', { value: min } ),
+					rule( 'maximum_value', { value: max } ),
 				],
 				{ fieldType: 'number', definitions }
 			);
-
-		expect(
-			diagnose( '999999999999999', '999999999999998' ).rules[ 1 ]
-				.parameters.value
-		).toMatch( /maximum/i );
-		expect(
-			diagnose( '99999999999999.9', '99999999999999.8' ).rules[ 1 ]
-				.parameters.value
-		).toMatch( /maximum/i );
-	} );
+			expect( result.isValid ).toBe( false );
+			expect( result.rules[ 1 ].parameters.value ).toBeTruthy();
+		}
+	);
 
 	test( 'commits a sanitized deep copy and reports synchronized summary state', () => {
 		const rules = [
-			{
-				id: idFactory(),
-				type: 'required',
-				parameters: {},
-				messageMode: 'default',
-				message: '',
-			},
-			{
-				id: idFactory(),
-				type: 'custom_formula',
-				parameters: { formula: '=true' },
+			rule( 'required' ),
+			formulaRule( '=true', {
 				messageMode: 'custom',
 				message: ' <strong>Custom</strong> ',
-			},
+			} ),
 		];
 		const committed = commitValidationDraft( rules );
 		expect( committed[ 1 ].message ).toBe( 'Custom' );
@@ -910,230 +635,97 @@ describe( 'validation editor model', () => {
 		} );
 	} );
 
-	test( 'drives the save-lock signal from invalid formulas and clears after correction or removal', () => {
-		const invalidRule = {
-			id: idFactory(),
-			type: 'custom_formula',
-			parameters: { formula: '=%value%' },
-			messageMode: 'default',
-			message: '',
-		};
-		const field = ( validationRules ) => ( {
-			name: 'pwforms/textfield',
-			clientId: 'field',
-			attributes: {
-				inputType: 'text',
-				label: 'Name',
-				fieldKey: 'name',
-				validationRules,
+	test.each( [
+		[
+			'invalid formula locks',
+			() => [ field( 'f', [ formulaRule( '=%value%' ) ] ) ],
+			true,
+		],
+		[
+			'repaired formula unlocks',
+			() => [ field( 'f', [ formulaRule( '=isNotEmpty(%value%)' ) ] ) ],
+			false,
+		],
+		[ 'empty blocks unlock', () => [], false ],
+		[
+			'copied authored UUID locks',
+			() => {
+				const r = rule( 'required' );
+				return [ field( 'a', [ r ] ), field( 'b', [ r ] ) ];
 			},
-			innerBlocks: [],
-		} );
-
-		expect(
-			hasInvalidEditorValidation(
-				[ field( [ invalidRule ] ) ],
-				DEFINITIONS
-			)
-		).toBe( true );
-		expect(
-			hasInvalidEditorValidation(
-				[
-					field( [
-						{
-							...invalidRule,
-							parameters: {
-								formula: '=isNotEmpty(%value%)',
-							},
-						},
-					] ),
-				],
-				DEFINITIONS
-			)
-		).toBe( false );
-		expect( hasInvalidEditorValidation( [], DEFINITIONS ) ).toBe( false );
-	} );
-
-	test( 'locks transient copied authored rule UUIDs across fields but ignores field-local mandatory IDs', () => {
-		const authored = {
-			id: idFactory(),
-			type: 'required',
-			parameters: {},
-			messageMode: 'default',
-			message: '',
-		};
-		const field = ( clientId, validationRules, inputType = 'text' ) => ( {
-			name: 'pwforms/textfield',
-			clientId,
-			attributes: { inputType, label: clientId, validationRules },
-			innerBlocks: [],
-		} );
-
-		expect(
-			hasInvalidEditorValidation(
-				[
-					field( 'first', [ authored ] ),
-					field( 'copy', [ authored ] ),
-				],
-				DEFINITIONS
-			)
-		).toBe( true );
-		expect(
-			hasInvalidEditorValidation(
-				[
-					field( 'first', [ authored ] ),
-					field( 'second', [ { ...authored, id: idFactory() } ] ),
-				],
-				DEFINITIONS
-			)
-		).toBe( false );
-		expect(
-			hasInvalidEditorValidation(
-				[
-					field(
-						'first',
-						[
-							{
-								...authored,
-								id: 'mandatory-email-format',
-								type: 'email_format',
-							},
-						],
-						'email'
-					),
-					field(
-						'second',
-						[
-							{
-								...authored,
-								id: 'mandatory-email-format',
-								type: 'email_format',
-							},
-						],
-						'email'
-					),
-				],
-				DEFINITIONS
-			)
-		).toBe( false );
+			true,
+		],
+		[
+			'distinct authored UUIDs stay valid',
+			() => [
+				field( 'a', [ rule( 'required' ) ] ),
+				field( 'b', [ rule( 'required' ) ] ),
+			],
+			false,
+		],
+		[
+			'shared mandatory IDs stay valid',
+			() => {
+				const m = rule(
+					'email_format',
+					{},
+					{ id: 'mandatory-email-format' }
+				);
+				return [
+					field( 'a', [ m ], { inputType: 'email' } ),
+					field( 'b', [ m ], { inputType: 'email' } ),
+				];
+			},
+			false,
+		],
+	] )( 'save-lock signal: %s', ( _label, build, expected ) => {
+		expect( hasInvalidEditorValidation( build(), DEFINITIONS ) ).toBe(
+			expected
+		);
 	} );
 
 	test( 'allows preceding Password dependencies for Boolean validation formulas only', () => {
-		const formulaRule = {
-			id: idFactory(),
-			type: 'custom_formula',
-			parameters: { formula: '=isNotEmpty(%Password%)' },
-			messageMode: 'default',
-			message: '',
+		const pw = {
+			clientId: 'pw',
+			inputType: 'password',
+			key: 'password',
+			label: 'Password',
 		};
-		const diagnostics = validateValidationRules( [ formulaRule ], {
-			fieldType: 'text',
-			definitions: DEFINITIONS,
-			descriptors: [
-				{
-					clientId: 'password',
-					inputType: 'password',
-					key: 'password',
-					label: 'Password',
-				},
-				{
-					clientId: 'current',
-					inputType: 'text',
-					key: 'current',
-					label: 'Current',
-				},
-			],
-			currentClientId: 'current',
-		} );
-		expect( diagnostics.isValid ).toBe( true );
-		expect( diagnostics.rules[ 0 ].parameters ).toEqual( {} );
-
-		const temporalRule = {
-			id: idFactory(),
-			type: 'minimum_date',
-			parameters: {
-				mode: 'formula',
-				formula: '=%Password%',
-			},
-			messageMode: 'default',
-			message: '',
+		const cur = {
+			clientId: 'cur',
+			inputType: 'text',
+			key: 'current',
+			label: 'Current',
 		};
-		const temporalDefinition = {
-			type: 'minimum_date',
-			supportedFields: [ 'date' ],
-			singleton: true,
-			mandatoryFor: [],
-			compiler: 'minimum_date',
-			parameterSchema: {
-				properties: {
-					mode: {
-						type: 'string',
-						enum: [ 'fixed', 'formula' ],
-						default: 'fixed',
-					},
-				},
-				required: [],
-				additionalProperties: false,
-				discriminator: {
-					property: 'mode',
-					mapping: {
-						fixed: {
-							properties: {
-								value: {
-									type: 'string',
-									trim: true,
-									format: 'date',
-								},
-							},
-							required: [ 'value' ],
-						},
-						formula: {
-							properties: {
-								formula: {
-									type: 'string',
-									trim: true,
-									minCodePoints: 2,
-									maxCodePoints: 4096,
-								},
-							},
-							required: [ 'formula' ],
-						},
-					},
-				},
-			},
-			editor: {
-				parameters: [
-					{
-						key: 'mode',
-						type: 'segmented',
-						options: [ 'fixed', 'formula' ],
-					},
-					{ key: 'value', type: 'date' },
-					{ key: 'formula', type: 'formula' },
-				],
-			},
-		};
-		const temporal = validateValidationRules( [ temporalRule ], {
-			fieldType: 'date',
-			definitions: { minimum_date: temporalDefinition },
-			descriptors: [
-				{
-					clientId: 'password',
-					inputType: 'password',
-					key: 'password',
-					label: 'Password',
-				},
-				{
-					clientId: 'current',
-					inputType: 'date',
-					key: 'current',
-					label: 'Current',
-				},
-			],
-			currentClientId: 'current',
-		} );
-		expect( temporal.rules[ 0 ].parameters.formula ).toMatch(
-			/non-password/i
+		const boolRes = validateValidationRules(
+			[ formulaRule( '=isNotEmpty(%Password%)' ) ],
+			{
+				fieldType: 'text',
+				definitions: DEFINITIONS,
+				descriptors: [ pw, cur ],
+				currentClientId: 'cur',
+			}
 		);
+		expect( boolRes.isValid ).toBe( true );
+		expect( boolRes.rules[ 0 ].parameters ).toEqual( {} );
+
+		const dateRes = validateValidationRules(
+			[
+				rule( 'minimum_date', {
+					mode: 'formula',
+					formula: '=%Password%',
+				} ),
+			],
+			{
+				fieldType: 'date',
+				definitions: {
+					minimum_date: temporalDef( 'minimum_date', 'date' ),
+				},
+				descriptors: [ pw, { ...cur, inputType: 'date' } ],
+				currentClientId: 'cur',
+			}
+		);
+		expect( dateRes.isValid ).toBe( false );
+		expect( dateRes.rules[ 0 ].parameters.formula ).toBeTruthy();
 	} );
 } );

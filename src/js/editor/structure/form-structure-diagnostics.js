@@ -1,35 +1,21 @@
 import { __ } from '@wordpress/i18n';
+import { isFieldBlock } from '../settings/field-key';
+import { walkBlocks } from '../utils';
 
-const FORM_CONTROLS = new Set( [
-	'pwforms/textfield',
-	'pwforms/textarea',
-	'pwforms/single-checkbox',
-	'pwforms/multiple-checkboxes',
-	'pwforms/radio-buttons',
-	'pwforms/dropdown',
-	'pwforms/buttons',
-	'pwforms/button',
-	'pwforms/submit-button',
-] );
+const isFormControlBlock = ( name ) =>
+	isFieldBlock( name ) ||
+	name === 'pwforms/buttons' ||
+	name === 'pwforms/button';
 
-/**
- * Diagnose structures the root-page route model cannot represent.
- *
- * Flat legacy documents remain valid. Once a root Form Page exists, every
- * Forms control belongs to one root page and no second page may be nested.
- *
- * @param {Array<Object>} blocks Gutenberg block forest.
- * @return {Array<Object>} Diagnostics in document order.
- */
 export const collectFormStructureDiagnostics = ( blocks ) => {
 	const roots = Array.isArray( blocks ) ? blocks : [];
 	const hasRootPages = roots.some(
-		( block ) => 'pwforms/page' === block?.name
+		( block ) => block?.name === 'pwforms/page'
 	);
 	const diagnostics = [];
 
-	const visit = ( block, insidePage, isRoot ) => {
-		if ( 'pwforms/page' === block?.name && ! isRoot ) {
+	const reportNestedPage = ( block ) => {
+		if ( block.name === 'pwforms/page' ) {
 			diagnostics.push( {
 				clientId: String( block.clientId || '' ),
 				code: 'nested_page',
@@ -39,29 +25,30 @@ export const collectFormStructureDiagnostics = ( blocks ) => {
 				),
 			} );
 		}
-
-		if (
-			hasRootPages &&
-			! insidePage &&
-			FORM_CONTROLS.has( block?.name )
-		) {
-			diagnostics.push( {
-				clientId: String( block.clientId || '' ),
-				code: 'control_outside_page',
-				message: __(
-					'Every form control must be inside a top-level Form Page when the form uses pages.',
-					'presswow-forms'
-				),
-			} );
-		}
-
-		( block?.innerBlocks || [] ).forEach( ( child ) =>
-			visit( child, insidePage, false )
-		);
 	};
 
-	roots.forEach( ( block ) =>
-		visit( block, 'pwforms/page' === block?.name, true )
-	);
+	for ( const root of roots ) {
+		if ( ! root ) {
+			continue;
+		}
+		if ( root.name === 'pwforms/page' ) {
+			walkBlocks( root.innerBlocks, reportNestedPage );
+			continue;
+		}
+		walkBlocks( [ root ], ( block ) => {
+			reportNestedPage( block );
+			if ( hasRootPages && isFormControlBlock( block.name ) ) {
+				diagnostics.push( {
+					clientId: String( block.clientId || '' ),
+					code: 'control_outside_page',
+					message: __(
+						'Every form control must be inside a top-level Form Page when the form uses pages.',
+						'presswow-forms'
+					),
+				} );
+			}
+		} );
+	}
+
 	return diagnostics;
 };

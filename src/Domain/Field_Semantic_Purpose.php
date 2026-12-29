@@ -9,9 +9,7 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Domain;
 
-/**
- * Normalizes field purpose independently from authored labels.
- */
+/** Normalizes field purpose independently from authored labels. */
 final class Field_Semantic_Purpose {
 
 	public const INHERIT      = 'inherit';
@@ -23,9 +21,13 @@ final class Field_Semantic_Purpose {
 	public const URL          = 'url';
 	public const MESSAGE      = 'message';
 
+	private const VALUES                = array( self::INHERIT, self::NONE, self::NAME, self::EMAIL, self::ORGANIZATION, self::TEL, self::URL, self::MESSAGE );
+	private const AUTOCOMPLETE_PURPOSES = array( self::NAME, self::EMAIL, self::ORGANIZATION, self::TEL, self::URL );
+	private const TEXT_INPUT_TYPES      = array( 'text', 'email', 'tel', 'url' );
+
 	/** @return list<string> */
 	public static function values(): array {
-		return array( self::INHERIT, self::NONE, self::NAME, self::EMAIL, self::ORGANIZATION, self::TEL, self::URL, self::MESSAGE );
+		return self::VALUES;
 	}
 
 	public static function default_for( string $block_type, string $input_type ): string {
@@ -35,8 +37,8 @@ final class Field_Semantic_Purpose {
 
 		return match ( $input_type ) {
 			'email' => self::EMAIL,
-			'tel' => self::TEL,
-			'url' => self::URL,
+			'tel'   => self::TEL,
+			'url'   => self::URL,
 			default => self::NONE,
 		};
 	}
@@ -50,7 +52,7 @@ final class Field_Semantic_Purpose {
 	}
 
 	public static function is_valid_for( string $purpose, string $block_type, string $input_type ): bool {
-		if ( ! in_array( $purpose, self::values(), true ) ) {
+		if ( ! in_array( $purpose, self::VALUES, true ) ) {
 			return false;
 		}
 		if ( self::INHERIT === $purpose || self::NONE === $purpose ) {
@@ -59,29 +61,19 @@ final class Field_Semantic_Purpose {
 		if ( 'password' === $input_type ) {
 			return false;
 		}
-		if ( 'textarea' === $block_type ) {
-			return self::MESSAGE === $purpose;
-		}
-		if ( ! in_array( $input_type, array( 'text', 'email', 'tel', 'url' ), true ) ) {
-			return false;
-		}
 
-		return in_array( $purpose, array( self::NAME, self::EMAIL, self::ORGANIZATION, self::TEL, self::URL, self::MESSAGE ), true );
+		return 'textarea' === $block_type
+			? self::MESSAGE === $purpose
+			: in_array( $input_type, self::TEXT_INPUT_TYPES, true );
 	}
 
 	public static function autocomplete( string $effective_purpose ): string {
-		return in_array( $effective_purpose, array( self::NAME, self::EMAIL, self::ORGANIZATION, self::TEL, self::URL ), true )
-			? $effective_purpose
-			: '';
+		return in_array( $effective_purpose, self::AUTOCOMPLETE_PURPOSES, true ) ? $effective_purpose : '';
 	}
 
-	/**
-	 * Return the compiled data policy for one effective purpose.
-	 *
-	 * @return array{purpose: string, sensitivity: string, exportEligible: bool, integrationEligible: bool, autocomplete: string}
-	 */
+	/** @return array{purpose: string, sensitivity: string, exportEligible: bool, integrationEligible: bool, autocomplete: string} */
 	public static function policy( string $effective_purpose ): array {
-		$purpose  = in_array( $effective_purpose, self::values(), true ) ? $effective_purpose : self::NONE;
+		$purpose  = in_array( $effective_purpose, self::VALUES, true ) ? $effective_purpose : self::NONE;
 		$personal = self::NONE !== $purpose;
 
 		return array(

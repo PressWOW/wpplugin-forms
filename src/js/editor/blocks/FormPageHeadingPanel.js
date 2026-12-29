@@ -8,25 +8,20 @@ import { CheckboxControl, PanelBody, TextControl } from '@wordpress/components';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { useEffect, useRef, useState } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
+import { buttonTextForControl } from './button-actions';
 
 export const getManagedPageHeading = ( children ) => {
 	const first = children[ 0 ];
-
 	return first?.name === 'core/heading' && first.attributes.level === 2
 		? first
 		: null;
 };
 
-export const headingTextForControl = ( value ) =>
-	String( value ?? '' )
-		.replace( /<[^>]*>/g, ' ' )
-		.replace( /\s+/g, ' ' )
-		.trim();
+export const headingTextForControl = buttonTextForControl;
 
 export const selectPageHeadingPanelState = ( select, clientId ) => {
 	const store = select( blockEditorStore );
 	const heading = getManagedPageHeading( store.getBlocks( clientId ) );
-
 	return {
 		heading,
 		canEdit: heading ? store.canEditBlock( heading.clientId ) : false,
@@ -49,7 +44,6 @@ export default function FormPageHeadingPanel( { clientId } ) {
 		if ( ! restoreFocus ) {
 			return;
 		}
-
 		const checkbox = controlsRef.current?.querySelector(
 			'input[type="checkbox"]'
 		);
@@ -59,8 +53,13 @@ export default function FormPageHeadingPanel( { clientId } ) {
 		}
 	}, [ heading, restoreFocus ] );
 
-	const addHeading = () => {
+	const toggleHeading = () => {
 		setRestoreFocus( true );
+		if ( heading ) {
+			removeBlock( heading.clientId, false );
+			speak( __( 'Heading removed.', 'presswow-forms' ), 'polite' );
+			return;
+		}
 		insertBlock(
 			createBlock( 'core/heading', {
 				level: 2,
@@ -71,12 +70,6 @@ export default function FormPageHeadingPanel( { clientId } ) {
 			false
 		);
 		speak( __( 'Heading added.', 'presswow-forms' ), 'polite' );
-	};
-
-	const removeHeading = () => {
-		setRestoreFocus( true );
-		removeBlock( heading.clientId, false );
-		speak( __( 'Heading removed.', 'presswow-forms' ), 'polite' );
 	};
 
 	return (
@@ -90,14 +83,7 @@ export default function FormPageHeadingPanel( { clientId } ) {
 						label={ __( 'Heading', 'presswow-forms' ) }
 						checked={ Boolean( heading ) }
 						disabled={ heading ? ! canRemove : ! canInsert }
-						onChange={ () => {
-							if ( heading ) {
-								removeHeading();
-								return;
-							}
-
-							addHeading();
-						} }
+						onChange={ toggleHeading }
 					/>
 					<TextControl
 						label={ __( 'Text', 'presswow-forms' ) }
@@ -109,13 +95,12 @@ export default function FormPageHeadingPanel( { clientId } ) {
 								: ''
 						}
 						disabled={ ! heading || ! canEdit }
-						onChange={ ( content ) => {
-							if ( heading ) {
-								updateBlockAttributes( heading.clientId, {
-									content,
-								} );
-							}
-						} }
+						onChange={ ( content ) =>
+							heading &&
+							updateBlockAttributes( heading.clientId, {
+								content,
+							} )
+						}
 					/>
 				</div>
 			</PanelBody>

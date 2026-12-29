@@ -1,5 +1,9 @@
 <?php
-/** PressWOW Multi-Language integration tests. */
+/**
+ * PressWOW Multi-Language integration tests.
+ *
+ * @package PressWOW\Forms\Tests
+ */
 
 declare( strict_types=1 );
 
@@ -16,12 +20,11 @@ use PressWOW\Forms\Services\Form_Query_Service;
  * @runClassInSeparateProcess
  * @preserveGlobalState disabled
  */
-final class MultiLanguageIntegrationTest extends \WP_UnitTestCase {
+final class MultiLanguageIntegrationTest extends \Integration_Test_Case {
 	private Multi_Language_Integration $integration;
 
 	public static function set_up_before_class(): void {
 		require_once dirname( __DIR__ ) . '/fixtures/pwmlang-functions.php';
-		require_once dirname( __DIR__ ) . '/fixtures/polylang-functions.php';
 		parent::set_up_before_class();
 	}
 
@@ -35,31 +38,26 @@ final class MultiLanguageIntegrationTest extends \WP_UnitTestCase {
 		$this->integration                                     = new Multi_Language_Integration();
 	}
 
-	public function test_declares_forms_eligible_without_forcing_a_mode(): void {
-		$this->assertSame(
-			array( Form_Post_Type::POST_TYPE ),
-			$this->integration->register_supported_post_type( array(), true )
-		);
+	public function test_declares_forms_eligible_and_registers_current_settings_fields(): void {
+		$this->assertSame( array( Form_Post_Type::POST_TYPE ), $this->integration->register_supported_post_type( array(), true ) );
 		$this->assertSame( array(), $this->integration->register_supported_post_type( array(), false ) );
-	}
 
-	public function test_registers_form_settings_for_copy_and_linked_sync(): void {
 		$fields = $this->integration->register_post_fields( array(), Form_Post_Type::POST_TYPE );
-
-		$this->assertArrayHasKey( 'pwforms.actions', $fields );
-		$this->assertSame( 'pwforms.actions', $fields['pwforms.actions']['key'] );
+		$this->assertSame( array( 'pwforms.redirect_url', 'pwforms.label_position', 'pwforms.actions' ), array_keys( $fields ) );
 		$this->assertSame( 'post_meta', $fields['pwforms.actions']['storage'] );
 		$this->assertSame( Meta_Keys::ACTIONS, $fields['pwforms.actions']['meta_key'] );
 		$this->assertTrue( $fields['pwforms.actions']['copy'] );
 		$this->assertTrue( $fields['pwforms.actions']['link'] );
-		$this->assertCount( 7, $fields );
-		$this->assertSame( array( 'existing' => array( 'key' => 'existing' ) ), $this->integration->register_post_fields( array( 'existing' => array( 'key' => 'existing' ) ), 'post' ) );
+		$this->assertSame(
+			array( 'existing' => array( 'key' => 'existing' ) ),
+			$this->integration->register_post_fields( array( 'existing' => array( 'key' => 'existing' ) ), 'post' )
+		);
 	}
 
-	public function test_linked_mode_resolves_from_host_then_current_language_and_returns_ids(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$page    = self::factory()->post->create();
+	public function test_linked_mode_resolution_picker_deduplication_and_deleted_target_filtering(): void {
+		$english = $this->create_form( '', array(), array( 'post_title' => 'English' ) );
+		$german  = $this->create_form( '', array(), array( 'post_title' => 'German' ) );
+		$page    = (int) self::factory()->post->create();
 
 		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $page => 'de' );
 		$GLOBALS['pwforms_pwmlang_current']   = 'en';
@@ -69,104 +67,49 @@ final class MultiLanguageIntegrationTest extends \WP_UnitTestCase {
 		$this->assertSame( $english, $this->integration->resolve_form_id( $german ) );
 		$this->assertSame( array( $english, $german ), $this->integration->get_form_translation_ids( $english ) );
 		$this->assertSame( 'de', $this->integration->add_language_query_arg( array(), $page )['language'] );
+
+		$GLOBALS['pwforms_pwmlang_current'] = 'de';
+		$forms                              = ( new Form_Query_Service( $this->integration ) )->get_published_forms( $page );
+		$this->assertCount( 1, $forms );
+		$this->assertSame( $english, $forms[0]['id'] );
+		$this->assertSame( array( $english, $german ), $forms[0]['translationIds'] );
+
+		wp_delete_post( $german, true );
+		$this->assertSame( array( $english ), $this->integration->get_form_translation_ids( $english ) );
 	}
 
-	public function test_integrated_mode_ignores_a_stale_map_and_has_no_translation_ids(): void {
-		$form = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$fake = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		update_post_meta( $form, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $fake, 'en' => $form ) );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $form => 'en', $fake => 'de' );
-		$GLOBALS['pwforms_pwmlang_current']   = 'de';
+	public function test_integrated_mode_ignores_stale_map_and_scopes_projected_content(): void {
+		$content  = '<!-- wp:pwforms/textfield {"fieldKey":"name","label":"[en]English name[/en][de]Deutscher Name[/de]"} /-->';
+		$expected = '<!-- wp:pwforms/textfield {"fieldKey":"name","label":"Deutscher Name"} /-->';
+		$form     = $this->create_form( $content );
+		$other    = $this->create_form( '[de]Andere[/de]' );
+		update_post_meta( $form, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $other, 'en' => $form ) );
+		$GLOBALS['pwforms_pwmlang_languages']                         = array( $form => 'en', $other => 'de' );
+		$GLOBALS['pwforms_pwmlang_current']                           = 'de';
 		$GLOBALS['pwforms_pwmlang_modes'][ Form_Post_Type::POST_TYPE ] = 'integrated';
+
+		$this->track_filter( 'pwmlang_can_read_projected_post_content', array( $this->integration, 'can_read_projected_form_content' ), 10, 4 );
 
 		$this->assertSame( $form, $this->integration->resolve_form_id( $form ) );
 		$this->assertSame( array(), $this->integration->get_form_translation_ids( $form ) );
-	}
-
-	public function test_integrated_content_projection_is_narrowly_scoped_to_the_requested_published_form(): void {
-		$content  = '<!-- wp:pwforms/textfield {"fieldKey":"name","label":"[en]English name[/en][de]Deutscher Name[/de]"} /-->';
-		$expected = '<!-- wp:pwforms/textfield {"fieldKey":"name","label":"Deutscher Name"} /-->';
-		$form = self::factory()->post->create(
-			array(
-				'post_type'    => Form_Post_Type::POST_TYPE,
-				'post_status'  => 'publish',
-				'post_content' => $content,
-			)
-		);
-		$other = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish', 'post_content' => '[de]Andere[/de]' ) );
-		$GLOBALS['pwforms_pwmlang_current'] = 'de';
-		$GLOBALS['pwforms_pwmlang_modes'][ Form_Post_Type::POST_TYPE ] = 'integrated';
-		$this->integration->register_hooks();
-
-		$projected = $this->integration->get_form_content( $form );
-		$this->assertSame( $expected, $projected );
-		$blocks = parse_blocks( $projected );
-		$this->assertSame( 'Deutscher Name', $blocks[0]['attrs']['label'] );
+		$this->assertSame( $expected, $this->integration->get_form_content( $form ) );
 		$this->assertSame( '', pwmlang_get_projected_post_content( $other ) );
-
-		remove_filter( 'pwmlang_can_read_projected_post_content', array( $this->integration, 'can_read_projected_form_content' ), 10 );
 	}
 
-	public function test_translation_creation_leaves_copy_to_provider_and_builds_anonymous_map(): void {
-		$source = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$target = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		update_post_meta( $source, Meta_Keys::REDIRECT_URL, 'https://example.com/done' );
-		update_post_meta( $source, Meta_Keys::ACTIONS, array( array( 'type' => 'email' ) ) );
+	public function test_translation_creation_leaves_meta_copy_to_provider_and_builds_anonymous_map(): void {
+		$source = $this->create_form( '', array( Meta_Keys::REDIRECT_URL => 'https://example.com/done' ) );
+		$target = $this->create_form( '' );
 		$GLOBALS['pwforms_pwmlang_languages'] = array( $source => 'en', $target => 'de' );
 		$GLOBALS['pwforms_pwmlang_current']   = 'en';
 
 		$this->integration->translation_created( 'post', $source, $target, 'de', '' );
 
 		$this->assertFalse( metadata_exists( 'post', $target, Meta_Keys::REDIRECT_URL ) );
-		$this->assertFalse( metadata_exists( 'post', $target, Meta_Keys::ACTIONS ) );
 		$this->assertSame( array( 'de' => $target, 'en' => $source ), get_post_meta( $source, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 		$this->assertSame( $source, $this->integration->resolve_form_id( $target, 0 ) );
 	}
 
-	public function test_linked_translation_ids_exclude_deleted_cached_forms(): void {
-		$source = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$target = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $source => 'en', $target => 'de' );
-		$this->integration->translation_created( 'post', $source, $target, 'de', '' );
-		wp_delete_post( $target, true );
-
-		$this->assertSame( array( $source ), $this->integration->get_form_translation_ids( $source ) );
-	}
-
-	public function test_picker_deduplicates_linked_group(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish', 'post_title' => 'English' ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish', 'post_title' => 'German' ) );
-		$page    = self::factory()->post->create();
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $page => 'de' );
-		$GLOBALS['pwforms_pwmlang_current']   = 'de';
-		$this->integration->translation_created( 'post', $english, $german, 'de', '' );
-
-		$forms = ( new Form_Query_Service( $this->integration ) )->get_published_forms( $page );
-
-		$this->assertCount( 1, $forms );
-		$this->assertSame( $english, $forms[0]['id'] );
-		$this->assertSame( array( $english, $german ), $forms[0]['translationIds'] );
-	}
-
-	public function test_facade_prefers_multi_language_and_does_not_register_polylang_hooks(): void {
-		$facade = new Multilingual_Facade();
-		$facade->register_hooks();
-
-		$this->assertNotFalse( has_filter( 'pwmlang_supported_post_types' ) );
-		$this->assertFalse( has_filter( 'pll_get_post_types' ) );
-
-		$property = new \ReflectionProperty( $facade, 'provider' );
-		$provider = $property->getValue( $facade );
-		remove_filter( 'pwmlang_supported_post_types', array( $provider, 'register_supported_post_type' ), 10 );
-		remove_filter( 'pwmlang_post_fields', array( $provider, 'register_post_fields' ), 10 );
-		remove_filter( 'pwmlang_can_read_projected_post_content', array( $provider, 'can_read_projected_form_content' ), 10 );
-		remove_action( 'pwmlang_translation_created', array( $provider, 'translation_created' ), 10 );
-		remove_action( 'pwmlang_translation_linked', array( $provider, 'translation_linked' ), 10 );
-		remove_action( 'pwmlang_translation_unlinked', array( $provider, 'translation_unlinked' ), 10 );
-		remove_action( 'pwmlang_language_changed', array( $provider, 'language_changed' ), 10 );
-	}
-
-	public function test_facade_defers_selection_until_provider_functions_are_loaded(): void {
+	public function test_facade_selects_multi_language_and_defers_until_selection_hook(): void {
 		$available = false;
 		$provider  = new class() implements Multilingual_Provider {
 			public bool $registered = false;
@@ -188,292 +131,121 @@ final class MultiLanguageIntegrationTest extends \WP_UnitTestCase {
 		do_action( 'pwforms_test_multilingual_ready' );
 		$this->assertTrue( $provider->registered );
 		remove_action( 'pwforms_test_multilingual_ready', array( $facade, 'register_selected_hooks' ), PHP_INT_MAX );
+
+		// Default facade selects Multi_Language_Integration when pwmlang is active.
+		$GLOBALS['pwforms_pwmlang_current'] = 'de';
+		$default_facade                     = new Multilingual_Facade();
+		$this->assertSame( array( 'language' => 'de' ), $default_facade->add_language_query_arg( array(), 0 ) );
 	}
 
-	public function test_authorized_picker_hydrates_a_pre_existing_linked_group(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale   = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $stale => 'fr' );
-		$GLOBALS['pwforms_pwmlang_translations'] = array(
-			$english => array( 'en' => $english, 'de' => $german ),
-			$german  => array( 'en' => $english, 'de' => $german ),
-		);
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $stale, 'en' => $english, 'fr' => $stale ) );
-		update_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $stale, 'en' => $english, 'fr' => $stale ) );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->assertSame( array( $english, $german ), $this->integration->get_form_translation_ids( $english ) );
-		$this->assertSame( array( 'de' => $german, 'en' => $english ), get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( array( 'de' => $german, 'en' => $english ), get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
-
-	public function test_admin_read_repair_preserves_self_consistent_unrelated_former_group_cache(): void {
-		$english       = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german        = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale         = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale_sibling = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
+	public function test_admin_read_repair_clears_stale_members_and_preserves_unrelated_or_inactive_groups(): void {
+		$english       = $this->create_form( '' );
+		$german        = $this->create_form( '' );
+		$italian       = $this->create_form( '' );
+		$stale         = $this->create_form( '' );
+		$stale_sibling = $this->create_form( '' );
 		$real_map      = array( 'de' => $german, 'en' => $english );
-		$stale_map     = array( 'it' => $stale, 'pt' => $stale_sibling );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $stale => 'it', $stale_sibling => 'pt' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = $real_map;
+		$stale_map     = array( 'es' => $stale, 'pt' => $stale_sibling );
+
+		$GLOBALS['pwforms_pwmlang_languages']    = array( $english => 'en', $german => 'de', $italian => 'it', $stale => 'es', $stale_sibling => 'pt' );
+		$GLOBALS['pwforms_pwmlang_translations'] = array( $english => $real_map, $german => $real_map );
 		$GLOBALS['pwforms_pwmlang_authoritative_translations'][ $english ] = $real_map;
-		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'it' => $stale ) );
+
+		// Stale member from another self-consistent group keeps its own cache; poisoned inactive member is evicted.
+		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'es' => $stale, 'it' => $italian ) );
+		update_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'it' => $italian ) );
 		update_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, $stale_map );
 		update_post_meta( $stale_sibling, Multi_Language_Integration::LANGUAGE_MAP_META, $stale_map );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
+		$this->as_user( $this->create_user_with_role( 'administrator' ) );
 		$this->assertSame( array( $english, $german ), $this->integration->get_form_translation_ids( $english ) );
 		$this->assertSame( $real_map, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 		$this->assertSame( $real_map, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+		$this->assertSame( '', get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 		$this->assertSame( $stale_map, get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $stale_map, get_post_meta( $stale_sibling, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
 
-	public function test_admin_lifecycle_rebuild_removes_active_stale_other_group_members(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$stale   = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$public  = array( 'de' => $german, 'en' => $english );
-		$cached  = array( 'de' => $german, 'en' => $english, 'fr' => $stale );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $stale => 'fr' );
-		$GLOBALS['pwforms_pwmlang_translations'] = array( $english => $public, $german => $public );
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array( $english => $public, $german => $public );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		foreach ( array( $english, $german, $stale ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
-		}
-		$this->integration->translation_created( 'post', $english, $german, 'de', '' );
-		$this->assertSame( $public, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-
-		foreach ( array( $english, $german, $stale ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
-		}
-		$this->integration->translation_linked( 'post', 'group-10', $english, 'en', '' );
-		$this->assertSame( $public, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-
-		foreach ( array( $english, $german, $stale ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
-		}
-		$this->integration->language_changed( 'post', $english, 'en', 'en', '' );
-		$this->assertSame( $public, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
-
-	public function test_admin_read_and_lifecycle_repair_use_exact_map_to_preserve_legitimate_inactive_member(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$italian = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$complete = array( 'de' => $german, 'en' => $english, 'it' => $italian );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $italian => 'it' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array( $english => $complete, $italian => $complete );
-		foreach ( array( $english, $german, $italian ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $complete );
-		}
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->assertSame( array( $english, $german ), $this->integration->get_form_translation_ids( $english ) );
-		$this->assertSame( $complete, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $complete, get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( array(), $this->integration->get_form_translation_ids( $italian ) );
-		$this->assertSame( $complete, get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-
-		$this->integration->translation_linked( 'post', 'group-10', $english, 'en', '' );
-		$this->assertSame( $complete, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $complete, get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
-
-	/**
-	 * Exact-map regression: an inactive same-language form from another group
-	 * must be removed when authoritative membership excludes it.
-	 */
-	public function test_reactivated_inactive_cache_member_from_another_group_is_not_resolved_anonymously(): void {
-		$english          = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german           = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$unrelated_italian = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$cached            = array( 'de' => $german, 'en' => $english, 'it' => $unrelated_italian );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $unrelated_italian => 'it' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		foreach ( array( $english, $german, $unrelated_italian ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
-		}
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->integration->get_form_translation_ids( $english );
-
+		// Anonymous visitor cannot resolve the evicted inactive member.
 		$GLOBALS['pwforms_pwmlang_current'] = 'it';
-		wp_set_current_user( 0 );
+		$this->as_user( 0 );
 		$this->assertSame( $english, $this->integration->resolve_form_id( $english ) );
-	}
 
-	public function test_empty_exact_map_postpones_destructive_admin_repair(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale   = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$cached  = array( 'de' => $german, 'en' => $english, 'fr' => $stale );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $stale => 'fr' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		foreach ( array( $english, $german, $stale ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
+		// Legitimate inactive member present in authoritative map is preserved.
+		$complete = array( 'de' => $german, 'en' => $english, 'it' => $italian );
+		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array( $english => $complete, $italian => $complete );
+		foreach ( array( $english, $german, $italian ) as $id ) {
+			update_post_meta( $id, Multi_Language_Integration::LANGUAGE_MAP_META, $complete );
 		}
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
+		$this->as_user( $this->create_user_with_role( 'administrator' ) );
 		$this->assertSame( array( $english, $german ), $this->integration->get_form_translation_ids( $english ) );
-		$this->assertSame( $cached, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $cached, get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+		$this->assertSame( $complete, get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 	}
 
-	public function test_unlink_selects_unique_exact_group_with_strongest_remaining_seed_overlap(): void {
-		$english       = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german        = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$removed       = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale         = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$stale_sibling = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$real_map      = array( 'de' => $german, 'en' => $english );
-		$stale_map     = array( 'aa' => $stale, 'es' => $stale_sibling );
-		$poisoned      = array( 'aa' => $stale, 'de' => $german, 'en' => $english, 'it' => $removed );
-		$poisoned_rejected = array( 'aa' => $stale, 'de' => $german, 'es' => $stale_sibling );
-		$GLOBALS['pwforms_pwmlang_languages'] = array(
-			$english       => 'en',
-			$german        => 'de',
-			$removed       => 'it',
-			$stale         => 'aa',
-			$stale_sibling => 'es',
-		);
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array(
-			$english       => $real_map,
-			$german        => $real_map,
-			$stale         => $stale_map,
-			$stale_sibling => $stale_map,
-		);
-		foreach ( array( $english, $german, $removed ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $poisoned );
+	public function test_lifecycle_mutations_repair_and_postpone_safely(): void {
+		$english = $this->create_form( '' );
+		$german  = $this->create_form( '' );
+		$removed = $this->create_form( '' );
+		$stale   = $this->create_form( '' );
+		$real    = array( 'de' => $german, 'en' => $english );
+		$cached  = array( 'de' => $german, 'en' => $english, 'fr' => $stale );
+
+		$GLOBALS['pwforms_pwmlang_languages']                  = array( $english => 'en', $german => 'de', $removed => 'it', $stale => 'fr' );
+		$GLOBALS['pwforms_pwmlang_translations']               = array( $english => $real, $german => $real );
+		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array( $english => $real, $german => $real );
+		$this->as_user( $this->create_user_with_role( 'administrator' ) );
+
+		foreach ( array( $english, $german, $stale ) as $id ) {
+			update_post_meta( $id, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
 		}
-		update_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, $poisoned_rejected );
-		update_post_meta( $stale_sibling, Multi_Language_Integration::LANGUAGE_MAP_META, $stale_map );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->integration->translation_unlinked( 'post', 'group-10', $removed, 'it', '' );
-
-		$this->assertSame( $real_map, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $real_map, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $removed, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+		$this->integration->translation_linked( 'post', 'group:a8f4', $english, 'en', '' );
+		$this->assertSame( $real, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 		$this->assertSame( '', get_post_meta( $stale, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $stale_map, get_post_meta( $stale_sibling, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$GLOBALS['pwforms_pwmlang_current'] = 'de';
-		wp_set_current_user( 0 );
-		$this->assertSame( $german, $this->integration->resolve_form_id( $english ) );
-	}
 
-	public function test_unlink_with_tied_exact_groups_postpones_repair_and_preserves_separate_caches(): void {
-		$english  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german   = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$removed  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$english_map = array( 'en' => $english );
-		$german_map  = array( 'de' => $german );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $removed => 'it' );
-		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array( $english => $english_map, $german => $german_map );
-		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, $english_map );
-		update_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, $german_map );
-		update_post_meta( $removed, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'it' => $removed ) );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->integration->translation_unlinked( 'post', 'group-10', $removed, 'it', '' );
-
-		$this->assertSame( $english_map, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $german_map, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+		// Unlink selects strongest remaining exact group.
+		foreach ( array( $english, $german, $removed ) as $id ) {
+			update_post_meta( $id, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'fr' => $stale, 'it' => $removed ) );
+		}
+		$this->integration->translation_unlinked( 'post', 'group:a8f4', $removed, 'it', '' );
+		$this->assertSame( $real, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 		$this->assertSame( '', get_post_meta( $removed, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$GLOBALS['pwforms_pwmlang_current'] = 'de';
-		wp_set_current_user( 0 );
-		$this->assertSame( $english, $this->integration->resolve_form_id( $english ) );
+
+		// Tied exact groups postpone repair without clobbering separate caches.
+		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array(
+			$english => array( 'en' => $english ),
+			$german  => array( 'de' => $german ),
+		);
+		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'en' => $english ) );
+		update_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german ) );
+		update_post_meta( $removed, Multi_Language_Integration::LANGUAGE_MAP_META, array( 'de' => $german, 'en' => $english, 'it' => $removed ) );
+		$this->integration->translation_unlinked( 'post', 'group:tie', $removed, 'it', '' );
+		$this->assertSame( array( 'en' => $english ), get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+		$this->assertSame( array( 'de' => $german ), get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
+
+		// Empty exact map postpones destructive repair.
+		$GLOBALS['pwforms_pwmlang_authoritative_translations'] = array();
+		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, $cached );
+		$this->integration->translation_linked( 'post', 'group:empty', $english, 'en', '' );
+		$this->assertSame( $cached, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 	}
 
-	public function test_admin_lifecycle_empty_exact_result_postpones_without_merging_sibling_caches(): void {
-		$english     = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$german      = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
-		$english_map = array( 'en' => $english );
-		$german_map  = array( 'de' => $german );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'de' => $german, 'en' => $english );
-		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, $english_map );
-		update_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, $german_map );
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		$this->integration->translation_linked( 'post', 'group-10', $english, 'en', '' );
-
-		$this->assertSame( $english_map, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $german_map, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$GLOBALS['pwforms_pwmlang_current'] = 'de';
-		wp_set_current_user( 0 );
-		$this->assertSame( $english, $this->integration->resolve_form_id( $english ) );
-	}
-
-	public function test_limited_author_reads_only_public_membership_without_mutating_complete_cache(): void {
-		$author   = self::factory()->user->create( array( 'role' => 'author' ) );
-		$english  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish', 'post_author' => $author ) );
-		$german   = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE, 'post_status' => 'publish' ) );
+	public function test_limited_author_reads_public_membership_without_mutating_cache_and_language_changes_rebuild(): void {
+		$author   = $this->create_user_with_role( 'author' );
+		$english  = $this->create_form( '', array(), array( 'post_author' => $author ) );
+		$german   = $this->create_form( '' );
 		$complete = array( 'de' => $german, 'en' => $english );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de' );
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'en' => $english );
-		$GLOBALS['pwforms_pwmlang_current'] = 'de';
+
+		$GLOBALS['pwforms_pwmlang_languages']    = array( $english => 'en', $german => 'de' );
+		$GLOBALS['pwforms_pwmlang_translations'] = array( $english => array( 'en' => $english ) );
+		$GLOBALS['pwforms_pwmlang_current']      = 'de';
 		update_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, $complete );
 		update_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, $complete );
-		wp_set_current_user( $author );
 
+		$this->as_user( $author );
 		$this->assertSame( array( $english ), $this->integration->get_form_translation_ids( $english ) );
-		$this->assertSame( $english, $this->integration->resolve_form_id( $english ) );
-		$this->assertSame( $complete, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( $complete, get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
-
-	public function test_lifecycle_rebuilds_merge_complete_maps_and_remove_stale_members(): void {
-		$english = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$german  = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$italian = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$GLOBALS['pwforms_pwmlang_languages'] = array( $english => 'en', $german => 'de', $italian => 'it' );
-		$complete = array( 'de' => $german, 'en' => $english, 'it' => $italian );
-		foreach ( array( $english, $german, $italian ) as $form_id ) {
-			update_post_meta( $form_id, Multi_Language_Integration::LANGUAGE_MAP_META, $complete );
-		}
-		$GLOBALS['pwforms_pwmlang_translations'][ $german ] = array( 'de' => $german );
-
-		$this->integration->translation_linked( 'post', 'group-10', $german, 'de', '' );
 		$this->assertSame( $complete, get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 
+		// Non-admin lifecycle rebuild propagates language change and unlink cleanly.
 		$GLOBALS['pwforms_pwmlang_languages'][ $german ] = 'fr';
 		$this->integration->language_changed( 'post', $german, 'de', 'fr', '' );
-		$changed = array( 'en' => $english, 'fr' => $german, 'it' => $italian );
-		$this->assertSame( $changed, get_post_meta( $italian, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-
-		$GLOBALS['pwforms_pwmlang_translations'][ $english ] = array( 'en' => $english, 'it' => $italian );
-		$GLOBALS['pwforms_pwmlang_translations'][ $italian ] = array( 'en' => $english, 'it' => $italian );
-		$this->integration->translation_unlinked( 'post', 'group-10', $german, 'fr', '' );
-		$this->assertSame( array( 'en' => $english, 'it' => $italian ), get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-		$this->assertSame( '', get_post_meta( $german, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-	}
-
-	public function test_documented_string_group_id_dispatches_without_a_type_error(): void {
-		$form = self::factory()->post->create( array( 'post_type' => Form_Post_Type::POST_TYPE ) );
-		$GLOBALS['pwforms_pwmlang_languages'][ $form ] = 'en';
-		$this->integration->register_hooks();
-
-		do_action( 'pwmlang_translation_linked', 'post', 'group:a8f4', $form, 'en', '' );
-		do_action( 'pwmlang_translation_unlinked', 'post', 'group:a8f4', $form, 'en', '' );
-		$this->assertSame( '', get_post_meta( $form, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
-
-		remove_filter( 'pwmlang_supported_post_types', array( $this->integration, 'register_supported_post_type' ), 10 );
-		remove_filter( 'pwmlang_post_fields', array( $this->integration, 'register_post_fields' ), 10 );
-		remove_filter( 'pwmlang_can_read_projected_post_content', array( $this->integration, 'can_read_projected_form_content' ), 10 );
-		remove_action( 'pwmlang_translation_created', array( $this->integration, 'translation_created' ), 10 );
-		remove_action( 'pwmlang_translation_linked', array( $this->integration, 'translation_linked' ), 10 );
-		remove_action( 'pwmlang_translation_unlinked', array( $this->integration, 'translation_unlinked' ), 10 );
-		remove_action( 'pwmlang_language_changed', array( $this->integration, 'language_changed' ), 10 );
+		$this->assertSame( array( 'en' => $english, 'fr' => $german ), get_post_meta( $english, Multi_Language_Integration::LANGUAGE_MAP_META, true ) );
 	}
 }

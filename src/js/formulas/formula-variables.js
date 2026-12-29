@@ -4,31 +4,18 @@
  * @package
  */
 
-/**
- * Normalize an identifier for deterministic, locale-neutral lookup.
- *
- * JavaScript has no native full-case-fold operation. Folding each code point
- * through its uppercase expansion and lowercase result handles the supported
- * multi-character folds without optional Unicode-normalization dependencies.
- * Dotless `ı` is preserved as the known exception.
- *
- * @param {unknown} value Candidate identifier.
- * @return {string} Folded identifier, or an empty string for non-strings.
- */
-export const foldFormulaIdentifier = ( value ) => {
-	if ( typeof value !== 'string' ) {
-		return '';
-	}
+const NON_ASCII_RE = /[^\x00-\x7f]/;
 
-	let folded = value.trim();
+export const foldFormulaText = ( value ) => {
+	if ( ! NON_ASCII_RE.test( value ) ) {
+		return value.toLowerCase();
+	}
+	let folded = value;
 	for ( let pass = 0; pass < 3; pass += 1 ) {
-		const next = Array.from( folded )
-			.map( ( codePoint ) =>
-				codePoint === '\u0131'
-					? codePoint
-					: codePoint.toUpperCase().toLowerCase()
-			)
-			.join( '' );
+		let next = '';
+		for ( const cp of folded ) {
+			next += cp === '\u0131' ? cp : cp.toUpperCase().toLowerCase();
+		}
 		if ( next === folded ) {
 			return next;
 		}
@@ -37,149 +24,109 @@ export const foldFormulaIdentifier = ( value ) => {
 	return folded;
 };
 
-const valueMap = ( values ) => {
-	if ( values instanceof Map ) {
-		return new Map( values );
-	}
-	if ( ! values || typeof values !== 'object' || Array.isArray( values ) ) {
-		return new Map();
-	}
-	return new Map( Object.entries( values ) );
-};
+export const foldFormulaIdentifier = ( value ) =>
+	typeof value === 'string' ? foldFormulaText( value.trim() ) : '';
 
-const missing = ( error = 'formula_unknown_variable', key = null ) => ( {
+const miss = ( error = 'formula_unknown_variable', key = null ) => ( {
 	found: false,
 	key,
 	value: null,
 	error,
 } );
-
+const UNKNOWN = Object.freeze( miss() );
 const descriptorIndexes = new WeakMap();
 
 const descriptorIndex = ( descriptors ) => {
-	const source = Array.isArray( descriptors ) ? descriptors : [];
-	if ( descriptorIndexes.has( source ) ) {
-		return descriptorIndexes.get( source );
+	const src = Array.isArray( descriptors ) ? descriptors : [];
+	let idx = descriptorIndexes.get( src );
+	if ( idx ) {
+		return idx;
 	}
-
-	const prepared = source
-		.map( ( descriptor, index ) => ( {
-			key:
-				typeof descriptor?.key === 'string'
-					? descriptor.key.trim()
-					: '',
-			label:
-				typeof descriptor?.label === 'string' ? descriptor.label : '',
-			index,
-		} ) )
-		.filter( ( descriptor ) => descriptor.key );
 	const keys = new Map();
 	const labels = new Map();
-
-	prepared.forEach( ( descriptor ) => {
-		const normalizedKey = foldFormulaIdentifier( descriptor.key );
-		if ( normalizedKey && ! keys.has( normalizedKey ) ) {
-			keys.set( normalizedKey, descriptor );
+	src.forEach( ( d, index ) => {
+		const key = typeof d?.key === 'string' ? d.key.trim() : '';
+		if ( ! key ) {
+			return;
 		}
-
-		const normalizedLabel = foldFormulaIdentifier( descriptor.label );
-		if ( normalizedLabel ) {
-			const matches = labels.get( normalizedLabel ) || [];
-			matches.push( descriptor );
-			labels.set( normalizedLabel, matches );
+		const entry = { key, index };
+		const nk = foldFormulaIdentifier( key );
+		if ( nk && ! keys.has( nk ) ) {
+			keys.set( nk, entry );
+		}
+		const nl = foldFormulaIdentifier( d?.label );
+		if ( nl ) {
+			labels.set( nl, [ ...( labels.get( nl ) || [] ), entry ] );
 		}
 	} );
-
-	const index = { keys, labels };
-	descriptorIndexes.set( source, index );
-	return index;
+	idx = { keys, labels };
+	descriptorIndexes.set( src, idx );
+	return idx;
 };
 
-/**
- * Build a closed variable resolver from ordered field descriptors.
- *
- * @param {Array<{key: string, label?: string}>} descriptors Ordered fields.
- * @param {Object|Map}                           values      Values keyed by canonical field key.
- * @param {number}                               beforeIndex Exclusive document-order boundary.
- * @return {{resolve: ((...args: unknown[]) => unknown), canonicalizeDependencies: ((...args: unknown[]) => unknown)}} Resolver API.
- */
 export const createFormulaVariables = (
 	descriptors,
 	values,
 	beforeIndex = Infinity
 ) => {
-	const storedValues = valueMap( values );
+	let stored;
+	if ( values instanceof Map ) {
+		stored = new Map( values );
+	} else {
+		const ok =
+			values && typeof values === 'object' && ! Array.isArray( values );
+		stored = new Map( ok ? Object.entries( values ) : [] );
+	}
 	const { keys, labels } = descriptorIndex( descriptors );
-
-	const resultFor = ( descriptor ) => ( {
-		found: true,
-		key: descriptor.key,
-		value: storedValues.has( descriptor.key )
-			? storedValues.get( descriptor.key )
-			: '',
-		error: null,
-	} );
-
-	const outOfScope = ( descriptor ) =>
-		missing(
-			descriptor.index === beforeIndex
+	const entry = ( d ) => {
+		if ( d.index < beforeIndex ) {
+			return {
+				found: true,
+				key: d.key,
+				value: stored.has( d.key ) ? stored.get( d.key ) : '',
+				error: null,
+			};
+		}
+		return miss(
+			d.index === beforeIndex
 				? 'formula_self_reference'
 				: 'formula_forward_reference',
-			descriptor.key
+			d.key
 		);
-
+	};
 	const resolve = ( identifier ) => {
-		const normalized = foldFormulaIdentifier( identifier );
-		if ( ! normalized ) {
-			return missing();
+		const norm = foldFormulaIdentifier( identifier );
+		if ( ! norm ) {
+			return UNKNOWN;
 		}
-
-		const keyMatch = keys.get( normalized );
-		if ( keyMatch ) {
-			return keyMatch.index < beforeIndex
-				? resultFor( keyMatch )
-				: outOfScope( keyMatch );
+		const km = keys.get( norm );
+		if ( km ) {
+			return entry( km );
 		}
-
-		const allMatches = labels.get( normalized ) || [];
-		const scopedMatches = allMatches.filter(
-			( descriptor ) => descriptor.index < beforeIndex
-		);
-		if ( scopedMatches.length === 1 ) {
-			return resultFor( scopedMatches[ 0 ] );
+		const all = labels.get( norm );
+		if ( ! all ) {
+			return UNKNOWN;
 		}
-		if ( scopedMatches.length > 1 ) {
-			return missing();
+		const scoped = all.filter( ( d ) => d.index < beforeIndex );
+		if ( scoped.length === 1 ) {
+			return entry( scoped[ 0 ] );
 		}
-
-		if ( allMatches.length === 1 ) {
-			return outOfScope( allMatches[ 0 ] );
-		}
-		return missing();
+		return scoped.length === 0 && all.length === 1
+			? entry( all[ 0 ] )
+			: UNKNOWN;
 	};
-
-	const canonicalizeDependencies = ( identifiers ) => {
-		const canonicalKeys = [];
+	const canonicalizeDependencies = ( ids ) => {
+		const out = [];
 		const errors = [];
-		const seen = new Set();
-		( Array.isArray( identifiers ) ? identifiers : [] ).forEach(
-			( identifier ) => {
-				const resolved = resolve( identifier );
-				if ( ! resolved.found ) {
-					errors.push( {
-						identifier,
-						error: resolved.error,
-					} );
-					return;
-				}
-				if ( ! seen.has( resolved.key ) ) {
-					seen.add( resolved.key );
-					canonicalKeys.push( resolved.key );
-				}
+		for ( const id of Array.isArray( ids ) ? ids : [] ) {
+			const r = resolve( id );
+			if ( ! r.found ) {
+				errors.push( { identifier: id, error: r.error } );
+			} else if ( ! out.includes( r.key ) ) {
+				out.push( r.key );
 			}
-		);
-		return { keys: canonicalKeys, errors };
+		}
+		return { keys: out, errors };
 	};
-
 	return { resolve, canonicalizeDependencies };
 };

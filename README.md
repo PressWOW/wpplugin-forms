@@ -1,11 +1,11 @@
 # PressWOW Forms
 
-Gutenberg-native reusable forms, multi-page draft lifecycle, authoritative validation and formula evaluation, and extensible submission delivery actions.
+Build reusable forms in the WordPress block editor. Embed a form with page-specific settings, validate calculated fields and collect single-page or multi-page responses. Actions support email, webhooks, MailerLite and single-site user registration.
 
-## Purpose
+Requires WordPress 7.2+ and PHP 8.5+. PressWOW Multi-Language and Akismet are optional. WordPress checks for updates through PressWOW Console.
 
-Provides reusable `pwforms_form` block documents, embedded form blocks with optional overrides, `pwforms_submission` storage and privacy governance, and ordered Email, Webhook, MailerLite, and Register User actions.
+For development, use Node 26 and pnpm 12.30.1. Run `composer install` and `pnpm install --frozen-lockfile`, then `composer qa`, `composer test:unit` and `pnpm run release:gate`.
 
-Requires WordPress 7.2+ and PHP 8.5+. Optional integrations support PressWOW Multi-Language, Polylang, and Akismet without required dependencies. Updates use WordPress Update URI via PressWOW Console (`PW_CONSOLE_USER` and `PW_CONSOLE_LICENSE` in `wp-config.php`).
+See [Architecture](docs/architecture.md), [Integration](docs/integration.md) and [Testing](docs/testing.md).
 
 Licensed under the [MIT License](LICENSE.md).

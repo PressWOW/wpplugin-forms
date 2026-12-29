@@ -4,304 +4,243 @@
  * @package
  */
 
-import { evaluateCondition, inspectFormula } from '../formulas/formula-engine';
-import {
-	createFormulaVariables,
-	foldFormulaIdentifier,
-} from '../formulas/formula-variables';
-import { __ } from '@wordpress/i18n';
-import { sanitizeValidationPlainText } from './rule-schema';
+import { createFormulaRuntime } from '../formulas/formula-engine';
+import { foldFormulaIdentifier } from '../formulas/formula-variables';
+import { sanitizeValidationPlainText } from './plain-text';
 
-const FORMAT_TYPES = new Set( [
-	'email_format',
-	'phone_format',
-	'url_format',
-	'integer_format',
-	'date_format',
-	'time_format',
-	'decimal_format',
-	'currency_format',
-] );
-const RESERVED = new Set( [ 'value', 'empty', 'parsevalid' ] );
-const CAPABILITIES = Object.freeze( { temporal: true } );
-const SERVER_ONLY_PREDICATES = Object.freeze( {
+const FORMAT_TYPE_RE =
+	/^(?:email|phone|url|integer|date|time|decimal|currency)_format$/;
+const RESERVED_RE = /^(?:value|empty|parsevalid)$/;
+const TYPE_RE = /^[a-z][a-z0-9_-]*$/u;
+const ASCII_RE = /^[ -~]*$/;
+const CAPABILITIES = { temporal: true };
+const SERVER_ONLY = {
 	wordpress_username_available: '=isWordPressUsernameAvailable(%value%)',
 	wordpress_email_available: '=isWordPressEmailAvailable(%value%)',
-} );
-const MAX_COMPILED_RULES = 20;
-const MAX_RULE_DEPENDENCIES = 512;
-const MAX_COMPILED_FORMULA_LENGTH = 4096;
-const DEPENDENCY_ALIAS_PREFIX = 'pwdep_';
-const MAX_DEPENDENCY_CODE_UNITS = Math.floor(
-	( MAX_COMPILED_FORMULA_LENGTH - DEPENDENCY_ALIAS_PREFIX.length ) / 2
-);
-const GENERIC_MESSAGE = __(
-	'This validation rule is invalid.',
-	'presswow-forms'
-);
+};
+const BASE_KEYS = 'id,type,predicate,message,dependencies';
+const UNKNOWN_VAR = {
+	found: false,
+	key: null,
+	value: null,
+	error: 'formula_unknown_variable',
+};
+const runtime = createFormulaRuntime();
+const aliasCache = new Map();
+const predicateCache = new Map();
+let utf8Encoder = null;
+
+const isStr = ( v ) => typeof v === 'string';
+const toHex = ( n ) => n.toString( 16 ).padStart( 2, '0' );
+const cacheSet = ( map, key, val ) => {
+	if ( map.size >= 512 ) {
+		map.delete( map.keys().next().value );
+	}
+	map.set( key, val );
+	return val;
+};
+const foldId = ( id ) =>
+	isStr( id ) && ASCII_RE.test( id )
+		? id.trim().toLowerCase()
+		: foldFormulaIdentifier( id );
 
 export const validationDependencyAlias = ( key ) => {
-	const bytes = [];
-	for ( const character of String( key ) ) {
-		const point = character.codePointAt( 0 );
-		if ( point <= 0x7f ) {
-			bytes.push( point );
-		} else if ( point <= 0x7ff ) {
-			bytes.push(
-				0xc0 + Math.floor( point / 0x40 ),
-				0x80 + ( point % 0x40 )
-			);
-		} else if ( point <= 0xffff ) {
-			bytes.push(
-				0xe0 + Math.floor( point / 0x1000 ),
-				0x80 + ( Math.floor( point / 0x40 ) % 0x40 ),
-				0x80 + ( point % 0x40 )
-			);
-		} else {
-			bytes.push(
-				0xf0 + Math.floor( point / 0x40000 ),
-				0x80 + ( Math.floor( point / 0x1000 ) % 0x40 ),
-				0x80 + ( Math.floor( point / 0x40 ) % 0x40 ),
-				0x80 + ( point % 0x40 )
-			);
-		}
+	const text = String( key );
+	const cached = aliasCache.get( text );
+	if ( cached ) {
+		return cached;
 	}
-	return `${ DEPENDENCY_ALIAS_PREFIX }${ bytes
-		.map( ( byte ) => byte.toString( 16 ).padStart( 2, '0' ) )
-		.join( '' ) }`;
+	let hex;
+	if ( typeof globalThis.TextEncoder === 'function' ) {
+		utf8Encoder ??= new globalThis.TextEncoder();
+		hex = Array.from( utf8Encoder.encode( text ), toHex ).join( '' );
+	} else {
+		hex = encodeURIComponent( text ).replace(
+			/%([0-9A-F]{2})|./gi,
+			( m, h ) => ( h ? h.toLowerCase() : toHex( m.charCodeAt( 0 ) ) )
+		);
+	}
+	const alias = `pwdep_${ hex }`;
+	return text.length <= 2045 ? cacheSet( aliasCache, text, alias ) : alias;
 };
 
-const sanitizeRaw = ( raw ) => {
-	if ( Array.isArray( raw ) ) {
-		return raw;
-	}
-	if (
-		raw === null ||
-		typeof raw === 'string' ||
-		typeof raw === 'boolean' ||
-		typeof raw === 'number'
-	) {
-		return raw;
-	}
-	return '';
-};
+const isScalar = ( v ) =>
+	v === null || /^(?:string|boolean|number)$/.test( typeof v );
 
 const rawIsEmpty = ( raw, type ) => {
 	if ( Array.isArray( raw ) ) {
 		return raw.every( ( item ) => rawIsEmpty( item, type ) );
 	}
-	if ( raw === null || raw === false || raw === '' ) {
-		return true;
-	}
-	return typeof raw === 'string' && type !== 'password'
-		? raw.trim() === ''
-		: false;
+	return (
+		raw === null ||
+		raw === false ||
+		raw === '' ||
+		( isStr( raw ) && type !== 'password' && raw.trim() === '' )
+	);
 };
 
-/**
- * Build the shared raw/normalized structural evidence record.
- *
- * @param {unknown} raw        Sanitized request evidence candidate.
- * @param {unknown} normalized Canonical typed value.
- * @param {boolean} parseValid Structural parse result.
- * @param {string}  type       Field input type.
- * @return {{raw: unknown, normalized: unknown, parseValid: boolean, empty: boolean, type: string}} Value record.
- */
 export const validationValue = ( raw, normalized, parseValid, type ) => {
-	let sanitizedRaw = sanitizeRaw( raw );
-	const sanitizeItem = ( item ) =>
-		type === 'password'
-			? item
-			: sanitizeValidationPlainText( item, type === 'textarea' );
-	if ( Array.isArray( sanitizedRaw ) ) {
-		sanitizedRaw = sanitizedRaw
-			.filter(
-				( item ) =>
-					item === null ||
-					typeof item === 'string' ||
-					typeof item === 'boolean' ||
-					typeof item === 'number'
-			)
-			.map( ( item ) =>
-				typeof item === 'string' ? sanitizeItem( item ) : item
-			);
-	} else if ( typeof sanitizedRaw === 'string' ) {
-		sanitizedRaw = sanitizeItem( sanitizedRaw );
+	const clean = ( v ) =>
+		! isStr( v ) || type === 'password'
+			? v
+			: sanitizeValidationPlainText( v, type === 'textarea' );
+	let sanitized = '';
+	if ( Array.isArray( raw ) ) {
+		sanitized = raw.filter( isScalar ).map( clean );
+	} else if ( isScalar( raw ) ) {
+		sanitized = clean( raw );
 	}
 	return {
-		raw: sanitizedRaw,
+		raw: sanitized,
 		normalized,
 		parseValid: parseValid === true,
-		empty: rawIsEmpty( sanitizedRaw, type ),
+		empty: rawIsEmpty( sanitized, type ),
 		type,
 	};
 };
 
-const validRecord = ( record ) => {
-	if ( ! record || typeof record !== 'object' || Array.isArray( record ) ) {
+const validRecord = ( r ) => {
+	if ( ! r || typeof r !== 'object' || Array.isArray( r ) ) {
 		return false;
 	}
-	const serverOnly = record.serverOnly === true;
-	const expectedKeys = serverOnly
-		? 'id,type,predicate,message,dependencies,serverOnly'
-		: 'id,type,predicate,message,dependencies';
-	if ( Object.keys( record ).join( ',' ) !== expectedKeys ) {
-		return false;
-	}
-	const expectedServerOnly = Object.prototype.hasOwnProperty.call(
-		SERVER_ONLY_PREDICATES,
-		record.type
-	);
+	const serverOnly = r.serverOnly === true;
+	const deps = r.dependencies;
 	return (
-		typeof record.id === 'string' &&
-		typeof record.type === 'string' &&
-		/^[a-z][a-z0-9_-]*$/u.test( record.type ) &&
-		typeof record.predicate === 'string' &&
-		record.predicate.startsWith( '=' ) &&
-		typeof record.message === 'string' &&
-		Array.isArray( record.dependencies ) &&
-		record.dependencies.length <= MAX_RULE_DEPENDENCIES &&
-		record.dependencies.every(
-			( dependency ) =>
-				typeof dependency === 'string' &&
-				dependency.length > 0 &&
-				dependency.length <= MAX_DEPENDENCY_CODE_UNITS &&
-				validationDependencyAlias( dependency ).length <=
-					MAX_COMPILED_FORMULA_LENGTH
-		) &&
-		new Set( record.dependencies ).size === record.dependencies.length &&
-		serverOnly === expectedServerOnly &&
+		Object.keys( r ).join( ',' ) ===
+			( serverOnly ? `${ BASE_KEYS },serverOnly` : BASE_KEYS ) &&
+		[ r.id, r.type, r.predicate, r.message ].every( isStr ) &&
+		TYPE_RE.test( r.type ) &&
+		r.predicate.startsWith( '=' ) &&
+		Array.isArray( deps ) &&
+		deps.length <= 512 &&
+		serverOnly === Object.hasOwn( SERVER_ONLY, r.type ) &&
 		( ! serverOnly ||
-			( SERVER_ONLY_PREDICATES[ record.type ] === record.predicate &&
-				record.dependencies.length === 0 ) )
+			( SERVER_ONLY[ r.type ] === r.predicate && ! deps.length ) ) &&
+		deps.every(
+			( d ) =>
+				isStr( d ) &&
+				d.length > 0 &&
+				d.length <= 2045 &&
+				validationDependencyAlias( d ).length <= 4096
+		) &&
+		( deps.length <= 1 || new Set( deps ).size === deps.length )
 	);
 };
 
-/**
- * Accept only complete, bounded server-compiled rule containers.
- *
- * An absent container preserves compatibility with schemas rendered before
- * compiled validation existed. A present malformed container fails closed.
- *
- * @param {unknown} records Compiled rule container.
- * @return {Array|null} Valid records, or null when malformed.
- */
 export const normalizeCompiledValidationRules = ( records ) => {
 	if ( typeof records === 'undefined' ) {
 		return [];
 	}
-	if (
-		! Array.isArray( records ) ||
-		records.length > MAX_COMPILED_RULES ||
-		records.some( ( record ) => ! validRecord( record ) )
-	) {
-		return null;
-	}
-	return records;
+	return Array.isArray( records ) &&
+		records.length <= 20 &&
+		records.every( validRecord )
+		? records
+		: null;
 };
 
-const evaluateRecord = ( record, value, contextValues, formulaContext ) => {
-	if ( ! validRecord( record ) ) {
-		return GENERIC_MESSAGE;
+const inspectPredicate = ( predicate ) => {
+	const cached = predicateCache.get( predicate );
+	if ( cached ) {
+		return cached;
 	}
-	if ( record.serverOnly === true ) {
-		return null;
-	}
-	const inspection = inspectFormula(
-		record.predicate.slice( 1 ),
+	const { error, dependencies } = runtime.inspectFormula(
+		predicate.slice( 1 ),
 		CAPABILITIES
 	);
-	if ( inspection.error ) {
-		return GENERIC_MESSAGE;
-	}
-	const dependencies = inspection.dependencies.filter(
-		( dependency ) => ! RESERVED.has( foldFormulaIdentifier( dependency ) )
-	);
-	const expectedDependencies = record.dependencies.map(
-		validationDependencyAlias
-	);
-	if (
-		dependencies.length !== expectedDependencies.length ||
-		dependencies.some(
-			( dependency, index ) =>
-				dependency !== expectedDependencies[ index ]
-		)
-	) {
-		return GENERIC_MESSAGE;
-	}
-
-	const values = {
-		value: value.normalized,
-		empty: value.empty,
-		parseValid: value.parseValid,
-	};
-	for ( const dependency of record.dependencies ) {
-		if (
-			! contextValues ||
-			! Object.prototype.hasOwnProperty.call( contextValues, dependency )
-		) {
-			return GENERIC_MESSAGE;
-		}
-		values[ validationDependencyAlias( dependency ) ] =
-			contextValues[ dependency ];
-	}
-	const descriptors = Object.keys( values ).map( ( key ) => ( { key } ) );
-	const result = evaluateCondition(
-		record.predicate,
-		createFormulaVariables( descriptors, values ),
-		formulaContext,
-		CAPABILITIES
-	);
-	return result.success && result.value === true ? null : record.message;
+	return cacheSet( predicateCache, predicate, {
+		error,
+		deps: error
+			? null
+			: dependencies.filter( ( d ) => ! RESERVED_RE.test( foldId( d ) ) ),
+	} );
 };
 
-/**
- * Evaluate exact compiled predicates and collect ordered failures.
- *
- * @param {Array}  records        Server-compiled records.
- * @param {Object} value          Structural validation value.
- * @param {Object} contextValues  Normalized dependency values.
- * @param {Object} formulaContext Timezone and server timestamp.
- * @return {{valid: boolean, messages: string[]}} Result.
- */
+const foundVar = ( key, value ) => ( { found: true, key, value, error: null } );
+
 export const evaluateFieldValidation = (
 	records,
 	value,
 	contextValues = {},
-	formulaContext = {}
+	formulaContext = {},
+	genericMessage = ''
 ) => {
+	const fallback =
+		( isStr( genericMessage ) && genericMessage ) ||
+		( isStr( formulaContext?.genericMessage ) &&
+			formulaContext.genericMessage ) ||
+		'This validation rule is invalid.';
 	const compiled = normalizeCompiledValidationRules( records );
 	if ( compiled === null ) {
-		return { valid: false, messages: [ GENERIC_MESSAGE ] };
+		return { valid: false, messages: [ fallback ] };
 	}
-	if ( value?.empty !== true && value?.parseValid === true ) {
-		const formatMessages = compiled
-			.filter( ( record ) => FORMAT_TYPES.has( record.type ) )
-			.map( ( record ) =>
-				evaluateRecord( record, value, contextValues, formulaContext )
-			)
-			.filter( ( message ) => message !== null );
-		if ( formatMessages.length > 0 ) {
-			return { valid: false, messages: formatMessages };
+	const evalRule = ( rec ) => {
+		if ( rec.serverOnly === true ) {
+			return null;
 		}
-	}
-	let selected = compiled;
+		const { error, deps } = inspectPredicate( rec.predicate );
+		const declared = rec.dependencies;
+		if ( error || deps.length !== declared.length ) {
+			return fallback;
+		}
+		let depValues = null;
+		if ( declared.length ) {
+			depValues = new Map();
+			for ( let i = 0; i < declared.length; i += 1 ) {
+				const key = declared[ i ];
+				const alias = validationDependencyAlias( key );
+				if (
+					deps[ i ] !== alias ||
+					! contextValues ||
+					! Object.hasOwn( contextValues, key )
+				) {
+					return fallback;
+				}
+				depValues.set( alias, contextValues[ key ] );
+			}
+		}
+		const resolver = {
+			resolve( id ) {
+				const k = foldId( id );
+				if ( k === 'value' || k === 'empty' || k === 'parsevalid' ) {
+					const key = k === 'parsevalid' ? 'parseValid' : k;
+					return foundVar(
+						key,
+						k === 'value' ? value.normalized : value[ key ]
+					);
+				}
+				return depValues?.has( k )
+					? foundVar( k, depValues.get( k ) )
+					: UNKNOWN_VAR;
+			},
+		};
+		const res = runtime.evaluateCondition(
+			rec.predicate,
+			resolver,
+			formulaContext,
+			CAPABILITIES
+		);
+		return res.success && res.value === true ? null : rec.message;
+	};
+	const run = ( list ) => list.map( evalRule ).filter( ( m ) => m !== null );
+	const finish = ( messages ) => ( { valid: ! messages.length, messages } );
 	if ( value?.empty === true ) {
-		selected = compiled.filter(
-			( item ) => ! validRecord( item ) || item.type === 'required'
+		return finish(
+			run( compiled.filter( ( r ) => r.type === 'required' ) )
 		);
-	} else if ( value?.parseValid !== true ) {
-		selected = compiled.filter(
-			( item ) => ! validRecord( item ) || FORMAT_TYPES.has( item.type )
-		);
-		if ( selected.length === 0 ) {
-			return { valid: false, messages: [ GENERIC_MESSAGE ] };
-		}
 	}
-	const messages = selected
-		.map( ( item ) =>
-			evaluateRecord( item, value, contextValues, formulaContext )
+	const formats = compiled.filter( ( r ) => FORMAT_TYPE_RE.test( r.type ) );
+	if ( value?.parseValid !== true ) {
+		return finish( formats.length ? run( formats ) : [ fallback ] );
+	}
+	const bad = formats.length ? run( formats ) : [];
+	if ( bad.length ) {
+		return finish( bad );
+	}
+	return finish(
+		run(
+			formats.length
+				? compiled.filter( ( r ) => ! FORMAT_TYPE_RE.test( r.type ) )
+				: compiled
 		)
-		.filter( ( message ) => message !== null );
-	return { valid: messages.length === 0, messages };
+	);
 };

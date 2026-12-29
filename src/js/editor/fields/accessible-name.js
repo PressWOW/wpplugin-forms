@@ -1,16 +1,13 @@
-export const getAccessibleLabel = ( value, fallback = '' ) =>
-	String( value || fallback )
-		.replace( /<[^>]*>/g, ' ' )
+const cleanText = ( value, pattern ) =>
+	String( value || '' )
+		.replace( pattern, ' ' )
 		.replace( /\s+/g, ' ' )
 		.trim();
 
-const humanizeFieldKey = ( fieldKey ) =>
-	String( fieldKey || '' )
-		.replace( /[-_]+/g, ' ' )
-		.replace( /\s+/g, ' ' )
-		.trim();
+export const getAccessibleLabel = ( value, fallback = '' ) =>
+	cleanText( value || fallback, /<[^>]*>/g );
 
 export const getAccessibleFieldName = ( label, fieldKey, fallback = '' ) =>
 	getAccessibleLabel( label ) ||
-	humanizeFieldKey( fieldKey ) ||
+	cleanText( fieldKey, /[-_]+/g ) ||
 	getAccessibleLabel( fallback );

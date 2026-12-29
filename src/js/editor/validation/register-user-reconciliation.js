@@ -14,198 +14,137 @@ import { createUuid } from '../../shared/uuid';
 import { mandatoryId } from '../../validation/rule-schema';
 import { assignFieldKeys, isFieldBlock } from '../settings/field-key';
 import { createEditorBlocksSelector } from '../selector-stability';
+import { areValuesEqual, walkBlocks } from '../utils';
 
-const REGISTER_USER_TYPE = 'register_user';
+const REGISTER_USER = 'register_user';
 const EMPTY_ACTIONS = Object.freeze( [] );
-const RULES = Object.freeze( {
-	email: Object.freeze( [
-		'required',
-		'email_format',
-		'wordpress_email_available',
-	] ),
-	username: Object.freeze( [
-		'required',
-		'wordpress_username_format',
-		'wordpress_username_available',
-	] ),
-	derivedUsername: Object.freeze( [
-		'wordpress_username_format',
-		'wordpress_username_available',
-	] ),
-	password: Object.freeze( [ 'required' ] ),
-} );
+const USER_RULES = [
+	'wordpress_username_format',
+	'wordpress_username_available',
+];
+const EMAIL_RULES = [ 'required', 'email_format', 'wordpress_email_available' ];
 
-const settingKey = ( action, key ) => {
-	const value = action?.settings?.[ key ];
-	return typeof value === 'string' ? value.trim() : '';
-};
+const settingKey = ( action, key ) =>
+	typeof action?.settings?.[ key ] === 'string'
+		? action.settings[ key ].trim()
+		: '';
 
-/**
- * Map all Register User mappings to the singleton rule types they require.
- *
- * @param {unknown} actions Action envelopes from form meta or an embed override.
- * @return {Map<string, Set<string>>} Required rule types by field key.
- */
 export const registerUserRuleRequirements = ( actions ) => {
-	const requirements = new Map();
-	const requireRules = ( fieldKey, ruleTypes ) => {
-		if ( ! fieldKey ) {
+	const reqs = new Map();
+	const add = ( key, types ) => {
+		if ( ! key ) {
 			return;
 		}
-		const required = requirements.get( fieldKey ) || new Set();
-		ruleTypes.forEach( ( type ) => required.add( type ) );
-		requirements.set( fieldKey, required );
+		const set = reqs.get( key ) || new Set();
+		types.forEach( ( t ) => set.add( t ) );
+		reqs.set( key, set );
 	};
 
-	( Array.isArray( actions ) ? actions : [] ).forEach( ( action ) => {
+	for ( const action of Array.isArray( actions ) ? actions : [] ) {
 		if (
-			action?.type !== REGISTER_USER_TYPE ||
+			action?.type !== REGISTER_USER ||
 			String( action?.requirement || '' ).trim()
 		) {
-			return;
+			continue;
 		}
-
 		const email = settingKey( action, 'emailField' );
-		const username = settingKey( action, 'usernameField' );
-		requireRules( email, RULES.email );
-		requireRules( email, username ? [] : RULES.derivedUsername );
-		requireRules( username, RULES.username );
-		requireRules( settingKey( action, 'passwordField' ), RULES.password );
-	} );
-
-	return requirements;
+		const user = settingKey( action, 'usernameField' );
+		add( email, user ? EMAIL_RULES : [ ...EMAIL_RULES, ...USER_RULES ] );
+		add( user, [ 'required', ...USER_RULES ] );
+		add( settingKey( action, 'passwordField' ), [ 'required' ] );
+	}
+	return reqs;
 };
 
-const newRule = ( type, idFactory, field ) => ( {
-	id:
-		type === 'email_format' && field?.inputType === 'email'
-			? mandatoryId( type )
-			: idFactory(),
-	type,
-	parameters: {},
-	messageMode: 'default',
-	message: '',
-	managedBy: REGISTER_USER_TYPE,
-} );
-
-/**
- * Ensure mapped fields contain each required singleton rule exactly once.
- *
- * Existing rules win, so their stable IDs, parameters, ordering, and custom
- * messages survive. Unrelated fields and rules are returned by reference.
- *
- * @param {unknown}                         actions   Action envelopes.
- * @param {unknown}                         fields    Fields with key, clientId, and validationRules.
- * @param {(...args: unknown[]) => unknown} idFactory UUID factory for missing rules.
- * @return {Array<{clientId: string, validationRules: Array<Object>}>} Patches.
- */
 export const reconcileRegisterUserFieldRules = (
 	actions,
 	fields,
 	idFactory = createUuid
 ) => {
-	const requirements = registerUserRuleRequirements( actions );
+	const reqs = registerUserRuleRequirements( actions );
 	const patches = [];
 
-	( Array.isArray( fields ) ? fields : [] ).forEach( ( field ) => {
-		const required = requirements.get( field?.key ) || new Set();
+	for ( const field of Array.isArray( fields ) ? fields : [] ) {
 		if ( ! field?.clientId ) {
-			return;
+			continue;
 		}
-
-		const source = Array.isArray( field.validationRules )
+		const req = reqs.get( field.key );
+		const src = Array.isArray( field.validationRules )
 			? field.validationRules
 			: [];
 		if (
-			! required.size &&
-			! source.some( ( rule ) => rule?.managedBy === REGISTER_USER_TYPE )
+			! req?.size &&
+			! src.some( ( r ) => r?.managedBy === REGISTER_USER )
 		) {
-			return;
+			continue;
 		}
-		const seenRequired = new Set();
-		const next = source.filter( ( rule ) => {
-			if (
-				rule?.managedBy === REGISTER_USER_TYPE &&
-				! required.has( rule?.type )
-			) {
+		const seen = new Set();
+		const next = src.filter( ( r ) => {
+			if ( ! req?.has( r?.type ) ) {
+				return r?.managedBy !== REGISTER_USER;
+			}
+			if ( seen.has( r.type ) ) {
 				return false;
 			}
-			if ( ! required.has( rule?.type ) ) {
-				return true;
-			}
-			if ( seenRequired.has( rule.type ) ) {
-				return false;
-			}
-			seenRequired.add( rule.type );
+			seen.add( r.type );
 			return true;
 		} );
-		required.forEach( ( type ) => {
-			if ( ! seenRequired.has( type ) ) {
-				next.push( newRule( type, idFactory, field ) );
+		for ( const type of req || [] ) {
+			if ( ! seen.has( type ) ) {
+				next.push( {
+					id:
+						type === 'email_format' && field.inputType === 'email'
+							? mandatoryId( type )
+							: idFactory(),
+					type,
+					parameters: {},
+					messageMode: 'default',
+					message: '',
+					managedBy: REGISTER_USER,
+				} );
 			}
-		} );
-
-		if ( JSON.stringify( next ) !== JSON.stringify( source ) ) {
+		}
+		if ( ! areValuesEqual( next, src ) ) {
 			patches.push( { clientId: field.clientId, validationRules: next } );
 		}
-	} );
+	}
 
 	return patches;
 };
 
-/**
- * Flatten blocks into reconciliation descriptors with collision-safe keys.
- *
- * @param {Array<Object>} blocks Editor block tree.
- * @return {Array<Object>} Ordered field descriptors.
- */
-export const reconciliationFields = ( blocks ) => {
+const collectBlockData = ( blocks ) => {
 	const fields = [];
-	const walk = ( list ) =>
-		( Array.isArray( list ) ? list : [] ).forEach( ( block ) => {
-			if ( isFieldBlock( block?.name ) ) {
-				fields.push( {
-					clientId: block.clientId || '',
-					label: block.attributes?.label || '',
-					fieldKey: block.attributes?.fieldKey || '',
-					inputType: block.attributes?.inputType || '',
-					validationRules: block.attributes?.validationRules || [],
-				} );
-			}
-			walk( block?.innerBlocks );
-		} );
-	walk( blocks );
-	const keys = assignFieldKeys( fields );
-	return fields.map( ( field, index ) => ( {
-		...field,
-		key: keys[ index ],
-	} ) );
+	const overrideActions = [];
+	walkBlocks( blocks, ( b ) => {
+		if ( isFieldBlock( b.name ) ) {
+			fields.push( {
+				clientId: b.clientId || '',
+				label: b.attributes?.label || '',
+				fieldKey: b.attributes?.fieldKey || '',
+				inputType: b.attributes?.inputType || '',
+				validationRules: b.attributes?.validationRules || [],
+			} );
+		} else if (
+			b.name === 'pwforms/form' &&
+			b.attributes?.overrideActions &&
+			Array.isArray( b.attributes?.actions )
+		) {
+			overrideActions.push( ...b.attributes.actions );
+		}
+	} );
+	const keys = fields.length ? assignFieldKeys( fields ) : [];
+	return {
+		fields: fields.map( ( f, i ) => ( { ...f, key: keys[ i ] } ) ),
+		overrideActions,
+	};
 };
 
-/**
- * Return enabled embed override actions anywhere in a block tree.
- *
- * @param {Array<Object>} blocks Editor block tree.
- * @return {Array<Object>} Enabled override action envelopes.
- */
-export const embedOverrideActions = ( blocks ) => {
-	const actions = [];
-	const walk = ( list ) =>
-		( Array.isArray( list ) ? list : [] ).forEach( ( block ) => {
-			if (
-				block?.name === 'pwforms/form' &&
-				block.attributes?.overrideActions &&
-				Array.isArray( block.attributes?.actions )
-			) {
-				actions.push( ...block.attributes.actions );
-			}
-			walk( block?.innerBlocks );
-		} );
-	walk( blocks );
-	return actions;
-};
+export const reconciliationFields = ( blocks ) =>
+	collectBlockData( blocks ).fields;
 
-/** Keep mapped rules restored without depending on the settings modal being open. */
+export const embedOverrideActions = ( blocks ) =>
+	collectBlockData( blocks ).overrideActions;
+
 export const RegisterUserRuleReconciliation = () => {
 	const blockSelector = useMemo( createEditorBlocksSelector, [] );
 	const { postType, actions, blocks } = useSelect(
@@ -224,19 +163,17 @@ export const RegisterUserRuleReconciliation = () => {
 		if ( postType !== 'pwforms_form' ) {
 			return;
 		}
-		const activeActions = [
-			...( Array.isArray( actions ) ? actions : [] ),
-			...embedOverrideActions( blocks ),
-		];
+		const { fields, overrideActions } = collectBlockData( blocks );
 		const patches = reconcileRegisterUserFieldRules(
-			activeActions,
-			reconciliationFields( blocks )
+			[
+				...( Array.isArray( actions ) ? actions : [] ),
+				...overrideActions,
+			],
+			fields
 		);
-		patches.forEach( ( patch ) =>
-			updateBlockAttributes( patch.clientId, {
-				validationRules: patch.validationRules,
-			} )
-		);
+		for ( const { clientId, validationRules } of patches ) {
+			updateBlockAttributes( clientId, { validationRules } );
+		}
 		if ( patches.length ) {
 			speak(
 				sprintf(

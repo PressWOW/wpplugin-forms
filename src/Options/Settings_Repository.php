@@ -9,9 +9,7 @@ declare( strict_types=1 );
 
 namespace PressWOW\Forms\Options;
 
-/**
- * Owns Forms settings and the one-shot activation flag.
- */
+/** Owns Forms settings and the one-shot activation flag. */
 final class Settings_Repository {
 
 	public const OPTION              = 'pwforms_settings';
@@ -43,16 +41,14 @@ final class Settings_Repository {
 	}
 
 	public function get( string $key, mixed $default_value = null ): mixed {
-		$settings      = $this->all();
-		$default_value = $default_value ?? ( self::DEFAULTS[ $key ] ?? null );
-
-		return $settings[ $key ] ?? $default_value;
+		return $this->all()[ $key ] ?? $default_value ?? ( self::DEFAULTS[ $key ] ?? null );
 	}
 
 	public function bool( string $key, bool $default_value = false ): bool {
 		$value = $this->get( $key, $default_value );
-
-		return is_bool( $value ) ? $value : ( ( is_int( $value ) || is_string( $value ) ) ? rest_sanitize_boolean( $value ) : $default_value );
+		return is_bool( $value )
+			? $value
+			: ( ( is_int( $value ) || is_string( $value ) ) ? rest_sanitize_boolean( $value ) : $default_value );
 	}
 
 	/**
@@ -61,15 +57,13 @@ final class Settings_Repository {
 	 */
 	public function array( string $key, array $default_value = array() ): array {
 		$value = $this->get( $key, $default_value );
-
 		return is_array( $value ) ? $value : $default_value;
 	}
 
 	/** @return array<string, array<string, mixed>> */
 	public function action_settings(): array {
-		$actions = $this->array( 'actions' );
-		$clean   = array();
-		foreach ( $actions as $type => $values ) {
+		$clean = array();
+		foreach ( $this->array( 'actions' ) as $type => $values ) {
 			if ( is_string( $type ) && is_array( $values ) ) {
 				$clean[ $type ] = $values;
 			}
@@ -84,9 +78,7 @@ final class Settings_Repository {
 	}
 
 	public function action_value( string $type, string $key, mixed $fallback = null ): mixed {
-		$settings = $this->action( $type );
-
-		return $settings[ $key ] ?? $fallback;
+		return $this->action( $type )[ $key ] ?? $fallback;
 	}
 
 	public function is_akismet_enabled(): bool {
@@ -94,26 +86,26 @@ final class Settings_Repository {
 	}
 
 	/**
-	 * Sanitize repository-owned fixed fields while preserving contributed and future keys.
-	 *
 	 * @param array<string, array<string, mixed>>|null $actions Sanitized action namespaces.
 	 * @return array<string, mixed>
 	 */
 	public function sanitize( mixed $input, ?array $actions = null ): array {
-		$input = is_array( $input ) ? $input : array();
-		$raw   = $input['akismet_enabled'] ?? false;
-		$known = array(
-			'akismet_enabled' => rest_sanitize_boolean( is_scalar( $raw ) ? $raw : false ),
-			'actions'         => null === $actions ? $this->action_settings() : $actions,
-		);
+		$input  = is_array( $input ) ? $input : array();
+		$raw    = $input['akismet_enabled'] ?? false;
+		$stored = get_option( self::OPTION, array() );
 
-		return array_merge( $this->stored(), $known );
+		return array_merge(
+			is_array( $stored ) ? $stored : array(),
+			array(
+				'akismet_enabled' => rest_sanitize_boolean( is_scalar( $raw ) ? $raw : false ),
+				'actions'         => null === $actions ? $this->action_settings() : $actions,
+			)
+		);
 	}
 
 	public function update( string $key, mixed $value ): bool {
 		$settings         = $this->all();
 		$settings[ $key ] = $value;
-
 		return update_option( self::OPTION, $settings, false );
 	}
 
@@ -131,7 +123,6 @@ final class Settings_Repository {
 			return false;
 		}
 		delete_option( self::AKISMET_ENABLE_FLAG );
-
 		return true;
 	}
 
@@ -150,12 +141,5 @@ final class Settings_Repository {
 		if ( self::OPTION === $option ) {
 			$this->memo = null;
 		}
-	}
-
-	/** @return array<string, mixed> */
-	private function stored(): array {
-		$stored = get_option( self::OPTION, array() );
-
-		return is_array( $stored ) ? $stored : array();
 	}
 }

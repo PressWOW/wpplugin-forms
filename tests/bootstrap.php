@@ -8,7 +8,6 @@
 declare( strict_types=1 );
 
 require_once dirname( __DIR__ ) . '/vendor/autoload.php';
-require_once __DIR__ . '/phpunit/Support/Rendered_Generation.php';
 
 define( 'WP_TESTS_PHPUNIT_POLYFILLS_PATH', dirname( __DIR__ ) . '/vendor/yoast/phpunit-polyfills' );
 
@@ -48,3 +47,4 @@ tests_add_filter(
 );
 
 require $wp_phpunit_dir . '/includes/bootstrap.php';
+require_once __DIR__ . '/phpunit/Support/Integration_Test_Case.php';

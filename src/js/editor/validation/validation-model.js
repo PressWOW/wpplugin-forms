@@ -6,136 +6,139 @@
 
 import { __, sprintf } from '@wordpress/i18n';
 import { assignFieldKeys, isFieldBlock } from '../settings/field-key';
+import { deepCopy, isObject, moveItem, walkBlocks } from '../utils';
 import { createUuid } from '../../shared/uuid';
+import { limitValidationPlainText } from '../../validation/plain-text';
 import {
 	normalizeValidationRules,
-	sanitizeValidationPlainText,
 	synchronizeRequiredRule,
 } from '../../validation/rule-schema';
 
 export const MAX_VALIDATION_RULES = 20;
 
-const isObject = ( value ) =>
-	value !== null && typeof value === 'object' && ! Array.isArray( value );
+const asList = ( value ) => ( Array.isArray( value ) ? value : [] );
 
-const definitionsFromConfig = () =>
+export const ruleDefs = () =>
 	globalThis.pwformsEditorConfig?.validationRuleDefinitions || {};
 
-const deepClone = ( value ) => {
-	try {
-		return JSON.parse( JSON.stringify( value ) );
-	} catch {
-		return [];
-	}
+export const draftRule = ( rule ) =>
+	rule?.draftParameters
+		? { ...rule, parameters: rule.draftParameters }
+		: rule;
+
+export const hasRuleError = ( err ) =>
+	Boolean(
+		err?.general ||
+		err?.message ||
+		Object.keys( err?.parameters || {} ).length
+	);
+
+export const activeParam = ( param, params, def ) => {
+	const d = def?.parameterSchema?.discriminator;
+	return (
+		! d ||
+		param.key === d.property ||
+		Boolean(
+			d.mapping?.[ params?.[ d.property ] ]?.properties?.[ param.key ]
+		)
+	);
 };
 
-const persistedRule = ( rule ) => ( {
-	id: String( rule?.id || '' ),
-	type: String( rule?.type || '' ),
-	parameters: isObject( rule?.parameters )
-		? deepClone( rule.parameters )
-		: {},
-	messageMode: rule?.messageMode === 'custom' ? 'custom' : 'default',
-	message:
+const persistedRule = ( rule ) => {
+	const message =
 		rule?.messageMode === 'custom'
-			? Array.from(
-					sanitizeValidationPlainText( String( rule?.message || '' ) )
-				)
-					.slice( 0, 500 )
-					.join( '' )
-			: '',
-	...( rule?.managedBy === 'register_user'
-		? { managedBy: 'register_user' }
-		: {} ),
-} );
+			? limitValidationPlainText( String( rule?.message || '' ) )
+			: '';
+	return {
+		id: String( rule?.id || '' ),
+		type: String( rule?.type || '' ),
+		parameters: isObject( rule?.parameters )
+			? deepCopy( rule.parameters )
+			: {},
+		messageMode: message ? 'custom' : 'default',
+		message,
+		...( rule?.managedBy === 'register_user'
+			? { managedBy: 'register_user' }
+			: {} ),
+	};
+};
 
 export const isMandatoryValidationRule = (
 	rule,
 	fieldType,
-	definitions = definitionsFromConfig()
-) =>
-	Array.isArray( definitions?.[ rule?.type ]?.mandatoryFor ) &&
-	definitions[ rule.type ].mandatoryFor.includes( fieldType );
+	defs = ruleDefs()
+) => Boolean( defs?.[ rule?.type ]?.mandatoryFor?.includes( fieldType ) );
 
-export const cloneValidationDraft = (
-	field = {},
-	definitions = definitionsFromConfig()
-) => {
-	const source = Array.isArray( field.validationRules )
-		? deepClone( field.validationRules )
+export const cloneValidationDraft = ( field = {}, defs = ruleDefs() ) => {
+	const src = Array.isArray( field.validationRules )
+		? deepCopy( field.validationRules )
 		: [];
+	let byKey;
 	return normalizeValidationRules(
-		{
-			...field,
-			validationRules: source,
-		},
-		definitions
+		{ ...field, validationRules: src },
+		defs
 	).map( ( rule ) => {
 		if ( ! rule.invalid ) {
 			return rule;
 		}
-		const authored = source.find(
-			( candidate ) =>
-				candidate?.id === rule.id && candidate?.type === rule.type
+		byKey ||= new Map(
+			[ ...src ]
+				.reverse()
+				.map( ( c ) => [ `${ c?.id }:${ c?.type }`, c ] )
 		);
-		const recoveryParameters =
-			authored?.draftParameters || authored?.parameters;
-		return isObject( recoveryParameters )
-			? { ...rule, draftParameters: deepClone( recoveryParameters ) }
+		const hit = byKey.get( `${ rule.id }:${ rule.type }` );
+		const rec = hit?.draftParameters || hit?.parameters;
+		return isObject( rec )
+			? { ...rule, draftParameters: deepCopy( rec ) }
 			: rule;
 	} );
 };
 
-const defaultParameters = ( definition ) => {
-	const schema = isObject( definition?.parameterSchema )
-		? definition.parameterSchema
-		: {};
-	const properties = isObject( schema.properties ) ? schema.properties : {};
-	const parameters = {};
-	( definition?.editor?.parameters || [] ).forEach( ( editorParameter ) => {
-		const key = editorParameter?.key;
-		const property = properties[ key ];
-		if ( ! key || ! isObject( property ) ) {
-			return;
+const defaultParams = ( def ) => {
+	const schema = isObject( def?.parameterSchema ) ? def.parameterSchema : {};
+	const props = isObject( schema.properties ) ? schema.properties : {};
+	const out = {};
+	for ( const { key } of def?.editor?.parameters || [] ) {
+		const p = props[ key ];
+		if ( ! key || ! isObject( p ) ) {
+			continue;
 		}
-		if ( Object.hasOwn( property, 'default' ) ) {
-			parameters[ key ] = deepClone( property.default );
-		} else if ( property.type === 'boolean' ) {
-			parameters[ key ] = false;
-		} else if ( property.type === 'integer' ) {
-			parameters[ key ] = String(
-				Number.isInteger( property.minimum ) ? property.minimum : 0
+		if ( Object.hasOwn( p, 'default' ) ) {
+			out[ key ] = deepCopy( p.default );
+		} else if ( p.type === 'boolean' ) {
+			out[ key ] = false;
+		} else if ( p.type === 'integer' ) {
+			out[ key ] = String(
+				Number.isInteger( p.minimum ) ? p.minimum : 0
 			);
-		} else if ( property.type === 'string' && ! schema.discriminator ) {
-			parameters[ key ] = '';
+		} else if ( p.type === 'string' && ! schema.discriminator ) {
+			out[ key ] = '';
 		}
-	} );
-	return parameters;
+	}
+	return out;
 };
 
 export const addValidationRule = (
 	rules,
 	type,
-	definitions = definitionsFromConfig(),
+	defs = ruleDefs(),
 	idFactory = createUuid
 ) => {
-	const source = Array.isArray( rules ) ? rules : [];
-	const definition = definitions?.[ type ];
-	if ( ! definition || source.length >= MAX_VALIDATION_RULES ) {
-		return source;
-	}
+	const src = asList( rules );
+	const def = defs?.[ type ];
 	if (
-		definition.singleton === true &&
-		source.some( ( rule ) => rule?.type === type )
+		! def ||
+		src.length >= MAX_VALIDATION_RULES ||
+		( def.singleton === true && src.some( ( r ) => r?.type === type ) )
 	) {
-		return source;
+		return src;
 	}
 	return [
-		...source,
+		...src,
 		{
 			id: idFactory(),
 			type,
-			parameters: defaultParameters( definition ),
+			parameters: defaultParams( def ),
 			messageMode: 'default',
 			message: '',
 		},
@@ -143,130 +146,104 @@ export const addValidationRule = (
 };
 
 export const updateValidationRule = ( rules, id, patch ) =>
-	( Array.isArray( rules ) ? rules : [] ).map( ( rule ) =>
-		rule?.id === id
-			? ( () => {
-					const { draftParameters, ...persistable } = rule;
-					return {
-						...persistable,
-						...deepClone( patch ),
-						...( patch?.parameters
-							? {
-									parameters: {
-										...( draftParameters ||
-											rule.parameters ),
-										...patch.parameters,
-									},
-								}
-							: {} ),
-					};
-				} )()
-			: rule
-	);
+	asList( rules ).map( ( r ) => {
+		if ( r?.id !== id ) {
+			return r;
+		}
+		const { draftParameters, ...rest } = r;
+		const next = { ...rest, ...deepCopy( patch ) };
+		if ( patch?.parameters ) {
+			next.parameters = {
+				...( draftParameters || r.parameters ),
+				...patch.parameters,
+			};
+		}
+		return next;
+	} );
 
-export const moveValidationRule = ( rules, from, to ) => {
-	if (
-		! Array.isArray( rules ) ||
-		! Number.isInteger( from ) ||
-		! Number.isInteger( to ) ||
-		from < 0 ||
-		to < 0 ||
-		from >= rules.length ||
-		to >= rules.length ||
-		from === to
-	) {
-		return rules;
-	}
-	const next = [ ...rules ];
-	const [ moved ] = next.splice( from, 1 );
-	next.splice( to, 0, moved );
-	return next;
-};
+export const moveValidationRule = moveItem;
 
 export const removeValidationRule = ( rules, id ) => {
-	const source = Array.isArray( rules ) ? rules : [];
-	const target = source.find( ( rule ) => rule?.id === id );
+	const src = asList( rules );
+	const target = src.find( ( r ) => r?.id === id );
 	return ! target || target.mandatory
-		? source
-		: source.filter( ( rule ) => rule?.id !== id );
+		? src
+		: src.filter( ( r ) => r?.id !== id );
 };
 
 export const commitValidationDraft = (
 	rules,
 	fieldType = '',
-	definitions = definitionsFromConfig()
+	defs = ruleDefs()
 ) => {
-	let source = Array.isArray( rules ) ? rules : [];
-	if ( fieldType ) {
-		source = normalizeValidationRules(
-			{ inputType: fieldType, validationRules: rules },
-			definitions
-		);
-	}
-	return source.map( ( rule ) => {
-		const committed = persistedRule( rule );
-		if ( ! committed.message ) {
-			committed.messageMode = 'default';
-		}
-		return committed;
-	} );
+	const list = asList( rules );
+	const src = fieldType
+		? normalizeValidationRules(
+				{ inputType: fieldType, validationRules: list },
+				defs
+			)
+		: list;
+	return src.map( persistedRule );
 };
 
 export const synchronizeRequiredWithinLimit = ( rules, enabled, options ) => {
-	const source = Array.isArray( rules ) ? rules : [];
+	const src = asList( rules );
 	if (
 		enabled &&
-		! source.some( ( rule ) => rule?.type === 'required' ) &&
-		source.length >= MAX_VALIDATION_RULES
+		src.length >= MAX_VALIDATION_RULES &&
+		! src.some( ( r ) => r?.type === 'required' )
 	) {
-		return source;
+		return src;
 	}
-	return synchronizeRequiredRule( source, enabled, options );
+	return synchronizeRequiredRule( src, enabled, options );
 };
 
 export const getValidationSummary = ( rules ) => {
-	const source = Array.isArray( rules ) ? rules : [];
-	const mandatory = source.filter( ( rule ) => rule?.mandatory ).length;
+	const src = asList( rules );
+	let mandatory = 0;
+	let customizedMessages = 0;
+	let required = false;
+	for ( const r of src ) {
+		mandatory += Number( Boolean( r?.mandatory ) );
+		customizedMessages += Number(
+			Boolean( r?.messageMode === 'custom' && r?.message )
+		);
+		required ||= r?.type === 'required';
+	}
 	return {
-		additional: source.length - mandatory,
-		customizedMessages: source.filter(
-			( rule ) => rule?.messageMode === 'custom' && rule?.message
-		).length,
+		additional: src.length - mandatory,
+		customizedMessages,
 		mandatory,
-		required: source.some( ( rule ) => rule?.type === 'required' ),
-		total: source.length,
+		required,
+		total: src.length,
 	};
 };
 
 export const getAddableValidationDefinitions = (
 	fieldType,
 	rules,
-	definitions = definitionsFromConfig()
+	defs = ruleDefs()
 ) => {
-	const source = Array.isArray( rules ) ? rules : [];
+	const src = asList( rules );
 	const groups = { standard: [], fieldSpecific: [], custom: [] };
-	if ( source.length >= MAX_VALIDATION_RULES ) {
+	if ( src.length >= MAX_VALIDATION_RULES ) {
 		return groups;
 	}
-	Object.values( definitions ).forEach( ( definition ) => {
+	const used = new Set( src.map( ( r ) => r?.type ) );
+	const byGroup = {
+		custom: groups.custom,
+		'field-specific': groups.fieldSpecific,
+	};
+	for ( const def of Object.values( defs ) ) {
 		if (
-			! Array.isArray( definition?.supportedFields ) ||
-			! definition.supportedFields.includes( fieldType ) ||
-			( definition.singleton === true &&
-				source.some( ( rule ) => rule?.type === definition.type ) ) ||
-			definition.mandatoryFor?.includes( fieldType )
+			! def?.supportedFields?.includes( fieldType ) ||
+			( def.singleton === true && used.has( def.type ) ) ||
+			def.mandatoryFor?.includes( fieldType )
 		) {
-			return;
+			continue;
 		}
-		const group = definition.editor?.group;
-		if ( group === 'custom' ) {
-			groups.custom.push( definition );
-		} else if ( group === 'field-specific' ) {
-			groups.fieldSpecific.push( definition );
-		} else {
-			groups.standard.push( definition );
-		}
-	} );
+		( byGroup[ def.editor?.group ] || groups.standard ).push( def );
+	}
 	return groups;
 };
 
@@ -276,65 +253,69 @@ const plainLabel = ( value ) =>
 		.replace( /\s+/gu, ' ' )
 		.trim();
 
-export const validationFieldIndex = ( blocks ) => {
+export const collectValidationFields = ( blocks ) => {
 	const fields = [];
-	let pageIndex = 0;
+	const fieldBlocks = [];
 	let explicitPages = 0;
-	const walk = ( list, inheritedPage = null ) => {
-		( Array.isArray( list ) ? list : [] ).forEach( ( block ) => {
-			let activePage = inheritedPage;
-			if ( block?.name === 'pwforms/page' ) {
-				activePage = explicitPages++;
-				pageIndex = activePage;
+	const walk = ( list, page = 0 ) =>
+		walkBlocks( list, ( b ) => {
+			if ( b.name === 'pwforms/page' ) {
+				walk( b.innerBlocks, explicitPages++ );
+				return false;
 			}
-			if ( isFieldBlock( block?.name ) ) {
+			if ( isFieldBlock( b.name ) ) {
+				fieldBlocks.push( b );
 				fields.push( {
-					clientId: block.clientId || '',
-					name: block.name,
-					label: block.attributes?.label || '',
-					inputType: block.attributes?.inputType || '',
-					fieldKey: block.attributes?.fieldKey || '',
-					pageIndex: activePage === null ? 0 : activePage,
+					clientId: b.clientId || '',
+					name: b.name,
+					label: b.attributes?.label || '',
+					inputType: b.attributes?.inputType || '',
+					fieldKey: b.attributes?.fieldKey || '',
+					pageIndex: page,
 				} );
 			}
-			walk( block?.innerBlocks, activePage );
 		} );
-	};
 	walk( blocks );
 	const keys = assignFieldKeys( fields );
-	return fields.map( ( field, index ) => ( {
-		...field,
-		key: keys[ index ],
-		index,
-		pageIndex: explicitPages ? field.pageIndex : pageIndex,
-	} ) );
+	return {
+		fieldBlocks,
+		descriptors: fields.map( ( f, index ) => ( {
+			...f,
+			key: keys[ index ],
+			index,
+		} ) ),
+	};
 };
 
-export const getEqualsFieldChoices = ( blocks, currentClientId ) => {
-	const fields = validationFieldIndex( blocks );
-	return getEqualsChoicesFromIndex( fields, currentClientId );
-};
+export const validationFieldIndex = ( blocks ) =>
+	collectValidationFields( blocks ).descriptors;
 
 export const getEqualsChoicesFromIndex = ( fields, currentClientId ) => {
-	const current = fields.find(
-		( field ) => field.clientId === currentClientId
-	);
+	const current = fields.find( ( f ) => f.clientId === currentClientId );
 	if ( ! current ) {
 		return [];
 	}
-	return fields
-		.filter(
-			( field ) =>
-				field.clientId !== currentClientId &&
-				field.pageIndex <= current.pageIndex
-		)
-		.map( ( field ) => ( {
-			...field,
-			label: plainLabel( field.label ) || field.key,
-			pageLabel: sprintf(
-				/* translators: %d: Form page number. */
-				__( 'Page %d', 'presswow-forms' ),
-				field.pageIndex + 1
-			),
-		} ) );
+	return fields.reduce( ( out, f ) => {
+		if (
+			f.clientId !== currentClientId &&
+			f.pageIndex <= current.pageIndex
+		) {
+			out.push( {
+				...f,
+				label: plainLabel( f.label ) || f.key,
+				pageLabel: sprintf(
+					/* translators: %d: Form page number. */
+					__( 'Page %d', 'presswow-forms' ),
+					f.pageIndex + 1
+				),
+			} );
+		}
+		return out;
+	}, [] );
 };
+
+export const getEqualsFieldChoices = ( blocks, currentClientId ) =>
+	getEqualsChoicesFromIndex(
+		validationFieldIndex( blocks ),
+		currentClientId
+	);

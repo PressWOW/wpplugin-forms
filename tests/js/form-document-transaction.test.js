@@ -1,9 +1,7 @@
-/**
- * Atomic form document reconciliation tests.
- *
- * @package
- */
-
+const {
+	makeFieldBlock,
+	makePageBlock,
+} = require( './helpers/editor-fixtures' );
 const {
 	mergeFormDocumentPatches,
 	reconcileFormDocument,
@@ -38,26 +36,17 @@ describe( 'form document transaction', () => {
 
 	it( 'adds new-field inheritance to the same authored document transaction', () => {
 		const previous = [
-			{
-				clientId: 'page',
-				name: 'pwforms/page',
-				attributes: { pageIndex: 0 },
-				innerBlocks: [],
-			},
+			makePageBlock( [], { clientId: 'page', pageIndex: 0 } ),
 		];
 		const blocks = [
 			{
 				...previous[ 0 ],
 				innerBlocks: [
-					{
+					makeFieldBlock( 'pwforms/textfield', {
 						clientId: 'email',
-						name: 'pwforms/textfield',
-						attributes: {
-							fieldKey: 'email',
-							inputType: 'email',
-						},
-						innerBlocks: [],
-					},
+						fieldKey: 'email',
+						inputType: 'email',
+					} ),
 				],
 			},
 		];
@@ -66,9 +55,7 @@ describe( 'form document transaction', () => {
 			reconcileFormDocument( blocks, previous, undefined, {}, true )
 		).toEqual( {
 			clientIds: [ 'email' ],
-			attributes: {
-				email: { semanticPurpose: 'inherit' },
-			},
+			attributes: { email: { semanticPurpose: 'inherit' } },
 		} );
 	} );
 } );

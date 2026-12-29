@@ -1,9 +1,15 @@
 <?php
-/** Choice default canonicalization integration tests. */
+/**
+ * Choice default canonicalization integration tests (WordPress dynamic block rendering).
+ *
+ * Pure normalization and schema-default tests live in qa/phpunittests/Unit/features/schema/.
+ *
+ * @package PressWOW\Forms\Tests
+ */
 
 declare( strict_types=1 );
 
-final class ChoiceOptionCanonicalDefaultIntegrationTest extends WP_UnitTestCase {
+final class ChoiceOptionCanonicalDefaultIntegrationTest extends Integration_Test_Case {
 
 	public function test_standalone_choices_select_unicode_space_values_after_canonicalization(): void {
 		$radio    = $this->render_registered_block(
@@ -40,9 +46,6 @@ final class ChoiceOptionCanonicalDefaultIntegrationTest extends WP_UnitTestCase 
 	}
 
 	/**
-	 * Render a registered dynamic block through Core so block-support state exists.
-	 *
-	 * @param string               $block_name Block name.
 	 * @param array<string, mixed> $attributes Block attributes.
 	 */
 	private function render_registered_block( string $block_name, array $attributes ): string {

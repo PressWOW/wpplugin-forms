@@ -1,12 +1,14 @@
-import apiFetch from '@wordpress/api-fetch';
 import { init } from '../../src/js/frontend/index';
-
-jest.mock( '@wordpress/api-fetch', () => jest.fn() );
-jest.mock( '@wordpress/i18n', () => ( { __: ( text ) => text } ) );
-
-const flush = () => new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+import {
+	flushFrontend,
+	installFetchMock,
+	parseFetchCall,
+	submitForm,
+} from './helpers/frontend-dom';
 
 describe( 'dynamically inserted forms', () => {
+	let fetchMock;
+
 	beforeEach( () => {
 		document.body.innerHTML = `
 			<template id="popup">
@@ -19,43 +21,32 @@ describe( 'dynamically inserted forms', () => {
 					<p data-pwforms-message></p>
 				</form></div>
 			</template>`;
-		apiFetch.mockReset();
-		apiFetch.mockResolvedValue( {
-			success: true,
-			confirmation: { redirect_url: '' },
-		} );
+		fetchMock = installFetchMock();
 		init();
 	} );
 
 	it( 'submits forms cloned from inert templates after initial startup', async () => {
 		const template = document.querySelector( 'template' );
-		expect(
-			template.content.querySelector( 'form' ).dataset.pwformsBound
-		).toBeUndefined();
+		expect( template.content.querySelector( 'form' ).dataset.pwformsBound ).toBeUndefined();
+
 		document.body.appendChild( template.content.cloneNode( true ) );
-		await flush();
+		await flushFrontend();
 
 		const form = document.querySelector( 'form' );
-		const submit = new Event( 'submit', {
-			bubbles: true,
-			cancelable: true,
-		} );
-		form.dispatchEvent( submit );
-		await flush();
+		const event = await submitForm( form );
+		await flushFrontend();
 
-		expect( submit.defaultPrevented ).toBe( true );
-		expect( apiFetch ).toHaveBeenCalledTimes( 1 );
-		expect( apiFetch ).toHaveBeenCalledWith(
-			expect.objectContaining( {
-				path: '/pwforms/v1/submissions',
-				data: expect.objectContaining( {
-					source_id: 123,
-					embed_id: '60000000-0000-4000-8000-000000000001',
-					generation_token: 'signed-generation',
-					values: { name: 'Ada' },
-				} ),
-			} )
-		);
+		expect( event.defaultPrevented ).toBe( true );
+		expect( fetchMock ).toHaveBeenCalledTimes( 1 );
+		expect( parseFetchCall( fetchMock, 0 ) ).toMatchObject( {
+			path: '/pwforms/v1/submissions',
+			data: expect.objectContaining( {
+				source_id: 123,
+				embed_id: '60000000-0000-4000-8000-000000000001',
+				generation_token: 'signed-generation',
+				values: { name: 'Ada' },
+			} ),
+		} );
 	} );
 
 	it( 'binds directly inserted forms once across repeated init and DOM moves', async () => {
@@ -64,17 +55,16 @@ describe( 'dynamically inserted forms', () => {
 			.content.querySelector( 'form' )
 			.cloneNode( true );
 		document.body.appendChild( form );
-		await flush();
+		await flushFrontend();
 		init();
 		init();
 		const container = document.createElement( 'div' );
 		document.body.appendChild( container );
 		container.appendChild( form );
-		await flush();
-		form.dispatchEvent(
-			new Event( 'submit', { bubbles: true, cancelable: true } )
-		);
-		await flush();
-		expect( apiFetch ).toHaveBeenCalledTimes( 1 );
+		await flushFrontend();
+
+		await submitForm( form );
+		await flushFrontend();
+		expect( fetchMock ).toHaveBeenCalledTimes( 1 );
 	} );
 } );

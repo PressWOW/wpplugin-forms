@@ -9,40 +9,37 @@ import {
 } from '../../src/js/editor/blocks/button-actions';
 
 describe( 'editor accessible names', () => {
-	it( 'uses normalized authored field text before the stable key', () => {
-		expect(
-			getAccessibleFieldName(
-				'<strong>Billing</strong>   email',
-				'billing-email'
-			)
-		).toBe( 'Billing email' );
-	} );
+	it.each( [
+		[
+			'<strong>Billing</strong>   email',
+			'billing-email',
+			undefined,
+			'Billing email',
+		],
+		[ '', 'billing-email', undefined, 'billing email' ],
+		[ ' <em> </em> ', 'support_notes', undefined, 'support notes' ],
+		[ '', '', 'Message', 'Message' ],
+	] )(
+		'resolves field name for (%j, %j, %j) -> %j',
+		( label, key, fallback, expected ) => {
+			expect( getAccessibleFieldName( label, key, fallback ) ).toBe(
+				expected
+			);
+		}
+	);
 
-	it( 'humanizes the stable field key when the visible label is empty', () => {
-		expect( getAccessibleFieldName( '', 'billing-email' ) ).toBe(
-			'billing email'
-		);
-		expect(
-			getAccessibleFieldName( ' <em> </em> ', 'support_notes' )
-		).toBe( 'support notes' );
-	} );
-
-	it( 'uses the visible default only before a new field has a key', () => {
-		expect( getAccessibleFieldName( '', '', 'Message' ) ).toBe( 'Message' );
+	it( 'strips markup for labels and button previews', () => {
 		expect( getAccessibleLabel( '<em>Option</em> one' ) ).toBe(
 			'Option one'
 		);
-	} );
-
-	it( 'names empty button previews from the normalized action', () => {
+		expect( buttonTextForControl( '<em> Continue </em>' ) ).toBe(
+			'Continue'
+		);
 		expect( buttonAccessibleName( '', 'next' ) ).toBe( 'Next' );
 		expect(
 			buttonAccessibleName( '<strong></strong>', 'unexpected' )
 		).toBe( 'Submit' );
 		expect( buttonAccessibleName( 'Continue', 'next' ) ).toBeUndefined();
-		expect( buttonTextForControl( '<em> Continue </em>' ) ).toBe(
-			'Continue'
-		);
 	} );
 
 	it( 'numbers only repeated blank actions or actual name collisions', () => {

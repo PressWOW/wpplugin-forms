@@ -4,293 +4,176 @@
  * @package
  */
 
-const paginationActions = new Set( [ 'next', 'previous' ] );
 const authoredSubmitVisibility = new WeakMap();
-const terminalSubmitProxySelector =
-	'[data-pwforms-terminal-submit-proxy="true"]';
-const idReferenceAttributes = [
-	'aria-activedescendant',
-	'aria-controls',
-	'aria-describedby',
-	'aria-details',
-	'aria-errormessage',
-	'aria-flowto',
-	'aria-labelledby',
-	'aria-owns',
-	'for',
-	'form',
-	'headers',
-	'list',
-];
+const PROXY_SEL = '[data-pwforms-terminal-submit-proxy="true"]';
+const SUBMIT_SEL = `[data-pwforms-action="submit"]:not(${ PROXY_SEL })`;
+const NAV_SEL =
+	'[data-pwforms-action="next"], [data-pwforms-action="previous"]';
+const UNAVAIL_ATTRS = [ 'aria-disabled', 'data-pwforms-action-unavailable' ];
+const ID_REF_ATTRS =
+	'id aria-activedescendant aria-controls aria-describedby aria-details aria-errormessage aria-flowto aria-labelledby aria-owns for form headers list'.split(
+		' '
+	);
 
-const routePosition = ( route, page ) =>
-	route.findIndex( ( item ) => item === page );
+const unavailable = ( reason ) => ( {
+	available: false,
+	target: null,
+	reason,
+} );
+const strip = ( el, attrs ) =>
+	attrs.forEach( ( a ) => el.removeAttribute( a ) );
 
-/**
- * Resolve whether one authored action has a route destination.
- *
- * Page identifiers are intentionally opaque. Gutenberg supplies client IDs and
- * the frontend supplies numeric page indexes.
- *
- * @param {string} action Action name.
- * @param {Object} state  Route state.
- * @return {{available: boolean, target: unknown, reason: string}} Resolution.
- */
 export const paginationActionAvailability = ( action, state = {} ) => {
-	if ( ! paginationActions.has( action ) ) {
+	if ( action !== 'next' && action !== 'previous' ) {
 		return { available: true, target: null, reason: '' };
 	}
-
 	const route = Array.isArray( state.route ) ? state.route : [];
-	const history = Array.isArray( state.history ) ? state.history : [];
-	const current = state.currentPage;
-
+	const pos = route.indexOf( state.currentPage );
+	let target;
 	if ( action === 'next' ) {
-		const position = routePosition( route, current );
-		const target = position >= 0 ? route[ position + 1 ] : undefined;
-		return target !== undefined
-			? { available: true, target, reason: '' }
-			: {
-					available: false,
-					target: null,
-					reason: 'no-next-page',
-				};
-	}
-
-	const currentPosition = routePosition( route, current );
-	const target = [ ...history ].reverse().find( ( item ) => {
-		const position = routePosition( route, item );
-		return position >= 0 && position < currentPosition;
-	} );
-	return target !== undefined
-		? { available: true, target, reason: '' }
-		: {
-				available: false,
-				target: null,
-				reason: 'no-previous-page',
-			};
-};
-
-const pageIndex = ( page, fallback ) => {
-	const parsed = Number.parseInt( page?.dataset?.pageIndex || '', 10 );
-	return Number.isInteger( parsed ) ? parsed : fallback;
-};
-
-const applyAvailability = ( button, availability, pending = false ) => {
-	button.disabled = pending || ! availability.available;
-	if ( availability.available ) {
-		button.removeAttribute( 'aria-disabled' );
-		button.removeAttribute( 'data-pwforms-action-unavailable' );
-		return;
-	}
-
-	button.setAttribute( 'aria-disabled', 'true' );
-	button.setAttribute(
-		'data-pwforms-action-unavailable',
-		availability.reason
-	);
-};
-
-const authoredSubmitAfterPage = ( pages, currentPage ) => {
-	const currentPosition = pages.findIndex(
-		( page, fallback ) => pageIndex( page, fallback ) === currentPage
-	);
-	if ( currentPosition < 0 ) {
-		return null;
-	}
-
-	for ( const page of pages.slice( currentPosition + 1 ) ) {
-		const submit = page.querySelector(
-			`[data-pwforms-action="submit"]:not(${ terminalSubmitProxySelector })`
-		);
-		if ( submit ) {
-			return submit;
+		target = pos >= 0 ? route[ pos + 1 ] : undefined;
+	} else if ( pos > 0 && Array.isArray( state.history ) ) {
+		for ( let i = state.history.length - 1; i >= 0; i -= 1 ) {
+			const prev = route.indexOf( state.history[ i ] );
+			if ( prev >= 0 && prev < pos ) {
+				target = state.history[ i ];
+				break;
+			}
 		}
 	}
-	return null;
+	return target !== undefined
+		? { available: true, target, reason: '' }
+		: unavailable(
+				action === 'next' ? 'no-next-page' : 'no-previous-page'
+			);
 };
 
-const removeTerminalSubmitProxy = ( page ) => {
-	page.querySelectorAll( terminalSubmitProxySelector ).forEach( ( proxy ) =>
-		proxy.remove()
-	);
+const applyAvailability = ( btn, avail, pending ) => {
+	btn.disabled = pending || ! avail.available;
+	if ( avail.available ) {
+		strip( btn, UNAVAIL_ATTRS );
+	} else {
+		btn.setAttribute( 'aria-disabled', 'true' );
+		btn.setAttribute( 'data-pwforms-action-unavailable', avail.reason );
+	}
 };
 
-const referencedAccessibleName = ( button ) => {
-	const direct = button.getAttribute( 'aria-label' )?.trim();
+const accessibleName = ( btn ) => {
+	const direct = btn.getAttribute( 'aria-label' )?.trim();
 	if ( direct ) {
 		return direct;
 	}
-
-	const labelledBy = button.getAttribute( 'aria-labelledby' )?.trim();
-	if ( labelledBy ) {
-		const scope = button.closest( 'form' );
-		const scopedIds = new Map(
-			Array.from( scope?.querySelectorAll?.( '[id]' ) || [] ).map(
-				( element ) => [ element.id, element ]
-			)
-		);
-		const resolved = labelledBy
+	const ids = btn.getAttribute( 'aria-labelledby' )?.trim();
+	if ( ids ) {
+		const scoped = [
+			...( btn.closest( 'form' )?.querySelectorAll?.( '[id]' ) || [] ),
+		];
+		const text = ids
 			.split( /\s+/ )
 			.map( ( id ) =>
 				(
-					scopedIds.get( id ) ||
-					button.ownerDocument?.getElementById( id )
+					scoped.find( ( el ) => el.id === id ) ||
+					btn.ownerDocument?.getElementById( id )
 				)?.textContent?.trim()
 			)
 			.filter( Boolean )
-			.join( ' ' )
-			.trim();
-		if ( resolved ) {
-			return resolved;
+			.join( ' ' );
+		if ( text ) {
+			return text;
 		}
 	}
-
-	return button.textContent?.trim() || '';
+	return btn.textContent?.trim() || '';
 };
 
-const sanitizeProxyIdentity = ( root ) => {
-	[ root, ...root.querySelectorAll( '*' ) ].forEach( ( element ) => {
-		element.removeAttribute( 'id' );
-		idReferenceAttributes.forEach( ( attribute ) =>
-			element.removeAttribute( attribute )
-		);
-		for ( const attribute of [ 'href', 'xlink:href' ] ) {
-			if ( element.getAttribute( attribute )?.startsWith( '#' ) ) {
-				element.removeAttribute( attribute );
-			}
-		}
-	} );
-};
-
-const cloneSubmitWrapper = ( authoredSubmit ) => {
-	const authoredWrapper = authoredSubmit.closest( '.wp-block-button' );
-	const wrapper = authoredWrapper
-		? authoredWrapper.cloneNode( true )
-		: authoredSubmit.ownerDocument.createElement( 'div' );
-	if ( ! authoredWrapper ) {
+const ensureTerminalSubmitProxy = ( page, pages, pos, pending ) => {
+	const next =
+		! page.querySelector( SUBMIT_SEL ) &&
+		page.querySelector( '[data-pwforms-action="next"]' );
+	let authored = null;
+	for ( let i = pos + 1; next && i < pages.length && ! authored; i += 1 ) {
+		authored = pages[ i ].querySelector( SUBMIT_SEL );
+	}
+	if ( ! authored ) {
+		return;
+	}
+	const wrap = authored.closest( '.wp-block-button' );
+	const wrapper = wrap
+		? wrap.cloneNode( true )
+		: authored.ownerDocument.createElement( 'div' );
+	if ( ! wrap ) {
 		wrapper.className = 'wp-block-button';
-		wrapper.append( authoredSubmit.cloneNode( true ) );
+		wrapper.append( authored.cloneNode( true ) );
 	}
-
 	const submit = wrapper.querySelector( '[data-pwforms-action="submit"]' );
 	if ( ! submit ) {
-		return null;
+		return;
 	}
-	const accessibleName = referencedAccessibleName( authoredSubmit );
-	sanitizeProxyIdentity( wrapper );
-	if ( accessibleName ) {
-		submit.setAttribute( 'aria-label', accessibleName );
+	const name = accessibleName( authored );
+	for ( const el of [ wrapper, ...wrapper.querySelectorAll( '*' ) ] ) {
+		strip( el, ID_REF_ATTRS );
+		for ( const a of [ 'href', 'xlink:href' ] ) {
+			if ( el.getAttribute( a )?.startsWith( '#' ) ) {
+				el.removeAttribute( a );
+			}
+		}
 	}
-
+	if ( name ) {
+		submit.setAttribute( 'aria-label', name );
+	}
 	wrapper.dataset.pwformsTerminalSubmitProxy = 'true';
-	wrapper.hidden = false;
-	wrapper.removeAttribute( 'hidden' );
-	wrapper.removeAttribute( 'aria-hidden' );
-	submit.hidden = false;
-	submit.removeAttribute( 'hidden' );
-	submit.removeAttribute( 'aria-hidden' );
-	submit.removeAttribute( 'aria-disabled' );
-	submit.removeAttribute( 'data-pwforms-action-unavailable' );
-
-	return { wrapper, submit };
-};
-
-const ensureTerminalSubmitProxy = ( page, pages, currentPage, pending ) => {
-	if (
-		page.querySelector(
-			`[data-pwforms-action="submit"]:not(${ terminalSubmitProxySelector })`
-		)
-	) {
-		return;
+	for ( const el of [ wrapper, submit ] ) {
+		el.hidden = false;
+		strip( el, [ 'hidden', 'aria-hidden' ] );
 	}
-	const next = page.querySelector( '[data-pwforms-action="next"]' );
-	const authoredSubmit = authoredSubmitAfterPage( pages, currentPage );
-	if ( ! next || ! authoredSubmit ) {
-		return;
-	}
-
-	const proxy = cloneSubmitWrapper( authoredSubmit );
-	if ( ! proxy ) {
-		return;
-	}
-	proxy.submit.disabled = pending;
-	const nextWrapper = next.closest( '.wp-block-button' );
-	const insertionPoint =
-		nextWrapper && page.contains( nextWrapper ) ? nextWrapper : next;
-	insertionPoint.after( proxy.wrapper );
-};
-
-/**
- * Synchronize rendered pagination buttons with one form route.
- *
- * @param {HTMLFormElement} form  Rendered form.
- * @param {Object}          state Route state.
- * @return {void}
- */
-export const syncPaginationActionButtons = ( form, state = {} ) => {
-	const pages = Array.from(
-		form?.querySelectorAll?.( '.pwforms-page' ) || []
+	strip( submit, UNAVAIL_ATTRS );
+	submit.disabled = pending;
+	const nextWrap = next.closest( '.wp-block-button' );
+	( nextWrap && page.contains( nextWrap ) ? nextWrap : next ).after(
+		wrapper
 	);
-	pages.forEach( ( page, fallback ) => {
-		const currentPage = pageIndex( page, fallback );
-		const terminal =
-			typeof state.terminal === 'boolean'
-				? state.terminal
-				: state.route?.[ state.route.length - 1 ] === currentPage;
-		if ( currentPage === state.currentPage ) {
-			removeTerminalSubmitProxy( page );
-		}
-		page.querySelectorAll(
-			`[data-pwforms-action="submit"]:not(${ terminalSubmitProxySelector })`
-		).forEach( ( button ) => {
-			if ( typeof state.terminal !== 'boolean' ) {
-				return;
-			}
-			if ( ! authoredSubmitVisibility.has( button ) ) {
-				authoredSubmitVisibility.set( button, button.hidden );
-			}
-			if ( currentPage !== state.currentPage ) {
-				return;
-			}
+};
 
-			const authoredHidden = authoredSubmitVisibility.get( button );
-			const available = terminal && ! authoredHidden;
-			button.hidden = ! available;
-			button.disabled = state.pending === true || ! available;
-		} );
-		if ( currentPage === state.currentPage && terminal ) {
-			ensureTerminalSubmitProxy(
-				page,
-				pages,
-				currentPage,
-				state.pending === true
-			);
+export const syncPaginationActionButtons = ( form, state = {} ) => {
+	const pages = [ ...( form?.querySelectorAll?.( '.pwforms-page' ) || [] ) ];
+	const pending = state.pending === true;
+	const hasTerminal = typeof state.terminal === 'boolean';
+	const lastPage = state.route?.[ state.route.length - 1 ];
+
+	pages.forEach( ( page, pos ) => {
+		const parsed = Number.parseInt( page?.dataset?.pageIndex || '', 10 );
+		const idx = Number.isInteger( parsed ) ? parsed : pos;
+		const isCurrent = idx === state.currentPage;
+		const terminal = hasTerminal ? state.terminal : lastPage === idx;
+
+		if ( isCurrent ) {
+			page.querySelectorAll( PROXY_SEL ).forEach( ( el ) => el.remove() );
 		}
-		page.querySelectorAll(
-			'[data-pwforms-action="next"], [data-pwforms-action="previous"]'
-		).forEach( ( button ) => {
-			if ( currentPage !== state.currentPage ) {
-				applyAvailability(
-					button,
-					{
-						available: false,
-						reason: 'inactive-page',
-					},
-					state.pending === true
-				);
-				return;
+		if ( hasTerminal ) {
+			for ( const btn of page.querySelectorAll( SUBMIT_SEL ) ) {
+				if ( ! authoredSubmitVisibility.has( btn ) ) {
+					authoredSubmitVisibility.set( btn, btn.hidden );
+				}
+				if ( isCurrent ) {
+					const ok =
+						terminal && ! authoredSubmitVisibility.get( btn );
+					btn.hidden = ! ok;
+					btn.disabled = pending || ! ok;
+				}
 			}
-			const action = button.getAttribute( 'data-pwforms-action' );
-			const availability =
-				action === 'next' && terminal
-					? {
-							available: false,
-							target: null,
-							reason: 'no-next-page',
-						}
-					: paginationActionAvailability( action, state );
-			applyAvailability( button, availability, state.pending === true );
-		} );
+		}
+		if ( isCurrent && terminal ) {
+			ensureTerminalSubmitProxy( page, pages, pos, pending );
+		}
+		for ( const btn of page.querySelectorAll( NAV_SEL ) ) {
+			const action = btn.getAttribute( 'data-pwforms-action' );
+			let avail = unavailable( 'inactive-page' );
+			if ( isCurrent ) {
+				avail =
+					action === 'next' && terminal
+						? unavailable( 'no-next-page' )
+						: paginationActionAvailability( action, state );
+			}
+			applyAvailability( btn, avail, pending );
+		}
 	} );
 };

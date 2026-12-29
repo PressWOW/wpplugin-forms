@@ -2,67 +2,71 @@ import { Button, PanelBody, ToggleControl } from '@wordpress/components';
 import { useSelect } from '@wordpress/data';
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
+import { createEditorBlocksSelector } from '../selector-stability';
+import { areValuesEqual } from '../utils';
 import {
 	cloneValidationDraft,
 	commitValidationDraft,
 	getValidationSummary,
 	MAX_VALIDATION_RULES,
+	ruleDefs,
 	synchronizeRequiredWithinLimit,
 } from './validation-model';
 import { ValidationRulesModal } from './ValidationRulesModal';
-import { createEditorBlocksSelector } from '../selector-stability';
 
-const ValidationRulesModalLoader = ( props ) => {
-	const blocksSelector = useMemo( createEditorBlocksSelector, [] );
-	const blocks = useSelect( blocksSelector, [ blocksSelector ] );
-	return <ValidationRulesModal { ...props } blocks={ blocks } />;
+const ModalLoader = ( props ) => {
+	const sel = useMemo( createEditorBlocksSelector, [] );
+	return (
+		<ValidationRulesModal
+			{ ...props }
+			blocks={ useSelect( sel, [ sel ] ) }
+		/>
+	);
 };
 
 export const ValidationPanel = ( {
 	attributes,
 	clientId,
-	fieldType: explicitFieldType,
+	fieldType: explicitType,
 	setAttributes,
 } ) => {
-	const definitions = useMemo(
-		() => globalThis.pwformsEditorConfig?.validationRuleDefinitions || {},
-		[]
-	);
+	const defs = useMemo( ruleDefs, [] );
 	const fieldType =
-		explicitFieldType || attributes.inputType || attributes.type || '';
+		explicitType || attributes.inputType || attributes.type || '';
 	const healed = useMemo(
 		() =>
 			cloneValidationDraft(
 				{ ...attributes, inputType: fieldType },
-				definitions
+				defs
 			),
-		[ attributes, definitions, fieldType ]
+		[ attributes, defs, fieldType ]
 	);
-	const invalidSentinel = healed.some( ( rule ) => rule.invalid === true );
-	const persistedRules = useMemo(
-		() => commitValidationDraft( healed, fieldType, definitions ),
-		[ definitions, fieldType, healed ]
-	);
+	const hasInvalid = healed.some( ( r ) => r.invalid === true );
 	const rules = useMemo(
 		() =>
-			invalidSentinel ? attributes.validationRules || [] : persistedRules,
-		[ attributes.validationRules, invalidSentinel, persistedRules ]
+			hasInvalid
+				? attributes.validationRules || []
+				: commitValidationDraft( healed, fieldType, defs ),
+		[ attributes.validationRules, defs, fieldType, hasInvalid, healed ]
 	);
 	const summary = getValidationSummary( healed );
 	const [ open, setOpen ] = useState( false );
 	const triggerRef = useRef();
-	const requiredAtCapacity =
-		! summary.required && summary.total >= MAX_VALIDATION_RULES;
+	const atCap = ! summary.required && summary.total >= MAX_VALIDATION_RULES;
 
 	useEffect( () => {
 		if (
-			! invalidSentinel &&
-			JSON.stringify( attributes.validationRules || [] ) !==
-				JSON.stringify( rules )
+			! hasInvalid &&
+			! areValuesEqual( attributes.validationRules || [], rules )
 		) {
 			setAttributes( { validationRules: rules } );
 		}
-	}, [ attributes.validationRules, invalidSentinel, rules, setAttributes ] );
+	}, [ attributes.validationRules, hasInvalid, rules, setAttributes ] );
+
+	const close = () => {
+		setOpen( false );
+		window.setTimeout( () => triggerRef.current?.focus(), 0 );
+	};
 
 	return (
 		<>
@@ -74,7 +78,7 @@ export const ValidationPanel = ( {
 					<ToggleControl
 						label={ __( 'Required', 'presswow-forms' ) }
 						help={
-							requiredAtCapacity
+							atCap
 								? __(
 										'Remove another rule before enabling Required. The 20-rule limit includes mandatory rules.',
 										'presswow-forms'
@@ -85,19 +89,19 @@ export const ValidationPanel = ( {
 									)
 						}
 						checked={ summary.required }
-						disabled={ requiredAtCapacity }
-						onChange={ ( required ) => {
-							const synchronized = synchronizeRequiredWithinLimit(
+						disabled={ atCap }
+						onChange={ ( req ) => {
+							const next = synchronizeRequiredWithinLimit(
 								rules,
-								required
+								req
 							);
 							setAttributes( {
-								validationRules: invalidSentinel
-									? synchronized
+								validationRules: hasInvalid
+									? next
 									: commitValidationDraft(
-											synchronized,
+											next,
 											fieldType,
-											definitions
+											defs
 										),
 							} );
 						} }
@@ -139,25 +143,15 @@ export const ValidationPanel = ( {
 				</div>
 			</PanelBody>
 			{ open && (
-				<ValidationRulesModalLoader
+				<ModalLoader
 					clientId={ clientId }
 					fieldType={ fieldType }
 					rules={ healed }
 					onApply={ ( validationRules ) => {
 						setAttributes( { validationRules } );
-						setOpen( false );
-						window.setTimeout(
-							() => triggerRef.current?.focus(),
-							0
-						);
+						close();
 					} }
-					onCancel={ () => {
-						setOpen( false );
-						window.setTimeout(
-							() => triggerRef.current?.focus(),
-							0
-						);
-					} }
+					onCancel={ close }
 				/>
 			) }
 		</>

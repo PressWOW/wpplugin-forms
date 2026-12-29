@@ -4,203 +4,65 @@
  * @package
  */
 
-/* eslint-disable import/no-extraneous-dependencies */
-
 const React = require( 'react' );
-const { act } = require( 'react' );
-const { createRoot } = require( 'react-dom/client' );
+const { mount, click } = require( './helpers/render-react' );
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const stubBtn = ( r, marker, value, next, onChange ) =>
+	r.createElement( 'button', {
+		type: 'button',
+		'data-marker': marker,
+		'data-value': value,
+		onClick: () => onChange( next ),
+	} );
 
-jest.mock(
-	'@wordpress/components',
-	() => {
-		const react = require( 'react' );
-		return {
-			Button: ( props ) =>
-				react.createElement(
-					'button',
-					{
-						type: 'button',
-						onClick: props.onClick,
-						onKeyDown: props.onKeyDown,
-						disabled: props.disabled,
-						className: props.className,
-						role: props.role,
-						'aria-selected': props[ 'aria-selected' ],
-						'aria-controls': props[ 'aria-controls' ],
-						tabIndex: props.tabIndex,
-					},
-					props.children || props.label
-				),
-			Modal: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': 'Modal',
-						'data-title': props.title,
-						'data-size': props.size,
-						className: props.className,
-					},
-					props.children
-				),
-			Notice: ( props ) =>
-				react.createElement(
-					'div',
-					{ 'data-marker': 'Notice', 'data-status': props.status },
-					props.children
-				),
-			Spinner: () =>
-				react.createElement( 'div', { 'data-marker': 'Spinner' } ),
-			ToggleControl: ( props ) =>
-				react.createElement(
-					'button',
-					{
-						type: 'button',
-						'data-marker': 'ToggleControl',
-						'data-label': props.label,
-						'data-checked': props.checked ? '1' : '0',
-						disabled: props.disabled,
-						onClick: () => props.onChange( ! props.checked ),
-					},
-					props.label
-				),
-			SelectControl: ( props ) =>
-				react.createElement( 'input', {
-					'data-marker': 'SelectControl',
-					value: props.value || '',
-					readOnly: true,
-				} ),
-			TextControl: ( props ) =>
-				react.createElement( 'input', {
-					'data-marker': 'TextControl',
-					value: props.value || '',
-					readOnly: true,
-				} ),
-			TextareaControl: ( props ) =>
-				react.createElement( 'textarea', {
-					'data-marker': 'TextareaControl',
-					value: props.value || '',
-					readOnly: true,
-				} ),
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock(
-	'@wordpress/i18n',
-	() => ( {
-		__: ( text ) => text,
-		isRTL: () => false,
-		sprintf: ( format, ...values ) =>
-			values.reduce(
-				( result, value, index ) =>
-					result
-						.replace( `%${ index + 1 }$s`, value )
-						.replace( '%s', value ),
-				format
+jest.mock( '../../src/js/editor/settings/SettingsNavigation', () => {
+	const r = require( 'react' );
+	return {
+		SettingsNavigation: ( { sections } ) =>
+			r.createElement(
+				'div',
+				{
+					'data-marker': 'SettingsNavigation',
+					'data-sections': sections
+						.map( ( s ) => s.name )
+						.join( ',' ),
+				},
+				sections.map( ( s ) =>
+					r.createElement( 'section', { key: s.name }, s.content )
+				)
 			),
-	} ),
-	{ virtual: true }
-);
-
-jest.mock( '@wordpress/compose', () => ( { useViewportMatch: () => true } ), {
-	virtual: true,
+	};
 } );
 
-jest.mock( '@wordpress/a11y', () => ( { speak: jest.fn() } ), {
-	virtual: true,
+jest.mock( '../../src/js/editor/settings/settings-controls', () => {
+	const r = require( 'react' );
+	return {
+		LabelPositionControl: ( p ) =>
+			stubBtn( r, 'LabelPositionControl', p.value, 'inside', p.onChange ),
+		RedirectUrlField: ( p ) =>
+			stubBtn(
+				r,
+				'RedirectUrlField',
+				p.value,
+				'https://new.example/',
+				p.onChange
+			),
+	};
 } );
 
-jest.mock( '@wordpress/element', () => require( 'react' ), { virtual: true } );
-
-jest.mock(
-	'../../src/js/editor/settings/SettingsNavigation',
-	() => {
-		const react = require( 'react' );
-		return {
-			SettingsNavigation: ( { sections } ) =>
-				react.createElement(
-					'div',
-					{
-						'data-marker': 'SettingsNavigation',
-						'data-sections': sections
-							.map( ( section ) => section.name )
-							.join( ',' ),
-					},
-					sections.map( ( section ) =>
-						react.createElement(
-							'section',
-							{ key: section.name, 'data-section': section.name },
-							section.content
-						)
-					)
-				),
-		};
-	}
-);
-
-jest.mock(
-	'../../src/js/editor/settings/settings-controls',
-	() => {
-		const react = require( 'react' );
-		return {
-			LabelPositionControl: ( props ) =>
-				react.createElement( 'button', {
-					type: 'button',
-					'data-marker': 'LabelPositionControl',
-					'data-value': props.value,
-					onClick: () => props.onChange( 'inside' ),
-				} ),
-			RedirectUrlField: ( props ) =>
-				react.createElement( 'button', {
-					type: 'button',
-					'data-marker': 'RedirectUrlField',
-					'data-value': props.value,
-					onClick: () => props.onChange( 'https://new.example/' ),
-				} ),
-		};
-	}
-);
-
-jest.mock(
-	'../../src/js/editor/settings/ActionsSection',
-	() => {
-		const react = require( 'react' );
-		return {
-			ActionsSection: ( props ) =>
-				react.createElement( 'button', {
-					type: 'button',
-					'data-marker': 'ActionsSection',
-					'data-count': props.value.length,
-					'data-options': props.fields.length,
-					onClick: () => props.onChange( [ { type: 'webhook' } ] ),
-				} ),
-		};
-	}
-);
-
-jest.mock(
-	'../../src/js/editor/compat/experimental-components',
-	() => {
-		const react = require( 'react' );
-		return {
-			HStack: ( props ) =>
-				react.createElement( 'div', null, props.children ),
-			ToggleGroupControl: ( props ) =>
-				react.createElement( 'div', null, props.children ),
-			ToggleGroupControlOption: ( props ) =>
-				react.createElement( 'span', null, props.label ),
-			VStack: ( props ) =>
-				react.createElement(
-					'div',
-					{ 'data-marker': 'VStack', className: props.className },
-					props.children
-				),
-		};
-	}
-);
+jest.mock( '../../src/js/editor/settings/ActionsSection', () => {
+	const r = require( 'react' );
+	return {
+		ActionsSection: ( p ) =>
+			stubBtn(
+				r,
+				'ActionsSection',
+				String( p.value.length ),
+				[ { type: 'webhook' } ],
+				p.onChange
+			),
+	};
+} );
 
 const {
 	FormSettingsModal,
@@ -209,26 +71,8 @@ const {
 	createFormSettingsSections,
 } = require( '../../src/js/editor/settings/SettingsModal' );
 
-const render = ( element ) => {
-	const container = document.createElement( 'div' );
-	document.body.appendChild( container );
-	const root = createRoot( container );
-	act( () => root.render( element ) );
-	return {
-		container,
-		unmount: () =>
-			act( () => {
-				root.unmount();
-				container.remove();
-			} ),
-	};
-};
-
-const settings = ( changes = {} ) => ( {
-	labelPosition: {
-		value: 'top',
-		onChange: jest.fn(),
-	},
+const makeSettings = ( changes = {} ) => ( {
+	labelPosition: { value: 'top', onChange: jest.fn() },
 	actions: {
 		value: [ { type: 'email' } ],
 		onChange: jest.fn(),
@@ -236,37 +80,51 @@ const settings = ( changes = {} ) => ( {
 		loading: false,
 		error: false,
 	},
-	redirectUrl: {
-		value: 'https://thanks.example/',
-		onChange: jest.fn(),
-	},
+	redirectUrl: { value: 'https://thanks.example/', onChange: jest.fn() },
 	...changes,
 } );
 
+const makeOverrides = ( enabled = false ) =>
+	Object.fromEntries(
+		[ 'labelPosition', 'actions', 'redirectUrl' ].map( ( k ) => [
+			k,
+			{ enabled, onToggle: jest.fn(), busy: false },
+		] )
+	);
+
+const q = ( c, sel ) => c.querySelector( sel );
+const qa = ( c, sel ) => Array.from( c.querySelectorAll( sel ) );
+const renderModal = ( props = {} ) =>
+	mount(
+		React.createElement( FormSettingsModal, {
+			settings: makeSettings(),
+			onClose: jest.fn(),
+			...props,
+		} )
+	);
+
 describe( 'shared FormSettingsModal', () => {
-	it( 'exports the canonical General, Actions, Confirmation order', () => {
+	it( 'exports the canonical General, Actions, Confirmation section order', () => {
 		expect( SETTINGS_SECTION_NAMES ).toEqual( [
 			'general',
 			'actions',
 			'confirmation',
 		] );
 		expect(
-			createFormSettingsSections( { settings: settings() } ).map(
-				( section ) => section.name
+			createFormSettingsSections( { settings: makeSettings() } ).map(
+				( s ) => s.name
 			)
 		).toEqual( SETTINGS_SECTION_NAMES );
 	} );
 
-	it( 'owns one canonical public Modal shell and navigation body', () => {
-		const { container, unmount } = render(
-			React.createElement( FormSettingsModal, {
-				settings: settings(),
-				onClose: jest.fn(),
-			} )
-		);
-		const modal = container.querySelector( '[data-marker="Modal"]' );
-		expect( modal.dataset.title ).toBe( 'Form settings' );
-		expect( modal.dataset.size ).toBe( 'large' );
+	it( 'owns one dialog shell, navigation body, close handler, and control callbacks', () => {
+		const onClose = jest.fn();
+		const settings = makeSettings();
+		const { container } = renderModal( { settings, onClose } );
+
+		const modal = q( container, '[data-marker="Modal"]' );
+		expect( modal.getAttribute( 'role' ) ).toBe( 'dialog' );
+		expect( modal.getAttribute( 'aria-label' ) ).toBe( 'Form settings' );
 		expect( modal.className.split( ' ' ) ).toEqual(
 			expect.arrayContaining( [
 				'preferences-modal',
@@ -275,115 +133,114 @@ describe( 'shared FormSettingsModal', () => {
 			] )
 		);
 		expect(
-			container.querySelector( '[data-marker="SettingsNavigation"]' )
-				.dataset.sections
+			q( container, '[data-marker="SettingsNavigation"]' ).dataset
+				.sections
 		).toBe( 'general,actions,confirmation' );
-		expect(
-			container.querySelectorAll( '[data-marker="ToggleControl"]' )
-		).toHaveLength( 0 );
-		unmount();
+		expect( qa( container, '[data-marker="ToggleControl"]' ) ).toHaveLength(
+			0
+		);
+
+		click( q( container, '[data-marker="LabelPositionControl"]' ) );
+		click( q( container, '[data-marker="ActionsSection"]' ) );
+		click( q( container, '[data-marker="RedirectUrlField"]' ) );
+		click( q( container, '[data-modal-close="true"]' ) );
+
+		expect( settings.labelPosition.onChange ).toHaveBeenCalledWith(
+			'inside'
+		);
+		expect( settings.actions.onChange ).toHaveBeenCalledWith( [
+			{ type: 'webhook' },
+		] );
+		expect( settings.redirectUrl.onChange ).toHaveBeenCalledWith(
+			'https://new.example/'
+		);
+		expect( onClose ).toHaveBeenCalledTimes( 1 );
 	} );
 
-	it( 'adds embed chrome and renders inherited controls inert while overrides are off', () => {
-		const overrides = {
-			labelPosition: {
-				enabled: false,
-				onToggle: jest.fn(),
-				busy: false,
-			},
-			actions: {
-				enabled: false,
-				onToggle: jest.fn(),
-				busy: false,
-			},
-			redirectUrl: {
-				enabled: false,
-				onToggle: jest.fn(),
-				busy: false,
-			},
-		};
-		const { container, unmount } = render(
-			React.createElement( FormSettingsModal, {
-				settings: settings(),
-				overrides,
-				onClose: jest.fn(),
-			} )
-		);
+	it( 'adds embed chrome, makes inherited controls inert while overrides are off, and forwards toggles', () => {
+		const overrides = makeOverrides( false );
+		const { container, rerender } = renderModal( { overrides } );
 
 		expect(
-			container
-				.querySelector( '[data-marker="Modal"]' )
-				.classList.contains( 'pwforms-embed-overrides-modal' )
+			q( container, '[data-marker="Modal"]' ).classList.contains(
+				'pwforms-embed-overrides-modal'
+			)
 		).toBe( true );
-		const toggles = Array.from(
-			container.querySelectorAll( '[data-marker="ToggleControl"]' )
-		);
-		expect( toggles ).toHaveLength( 3 );
-		expect( toggles.map( ( toggle ) => toggle.dataset.checked ) ).toEqual( [
+		const toggles = qa( container, '[data-marker="ToggleControl"]' );
+		expect( toggles.map( ( t ) => t.dataset.checked ) ).toEqual( [
 			'0',
 			'0',
 			'0',
 		] );
 		expect(
-			container.querySelectorAll(
-				'.pwforms-embed-overrides__inherited[inert]'
-			)
+			qa( container, '.pwforms-embed-overrides__inherited[inert]' )
 		).toHaveLength( 3 );
-		unmount();
-	} );
 
-	it( 'owns modal loading, warning, and action-descriptor states', () => {
-		const loading = render(
+		click( q( toggles[ 0 ], 'input[type="checkbox"]' ) );
+		expect( overrides.labelPosition.onToggle ).toHaveBeenCalledWith( true );
+
+		rerender(
 			React.createElement( FormSettingsModal, {
-				settings: settings(),
-				isLoading: true,
+				settings: makeSettings(),
+				overrides: makeOverrides( true ),
 				onClose: jest.fn(),
 			} )
 		);
 		expect(
-			loading.container.querySelector( '[data-marker="Spinner"]' )
-		).not.toBeNull();
-		expect(
-			loading.container.querySelector(
-				'[data-marker="SettingsNavigation"]'
-			)
-		).toBeNull();
-		loading.unmount();
+			qa( container, '.pwforms-embed-overrides__inherited[inert]' )
+		).toHaveLength( 0 );
+	} );
 
-		const error = render(
-			React.createElement( FormSettingsModal, {
-				settings: settings( {
-					actions: {
-						...settings().actions,
-						error: true,
+	it.each( [
+		[
+			'loading',
+			{ isLoading: true },
+			'[data-marker="Spinner"]',
+			undefined,
+		],
+		[ 'error', { isError: true }, '[data-marker="Notice"]', 'error' ],
+	] )(
+		'replaces navigation body during modal %s state',
+		( _name, extra, sel, status ) => {
+			const { container } = renderModal( extra );
+			const marker = q( container, sel );
+			expect( marker ).not.toBeNull();
+			expect( marker.dataset.status ).toBe( status );
+			expect(
+				q( container, '[data-marker="SettingsNavigation"]' )
+			).toBeNull();
+		}
+	);
+
+	it( 'invokes onRetry from the error notice and surfaces Actions diagnostics/loading/warning', () => {
+		const onRetry = jest.fn();
+		const errView = renderModal( { isError: true, onRetry } );
+		click( q( errView.container, '[data-marker="Notice"] button' ) );
+		expect( onRetry ).toHaveBeenCalledTimes( 1 );
+
+		const settings = makeSettings( {
+			actions: {
+				...makeSettings().actions,
+				loading: true,
+				error: true,
+				diagnostics: [
+					{
+						controlKey: 'to',
+						code: 'action_field_reference_missing',
 					},
-				} ),
-				isError: true,
-				onClose: jest.fn(),
-			} )
-		);
-		expect(
-			error.container.querySelectorAll( '[data-marker="Notice"]' )
-		).toHaveLength( 1 );
-		expect(
-			error.container.querySelector(
-				'[data-marker="SettingsNavigation"]'
-			)
-		).toBeNull();
-		error.unmount();
-	} );
-
-	it( 'keeps SettingsModalBody as the shared navigation seam', () => {
-		const { container, unmount } = render(
+				],
+			},
+		} );
+		const { container } = mount(
 			React.createElement( SettingsModalBody, {
-				sections: createFormSettingsSections( {
-					settings: settings(),
-				} ),
+				sections: createFormSettingsSections( { settings } ),
 			} )
 		);
+		expect( q( container, '[data-marker="Spinner"]' ) ).not.toBeNull();
 		expect(
-			container.querySelector( '[data-marker="SettingsNavigation"]' )
-		).not.toBeNull();
-		unmount();
+			qa( container, '[data-marker="Notice"]' ).map(
+				( n ) => n.dataset.status
+			)
+		).toEqual( [ 'error', 'warning' ] );
 	} );
 } );

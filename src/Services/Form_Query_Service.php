@@ -13,12 +13,13 @@ use PressWOW\Forms\Integrations\Multilingual_Facade;
 use PressWOW\Forms\Integrations\Multilingual_Provider;
 use PressWOW\Forms\PostTypes\Form_Post_Type;
 
-/**
- * Provides form lookup helpers.
- */
+/** Provides form lookup helpers. */
 final class Form_Query_Service {
-	public function __construct( private ?Multilingual_Provider $multilingual = null ) {
-		$this->multilingual = $this->multilingual ?? new Multilingual_Facade();
+
+	private Multilingual_Provider $multilingual;
+
+	public function __construct( ?Multilingual_Provider $multilingual = null ) {
+		$this->multilingual = $multilingual ?? new Multilingual_Facade();
 	}
 
 	/**
@@ -45,23 +46,27 @@ final class Form_Query_Service {
 		$forms    = array();
 		$seen_ids = array();
 		foreach ( $posts as $post ) {
-			$translation_ids = $this->multilingual->get_form_translation_ids( (int) $post->ID );
-			$group_ids       = array_values( array_unique( array_merge( array( (int) $post->ID ), $translation_ids ) ) );
-			if ( array_intersect( $group_ids, $seen_ids ) ) {
+			$post_id         = (int) $post->ID;
+			$translation_ids = $this->multilingual->get_form_translation_ids( $post_id );
+			if ( isset( $seen_ids[ $post_id ] ) || array_any( $translation_ids, static fn( int $id ): bool => isset( $seen_ids[ $id ] ) ) ) {
 				continue;
 			}
 
-			$seen_ids = array_values( array_unique( array_merge( $seen_ids, $group_ids ) ) );
-			$title    = get_the_title( $post );
-			$forms[]  = array(
-				'id'             => (int) $post->ID,
+			$seen_ids[ $post_id ] = true;
+			foreach ( $translation_ids as $tid ) {
+				$seen_ids[ $tid ] = true;
+			}
+
+			$title   = get_the_title( $post );
+			$forms[] = array(
+				'id'             => $post_id,
 				'title'          => '' !== $title ? $title : __( '(no title)', 'presswow-forms' ),
 				'translationIds' => $translation_ids,
 				'isFallback'     => false,
 			);
 		}
 
-		if ( $selected_form_id > 0 && ! $this->contains_form( $forms, $selected_form_id ) ) {
+		if ( $selected_form_id > 0 && ! isset( $seen_ids[ $selected_form_id ] ) ) {
 			$selected = get_post( $selected_form_id );
 			if ( $selected instanceof \WP_Post && Form_Post_Type::POST_TYPE === $selected->post_type && 'publish' === $selected->post_status ) {
 				$title   = get_the_title( $selected );
@@ -80,20 +85,5 @@ final class Form_Query_Service {
 		 * @param list<array{id: int, title: string, translationIds: list<int>, isFallback: bool}> $forms Published forms.
 		 */
 		return apply_filters( 'pwforms_form_picker_forms', $forms );
-	}
-
-	/**
-	 * Whether a form or one of its translations is already represented.
-	 *
-	 * @param list<array{id: int, title: string, translationIds: list<int>, isFallback: bool}> $forms Forms.
-	 */
-	private function contains_form( array $forms, int $form_id ): bool {
-		foreach ( $forms as $form ) {
-			$ids = array_merge( array( absint( $form['id'] ) ), array_map( 'absint', $form['translationIds'] ) );
-			if ( in_array( $form_id, $ids, true ) ) {
-				return true;
-			}
-		}
-		return false;
 	}
 }

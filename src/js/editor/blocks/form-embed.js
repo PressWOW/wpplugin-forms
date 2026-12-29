@@ -40,27 +40,9 @@ import {
 	failCatalogueLoad,
 } from './form-catalogue-resource';
 
-const config = window.pwformsEditorConfig || {
-	restNamespace: '/pwforms/v1',
-};
-
+const config = window.pwformsEditorConfig || { restNamespace: '/pwforms/v1' };
 const requestFormCatalogue = createFormCatalogueRequester( apiFetch );
 
-// Build the wp-admin edit URL for a form post. "Edit form" always opens the
-// form CPT's OWN editor via a full-page navigation to
-// `post.php?post=<id>&action=edit`. We deliberately do NOT use the block
-// editor's in-place `onNavigateToEntityRecord` entity switch: in the post
-// editor that switch does not load the `pwforms_form` CPT and lands in an
-// EMPTY editor (the form's content never mounts). The CPT editor reached via
-// its normal admin URL works correctly, so a full-page navigation is the
-// reliable, regression-proof path for both the post editor and the Site Editor.
-const formEditUrl = ( formId ) =>
-	addQueryArgs( 'post.php', { post: formId, action: 'edit' } );
-
-// Navigation seams kept as overridable module exports so the navigation
-// behaviour is assertable without fighting jsdom's read-only window.location.
-// `navigate` is a full-page assign (window.location.assign) so "Edit form"
-// leaves the host post and loads the form CPT editor.
 export const pwformsNavigation = {
 	navigate: ( url ) => {
 		window.location.assign( url );
@@ -72,20 +54,17 @@ registerBlockType( 'pwforms/form', {
 	icon: iconForm,
 	edit: function FormEmbedEdit( { attributes, setAttributes } ) {
 		const formId = parseInt( attributes.formId, 10 ) || 0;
-		const contextPostId = useSelect( ( select ) => {
-			const editor = select( 'core/editor' );
-			return editor.getCurrentPostId
-				? parseInt( editor.getCurrentPostId(), 10 ) || 0
-				: 0;
-		}, [] );
+		const contextPostId = useSelect(
+			( select ) =>
+				parseInt( select( 'core/editor' )?.getCurrentPostId?.(), 10 ) ||
+				0,
+			[]
+		);
 		const blockProps = useBlockProps( {
 			className: formId
 				? 'pwforms-embed-selected'
 				: 'pwforms-editor-placeholder',
 		} );
-
-		// Inserter `example`/style previews render the block inside a Disabled
-		// boundary; skip the network request so previews stay static and fast.
 		const isPreview = useContext( Disabled.Context );
 
 		const [ catalogue, setCatalogue ] = useState( {
@@ -94,14 +73,15 @@ registerBlockType( 'pwforms/form', {
 			records: [],
 			error: null,
 		} );
-		const catalogueGeneration = useRef( 0 );
-		const catalogueMounted = useRef( true );
+		const generationRef = useRef( 0 );
+		const mountedRef = useRef( true );
 		useEffect( () => {
-			catalogueMounted.current = true;
+			mountedRef.current = true;
 			return () => {
-				catalogueMounted.current = false;
+				mountedRef.current = false;
 			};
 		}, [] );
+
 		const cataloguePath = useMemo(
 			() =>
 				addQueryArgs( `${ config.restNamespace }/forms`, {
@@ -115,83 +95,68 @@ registerBlockType( 'pwforms/form', {
 			if ( isPreview ) {
 				return;
 			}
-
-			const generation = catalogueGeneration.current + 1;
-			catalogueGeneration.current = generation;
-			setCatalogue( ( current ) =>
-				beginCatalogueLoad( current, generation )
-			);
+			const generation = ++generationRef.current;
+			setCatalogue( ( cur ) => beginCatalogueLoad( cur, generation ) );
 			requestFormCatalogue( catalogueKey, { path: cataloguePath } ).then(
-				( response ) => {
-					if ( ! catalogueMounted.current ) {
-						return;
-					}
-					setCatalogue( ( current ) =>
-						completeCatalogueLoad( current, generation, response )
-					);
-				},
-				( error ) => {
-					if ( ! catalogueMounted.current ) {
-						return;
-					}
-					setCatalogue( ( current ) =>
-						failCatalogueLoad( current, generation, error )
-					);
-				}
+				( res ) =>
+					mountedRef.current &&
+					setCatalogue( ( cur ) =>
+						completeCatalogueLoad( cur, generation, res )
+					),
+				( err ) =>
+					mountedRef.current &&
+					setCatalogue( ( cur ) =>
+						failCatalogueLoad( cur, generation, err )
+					)
 			);
 		}, [ catalogueKey, cataloguePath, isPreview ] );
 
 		useEffect( () => {
-			if ( isPreview ) {
-				return undefined;
+			if ( ! isPreview ) {
+				loadCatalogue();
 			}
-
-			loadCatalogue();
-			return undefined;
 		}, [ isPreview, loadCatalogue ] );
 
 		const forms = catalogue.records;
 		const isLoading = catalogue.status === 'loading';
 		const isError = catalogue.status === 'error';
+		const hasForms = forms.length > 0;
 
 		const effectiveForm = useMemo(
 			() =>
-				forms.find( ( form ) => {
-					const ids = [
-						form.id,
-						...( Array.isArray( form.translationIds )
-							? form.translationIds
-							: [] ),
-					].map( ( id ) => parseInt( id, 10 ) || 0 );
-					return ids.includes( formId );
-				} ),
+				forms.find(
+					( form ) =>
+						( parseInt( form.id, 10 ) || 0 ) === formId ||
+						( Array.isArray( form.translationIds ) &&
+							form.translationIds.some(
+								( id ) => ( parseInt( id, 10 ) || 0 ) === formId
+							) )
+				),
 			[ formId, forms ]
 		);
 		const effectiveFormId = parseInt( effectiveForm?.id, 10 ) || formId;
-
-		const formOptions = useMemo(
-			() =>
-				forms.map( ( form ) => ( {
-					label: form.title,
-					value: String( form.id ),
-				} ) ),
-			[ forms ]
-		);
-
-		// Native <select> options, with a zero "Select a form" entry. A native
-		// SelectControl opens an OS overlay that floats above the block, so the
-		// picker never grows the block's bounding box the way ComboboxControl's
-		// in-flow list did.
 		const selectOptions = useMemo(
 			() => [
 				{ label: __( 'Select a form', 'presswow-forms' ), value: '0' },
-				...formOptions,
+				...forms.map( ( form ) => ( {
+					label: form.title,
+					value: String( form.id ),
+				} ) ),
 			],
-			[ formOptions ]
+			[ forms ]
 		);
+		const sharedSelectProps = {
+			value: String( effectiveFormId ),
+			options: selectOptions,
+			onChange: ( nextId ) => {
+				const nextFormId = parseInt( nextId, 10 ) || 0;
+				if ( nextFormId !== formId ) {
+					setAttributes( attributesForSelectedForm( nextFormId ) );
+				}
+			},
+			onFocus: loadCatalogue,
+		};
 
-		const selectedValue = String( effectiveFormId );
-		const hasForms = forms.length > 0;
 		const catalogueFeedback = (
 			<>
 				{ isLoading && hasForms && <Spinner /> }
@@ -216,40 +181,13 @@ registerBlockType( 'pwforms/form', {
 			</>
 		);
 
-		const onPick = ( nextId ) => {
-			const nextFormId = parseInt( nextId, 10 ) || 0;
-			if ( nextFormId === formId ) {
-				return;
-			}
-
-			setAttributes( attributesForSelectedForm( nextFormId ) );
-		};
-
-		// The toolbar edit action opens the form editor in a full page.
-		// "Edit form" always opens the form CPT's OWN editor via a full-page
-		// navigation. We intentionally do NOT use the block editor's in-place
-		// `onNavigateToEntityRecord` entity switch: in the post editor that
-		// switch does not load the pwforms_form CPT and lands in an EMPTY
-		// editor. A full-page navigation to post.php reliably loads the
-		// populated form editor.
-		const onEditForm = () => {
-			if ( ! formId ) {
-				return;
-			}
-
-			pwformsNavigation.navigate( formEditUrl( effectiveFormId ) );
-		};
-
 		const inspector = (
 			<InspectorControls>
 				<PanelBody title={ __( 'Form', 'presswow-forms' ) }>
 					<VStack spacing={ 4 }>
 						<SelectControl
 							label={ __( 'Selected form', 'presswow-forms' ) }
-							value={ selectedValue }
-							options={ selectOptions }
-							onChange={ onPick }
-							onFocus={ loadCatalogue }
+							{ ...sharedSelectProps }
 						/>
 						{ !! formId && catalogueFeedback }
 						{ !! formId && (
@@ -264,8 +202,6 @@ registerBlockType( 'pwforms/form', {
 			</InspectorControls>
 		);
 
-		// A selected form: render a readonly, frontend-accurate preview via
-		// ServerSideRender wrapped in Disabled + a pointer-events:none rule.
 		if ( formId ) {
 			return (
 				<div { ...blockProps }>
@@ -275,31 +211,24 @@ registerBlockType( 'pwforms/form', {
 							<ToolbarButton
 								icon="edit"
 								label={ __( 'Edit form', 'presswow-forms' ) }
-								onClick={ onEditForm }
+								onClick={ () =>
+									pwformsNavigation.navigate(
+										addQueryArgs( 'post.php', {
+											post: effectiveFormId,
+											action: 'edit',
+										} )
+									)
+								}
 							/>
 						</ToolbarGroup>
 					</BlockControls>
 					<Disabled className="pwforms-embed-preview">
-						{ /*
-						 * Point 5: the embed editor preview renders ONLY the first
-						 * page, with a page badge and buttons styled by WordPress
-						 * Core and the active theme, so authors can see the preview
-						 * scope. `previewFirstPageOnly`
-						 * is a transient, editor-only attribute passed to
-						 * ServerSideRender; it is never saved, and Form_Block honours
-						 * it only on the preview (admin/JSON) path, so the published
-						 * form always renders in full.
-						 */ }
 						<ServerSideRender
 							block="pwforms/form"
 							attributes={ {
 								formId,
 								contextPostId,
 								previewFirstPageOnly: true,
-								// Pass the override attributes so the preview reflects
-								// an overridden label position. The renderer uses these
-								// ONLY on the preview path; a public render resolves
-								// the effective settings server-side from post content.
 								overrideLabelPosition:
 									!! attributes.overrideLabelPosition,
 								labelPosition:
@@ -311,25 +240,23 @@ registerBlockType( 'pwforms/form', {
 			);
 		}
 
-		// No form yet: a wide, fixed-size Placeholder with a native SelectControl.
-		let placeholderContent;
-		if ( isLoading ) {
-			placeholderContent = <Spinner />;
-		} else if ( hasForms ) {
-			placeholderContent = (
-				<SelectControl
-					label={ __( 'Form', 'presswow-forms' ) }
-					hideLabelFromVision
-					value={ selectedValue }
-					options={ selectOptions }
-					onChange={ onPick }
-					onFocus={ loadCatalogue }
-				/>
-			);
-		} else if ( isError ) {
-			placeholderContent = catalogueFeedback;
-		} else {
-			placeholderContent = (
+		const renderPlaceholderBody = () => {
+			if ( isLoading ) {
+				return <Spinner />;
+			}
+			if ( hasForms ) {
+				return (
+					<SelectControl
+						label={ __( 'Form', 'presswow-forms' ) }
+						hideLabelFromVision
+						{ ...sharedSelectProps }
+					/>
+				);
+			}
+			if ( isError ) {
+				return catalogueFeedback;
+			}
+			return (
 				<>
 					<p className="pwforms-embed-placeholder__empty">
 						{ __(
@@ -340,7 +267,7 @@ registerBlockType( 'pwforms/form', {
 					{ catalogueFeedback }
 				</>
 			);
-		}
+		};
 
 		return (
 			<div { ...blockProps }>
@@ -354,7 +281,7 @@ registerBlockType( 'pwforms/form', {
 						'presswow-forms'
 					) }
 				>
-					{ placeholderContent }
+					{ renderPlaceholderBody() }
 					{ hasForms && catalogueFeedback }
 				</Placeholder>
 			</div>

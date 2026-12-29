@@ -11,11 +11,16 @@ namespace PressWOW\Forms\Services\Validation;
 
 use PressWOW\Forms\Services\Formulas\Formula_Engine;
 use PressWOW\Forms\Services\Formulas\Formula_Variables;
+use PressWOW\Forms\Services\Formulas\Template_Resolver;
 use Throwable;
 
 final class Validation_Rule_Compiler {
 
-	private const RESERVED = array( 'value', 'empty', 'parsevalid' );
+	public const RESERVED               = array( 'value', 'empty', 'parsevalid' );
+	public const SERVER_ONLY_PREDICATES = array(
+		'wordpress_username_available' => '=isWordPressUsernameAvailable(%value%)',
+		'wordpress_email_available'    => '=isWordPressEmailAvailable(%value%)',
+	);
 
 	public function __construct(
 		private Validation_Rule_Registry $registry,
@@ -23,11 +28,33 @@ final class Validation_Rule_Compiler {
 		private Formula_Engine $engine = new Formula_Engine()
 	) {}
 
-	/**
-	 * Build the formula-safe variable alias for a stable dependency field key.
-	 */
+	/** Build the formula-safe variable alias for a stable dependency field key. */
 	public static function dependency_alias( string $key ): string {
 		return 'pwdep_' . bin2hex( $key );
+	}
+
+	/** Whether a compiled rule type and predicate require server-only capabilities. */
+	public static function is_server_only( string $type, string $predicate ): bool {
+		return ( self::SERVER_ONLY_PREDICATES[ $type ] ?? null ) === $predicate;
+	}
+
+	/**
+	 * @param array<int, string> $dependencies Inspected dependencies.
+	 * @return array<int, string>
+	 */
+	public static function external_dependencies( array $dependencies ): array {
+		$result = array();
+		foreach ( $dependencies as $dependency ) {
+			if ( ! in_array( Formula_Variables::fold_identifier( $dependency ), self::RESERVED, true ) && ! in_array( $dependency, $result, true ) ) {
+				$result[] = $dependency;
+			}
+		}
+		return $result;
+	}
+
+	/** Shared fallback error message for invalid or malformed rules. */
+	public static function generic_message(): string {
+		return __( 'This validation rule is invalid.', 'presswow-forms' );
 	}
 
 	/**
@@ -39,144 +66,140 @@ final class Validation_Rule_Compiler {
 	}
 
 	/**
-	 * @param array<string, mixed>             $field       Current field descriptor.
-	 * @param array<int, array<string, mixed>> $descriptors All fields in document order.
+	 * @param array<string, mixed>                  $field            Current field descriptor.
+	 * @param array<int, array<string, mixed>>      $descriptors      All fields in document order.
+	 * @param array<int, array<string, mixed>>|null $normalized_rules Pre-normalized rules.
 	 * @return array<int, array<string, mixed>>
 	 */
-	public function compile( array $field, array $descriptors ): array {
-		$rules = $this->schema->normalize( $field );
-		$pairs = $this->bound_pairs( $rules );
-		return array_map(
-			fn( array $rule ): array => $this->compile_rule( $rule, $field, $descriptors, $pairs ),
-			$rules
-		);
+	public function compile( array $field, array $descriptors, ?array $normalized_rules = null ): array {
+		$rules = $normalized_rules ?? $this->schema->normalize( $field );
+		$pairs = array();
+		foreach ( $rules as $rule ) {
+			if ( true !== ( $rule['invalid'] ?? false ) && 1 === preg_match( '/^(minimum|maximum)_(date|time)$/', (string) ( $rule['type'] ?? '' ), $m ) ) {
+				$pairs[ $m[2] ][ $m[1] ] = is_array( $rule['parameters'] ?? null ) ? $rule['parameters'] : array();
+			}
+		}
+		$records = array();
+		foreach ( $rules as $rule ) {
+			$records[] = $this->compile_rule( $rule, $field, $descriptors, $pairs );
+		}
+		return $records;
 	}
 
 	/**
-	 * @param array<string, mixed>                              $rule        Normalized semantic rule.
-	 * @param array<string, mixed>                              $field       Current field.
-	 * @param array<int, array<string, mixed>>                  $descriptors Ordered form fields.
+	 * @param array<string, mixed>                               $rule        Normalized semantic rule.
+	 * @param array<string, mixed>                               $field       Current field.
+	 * @param array<int, array<string, mixed>>                   $descriptors Ordered form fields.
 	 * @param array<string, array<string, array<string, mixed>>> $pairs       Date/time bound pairs.
 	 * @return array<string, mixed>
 	 */
 	private function compile_rule( array $rule, array $field, array $descriptors, array $pairs ): array {
 		$id      = is_string( $rule['id'] ?? null ) ? $rule['id'] : '';
 		$type    = is_string( $rule['type'] ?? null ) ? $rule['type'] : '';
-		$invalid = fn(): array => $this->invalid_record( $id, $type );
+		$invalid = array(
+			'id'           => $id,
+			'type'         => $type,
+			'predicate'    => '=false',
+			'message'      => self::generic_message(),
+			'dependencies' => array(),
+		);
 		if ( true === ( $rule['invalid'] ?? false ) ) {
-			return $invalid();
+			return $invalid;
 		}
-
 		$definition = $this->registry->get( $type );
 		$compiler   = is_string( $rule['compiler'] ?? null ) ? sanitize_key( $rule['compiler'] ) : '';
 		if ( null === $definition || '' === $compiler || sanitize_key( (string) $definition['compiler'] ) !== $compiler ) {
-			return $invalid();
+			return $invalid;
 		}
 
 		try {
 			$compiled = $this->predicate( $compiler, $rule, $field, $descriptors, $pairs );
 			if ( null === $compiled ) {
-				return $invalid();
+				return $invalid;
 			}
-			$server_only  = $this->server_only_record( $type, $compiled['predicate'] );
-			$capabilities = $server_only ? Formula_Engine::SERVER_VALIDATION_CAPABILITIES : Formula_Engine::VALIDATION_CAPABILITIES;
-			$inspection   = $this->engine->inspect( substr( $compiled['predicate'], 1 ), $capabilities );
-			if ( null !== $inspection['error'] ) {
-				return $invalid();
+			list( $predicate, $deps ) = $compiled;
+			$server_only              = self::is_server_only( $type, $predicate );
+			$capabilities             = $server_only ? Formula_Engine::SERVER_VALIDATION_CAPABILITIES : Formula_Engine::VALIDATION_CAPABILITIES;
+			$inspection               = $this->engine->inspect( substr( $predicate, 1 ), $capabilities );
+			if ( null !== $inspection['error'] || array_map( array( self::class, 'dependency_alias' ), $deps ) !== self::external_dependencies( $inspection['dependencies'] ) ) {
+				return $invalid;
 			}
-			$external = $this->external_dependencies( $inspection['dependencies'] );
-			if ( array_map( array( self::class, 'dependency_alias' ), $compiled['dependencies'] ) !== $external ) {
-				return $invalid();
+			if ( 'custom' === ( $rule['messageMode'] ?? 'default' ) && '' !== (string) ( $rule['message'] ?? '' ) ) {
+				$msg = Validation_Rule_Registry::sanitize_message( (string) $rule['message'] );
+			} else {
+				try {
+					$raw = ( $definition['defaultMessage'] )();
+					$msg = is_string( $raw ) && '' !== $raw ? Validation_Rule_Registry::sanitize_message( $raw ) : self::generic_message();
+				} catch ( Throwable ) {
+					$msg = self::generic_message();
+				}
 			}
 			$record = array(
 				'id'           => $id,
 				'type'         => $type,
-				'predicate'    => $compiled['predicate'],
-				'message'      => $this->message( $rule, $definition ),
-				'dependencies' => $compiled['dependencies'],
+				'predicate'    => $predicate,
+				'message'      => $msg,
+				'dependencies' => $deps,
 			);
 			if ( $server_only ) {
 				$record['serverOnly'] = true;
 			}
 			return $record;
 		} catch ( Throwable ) {
-			return $invalid();
+			return $invalid;
 		}
 	}
 
 	/**
-	 * @param array<string, mixed>                              $rule        Normalized semantic rule.
-	 * @param array<string, mixed>                              $field       Current field.
-	 * @param array<int, array<string, mixed>>                  $descriptors Ordered form fields.
+	 * @param array<string, mixed>                               $rule        Normalized semantic rule.
+	 * @param array<string, mixed>                               $field       Current field.
+	 * @param array<int, array<string, mixed>>                   $descriptors Ordered form fields.
 	 * @param array<string, array<string, array<string, mixed>>> $pairs       Date/time bound pairs.
-	 * @return array{predicate: string, dependencies: array<int, string>}|null
+	 * @return array{0: string, 1: array<int, string>}|null
 	 */
 	private function predicate( string $compiler, array $rule, array $field, array $descriptors, array $pairs ): ?array {
-		$parameters = is_array( $rule['parameters'] ?? null ) ? $rule['parameters'] : array();
-		$simple     = match ( $compiler ) {
-			'required'         => '=!%empty%',
-			'minimum_length'   => '=length(%value%) >= ' . (string) ( $parameters['length'] ?? '' ),
-			'maximum_length'   => '=length(%value%) <= ' . (string) ( $parameters['length'] ?? '' ),
-			'minimum_value'    => '=%value% >= ' . $this->literal( (string) ( $parameters['value'] ?? '' ) ),
-			'maximum_value'    => '=%value% <= ' . $this->literal( (string) ( $parameters['value'] ?? '' ) ),
-			'email_format'     => '=%parseValid% && isEmail(%value%)',
+		$params = is_array( $rule['parameters'] ?? null ) ? $rule['parameters'] : array();
+		$simple = match ( $compiler ) {
+			'required'                     => '=!%empty%',
+			'minimum_length'               => '=length(%value%) >= ' . (string) ( $params['length'] ?? '' ),
+			'maximum_length'               => '=length(%value%) <= ' . (string) ( $params['length'] ?? '' ),
+			'minimum_value'                => '=%value% >= ' . $this->literal( (string) ( $params['value'] ?? '' ) ),
+			'maximum_value'                => '=%value% <= ' . $this->literal( (string) ( $params['value'] ?? '' ) ),
+			'email_format'                 => '=%parseValid% && isEmail(%value%)',
 			'wordpress_username_format'    => '=isWordPressUsername(%value%)',
-			'wordpress_username_available' => '=isWordPressUsernameAvailable(%value%)',
-			'wordpress_email_available'    => '=isWordPressEmailAvailable(%value%)',
-			'phone_format'     => '=%parseValid% && isPhone(%value%)',
-			'url_format'       => '=%parseValid% && isUrl(%value%)',
+			'wordpress_username_available' => self::SERVER_ONLY_PREDICATES['wordpress_username_available'],
+			'wordpress_email_available'    => self::SERVER_ONLY_PREDICATES['wordpress_email_available'],
+			'phone_format'                 => '=%parseValid% && isPhone(%value%)',
+			'url_format'                   => '=%parseValid% && isUrl(%value%)',
 			'integer_format', 'date_format', 'time_format', 'decimal_format', 'currency_format' => '=%parseValid%',
-			default            => null,
+			default                        => null,
 		};
 		if ( null !== $simple ) {
-			return array(
-				'predicate'    => $simple,
-				'dependencies' => array(),
-			);
+			return array( $simple, array() );
 		}
 		if ( 'equals_field' === $compiler ) {
-			return $this->equals_predicate( $parameters, $field, $descriptors );
-		}
-		if ( 'custom_formula' === $compiler ) {
-			return $this->custom_predicate( $parameters, $field, $descriptors );
-		}
-		if ( in_array( $compiler, array( 'minimum_date', 'maximum_date', 'minimum_time', 'maximum_time' ), true ) ) {
-			return $this->bound_predicate( $compiler, $parameters, $pairs, $field, $descriptors );
-		}
-		return null;
-	}
-
-	/**
-	 * @param array<string, mixed>             $parameters  Sanitized parameters.
-	 * @param array<string, mixed>             $field       Current field.
-	 * @param array<int, array<string, mixed>> $descriptors Ordered form fields.
-	 * @return array{predicate: string, dependencies: array<int, string>}|null
-	 */
-	private function equals_predicate( array $parameters, array $field, array $descriptors ): ?array {
-		$target_key        = is_string( $parameters['fieldKey'] ?? null ) ? $parameters['fieldKey'] : '';
-		$current_key       = (string) ( $field['key'] ?? '' );
-		$current_page      = (int) ( $field['page'] ?? 0 );
-		$target_descriptor = null;
-		foreach ( $descriptors as $descriptor ) {
-			if ( ( $descriptor['key'] ?? null ) === $target_key ) {
-				$target_descriptor = $descriptor;
-				break;
+			$target = is_string( $params['fieldKey'] ?? null ) ? $params['fieldKey'] : '';
+			if ( '' === $target || (string) ( $field['key'] ?? '' ) === $target ) {
+				return null;
 			}
-		}
-		if ( null === $target_descriptor || $target_key === $current_key || (int) ( $target_descriptor['page'] ?? 0 ) > $current_page ) {
+			$page = (int) ( $field['page'] ?? 0 );
+			foreach ( $descriptors as $d ) {
+				if ( ( $d['key'] ?? null ) === $target ) {
+					return (int) ( $d['page'] ?? 0 ) > $page ? null : array( '=equals(%value%, %' . self::dependency_alias( $target ) . '%, ' . ( ! empty( $params['caseInsensitive'] ) ? 'true' : 'false' ) . ')', array( $target ) );
+				}
+			}
 			return null;
 		}
-		return array(
-			'predicate'    => '=equals(%value%, %' . self::dependency_alias( $target_key ) . '%, ' . ( ! empty( $parameters['caseInsensitive'] ) ? 'true' : 'false' ) . ')',
-			'dependencies' => array( $target_key ),
-		);
+		return 'custom_formula' === $compiler
+			? $this->custom_predicate( $params, $field, $descriptors )
+			: ( in_array( $compiler, array( 'minimum_date', 'maximum_date', 'minimum_time', 'maximum_time' ), true ) ? $this->bound_predicate( $compiler, $params, $pairs, $field, $descriptors ) : null );
 	}
 
 	/**
 	 * @param array<string, mixed>             $parameters  Sanitized parameters.
 	 * @param array<string, mixed>             $field       Current field.
 	 * @param array<int, array<string, mixed>> $descriptors Ordered form fields.
-	 * @return array{predicate: string, dependencies: array<int, string>}|null
+	 * @return array{0: string, 1: array<int, string>}|null
 	 */
 	private function custom_predicate( array $parameters, array $field, array $descriptors ): ?array {
 		$source = is_string( $parameters['formula'] ?? null ) ? $parameters['formula'] : '';
@@ -191,42 +214,35 @@ final class Validation_Rule_Compiler {
 		$resolver = new Formula_Variables( $descriptors, array(), $position );
 		$keys     = array();
 		$replace  = array();
-		foreach ( $inspection['dependencies'] as $identifier ) {
-			$folded = Formula_Variables::fold_identifier( $identifier );
+		foreach ( $inspection['dependencies'] as $id ) {
+			$folded = Formula_Variables::fold_identifier( $id );
 			if ( in_array( $folded, self::RESERVED, true ) ) {
-				$replace[ $identifier ] = 'parsevalid' === $folded ? 'parseValid' : $folded;
+				$replace[ $id ] = 'parsevalid' === $folded ? 'parseValid' : $folded;
 				continue;
 			}
-			$resolved  = $resolver->resolve( $identifier );
-			$alias_key = $this->resolve_reserved_dependency_alias( $identifier, $descriptors, $position );
+			$resolved  = $resolver->resolve( $id );
+			$alias_key = $this->resolve_reserved_alias( $id, $descriptors, $position );
 			if ( $resolved['found'] && is_string( $resolved['key'] ) ) {
-				$key = $resolved['key'];
-				if ( null !== $alias_key && $alias_key !== $key ) {
+				if ( null !== $alias_key && $alias_key !== $resolved['key'] ) {
 					return null;
 				}
+				$key = $resolved['key'];
 			} elseif ( null !== $alias_key ) {
 				$key = $alias_key;
 			} else {
 				return null;
 			}
-			$replace[ $identifier ] = self::dependency_alias( $key );
+			$replace[ $id ] = self::dependency_alias( $key );
 			if ( ! in_array( $key, $keys, true ) ) {
 				$keys[] = $key;
 			}
 		}
 		$canonical = $this->rewrite_variables( $source, $replace );
-		return null !== $canonical ? array(
-			'predicate'    => $canonical,
-			'dependencies' => $keys,
-		) : null;
+		return null !== $canonical ? array( $canonical, $keys ) : null;
 	}
 
-	/**
-	 * Resolve an explicit formula-safe alias to one preceding reserved-name field key.
-	 *
-	 * @param array<int, array<string, mixed>> $descriptors Ordered form fields.
-	 */
-	private function resolve_reserved_dependency_alias( string $identifier, array $descriptors, int $before_position ): ?string {
+	/** @param array<int, array<string, mixed>> $descriptors Ordered form fields. */
+	private function resolve_reserved_alias( string $identifier, array $descriptors, int $before_position ): ?string {
 		if ( 1 !== preg_match( '/^pwdep_(?:[0-9a-f]{2})+$/', $identifier ) ) {
 			return null;
 		}
@@ -234,219 +250,100 @@ final class Validation_Rule_Compiler {
 		if ( false === $decoded || ! in_array( $decoded, self::RESERVED, true ) ) {
 			return null;
 		}
-		$matches = array();
+		$match = null;
 		foreach ( $descriptors as $index => $descriptor ) {
-			$key = is_string( $descriptor['key'] ?? null ) ? $descriptor['key'] : '';
-			if ( $decoded === $key ) {
-				$matches[] = array(
-					'index' => $index,
-					'key'   => $key,
-				);
-			}
-		}
-		return 1 === count( $matches ) && $matches[0]['index'] < $before_position ? $matches[0]['key'] : null;
-	}
-
-	/**
-	 * Rewrite only formula variable tokens, preserving quoted source byte-for-byte.
-	 *
-	 * @param array<string, string> $replacements Identifier-to-alias map.
-	 */
-	private function rewrite_variables( string $source, array $replacements ): ?string {
-		$output = '';
-		$length = strlen( $source );
-		for ( $cursor = 0; $cursor < $length; ++$cursor ) {
-			$character = $source[ $cursor ];
-			if ( '"' === $character || "'" === $character ) {
-				$quote = $character;
-				$start = $cursor;
-				for ( $scan = $cursor + 1; $scan < $length; ++$scan ) {
-					if ( '\\' === $source[ $scan ] ) {
-						++$scan;
-						continue;
-					}
-					if ( $quote === $source[ $scan ] ) {
-						break;
-					}
-				}
-				if ( $scan >= $length ) {
-					return null;
-				}
-				$output .= substr( $source, $start, $scan - $start + 1 );
-				$cursor  = $scan;
+			if ( ( $descriptor['key'] ?? null ) !== $decoded ) {
 				continue;
 			}
-			if ( '%' !== $character ) {
-				$output .= $character;
+			if ( null !== $match ) {
+				return null;
+			}
+			$match = $index;
+		}
+		return null !== $match && $match < $before_position ? $decoded : null;
+	}
+
+	/** @param array<string, string> $replacements Identifier-to-alias map. */
+	private function rewrite_variables( string $source, array $replacements ): ?string {
+		if ( array() === $replacements ) {
+			return $source;
+		}
+		$output = '';
+		$cursor = 0;
+		$length = strlen( $source );
+		while ( $cursor < $length ) {
+			$span = strcspn( $source, "'\"%", $cursor );
+			if ( $span > 0 ) {
+				$output .= substr( $source, $cursor, $span );
+				$cursor += $span;
+				if ( $cursor >= $length ) {
+					break;
+				}
+			}
+			if ( '%' !== $source[ $cursor ] ) {
+				$end = Template_Resolver::skip_quoted( $source, $cursor, $length );
+				if ( $end > $length || $source[ $end - 1 ] !== $source[ $cursor ] ) {
+					return null;
+				}
+				$output .= substr( $source, $cursor, $end - $cursor );
+				$cursor  = $end;
 				continue;
 			}
 			$end = strpos( $source, '%', $cursor + 1 );
 			if ( false === $end ) {
 				return null;
 			}
-			$identifier = Formula_Variables::trim_identifier( substr( $source, $cursor + 1, $end - $cursor - 1 ) );
-			$output    .= '%' . ( $replacements[ $identifier ] ?? $identifier ) . '%';
-			$cursor     = $end;
+			$id      = Formula_Variables::trim_identifier( substr( $source, $cursor + 1, $end - $cursor - 1 ) );
+			$output .= '%' . ( $replacements[ $id ] ?? $id ) . '%';
+			$cursor  = $end + 1;
 		}
 		return $output;
 	}
 
 	/**
-	 * @param array<string, mixed>                              $parameters  Sanitized parameters.
+	 * @param array<string, mixed>                               $parameters  Sanitized parameters.
 	 * @param array<string, array<string, array<string, mixed>>> $pairs       Date/time bound pairs.
-	 * @param array<string, mixed>                              $field       Current field.
-	 * @param array<int, array<string, mixed>>                  $descriptors Ordered form fields.
-	 * @return array{predicate: string, dependencies: array<int, string>}|null
+	 * @param array<string, mixed>                               $field       Current field.
+	 * @param array<int, array<string, mixed>>                   $descriptors Ordered form fields.
+	 * @return array{0: string, 1: array<int, string>}|null
 	 */
 	private function bound_predicate( string $compiler, array $parameters, array $pairs, array $field, array $descriptors ): ?array {
-		$is_date = str_ends_with( $compiler, '_date' );
-		$kind    = $is_date ? 'date' : 'time';
-		$bound   = $this->bound_expression( $parameters, $field, $descriptors );
-		if ( null === $bound ) {
-			return null;
-		}
-		$minimum = str_starts_with( $compiler, 'minimum_' );
-		$pair    = $pairs[ $kind ] ?? array();
+		$is_date  = str_ends_with( $compiler, '_date' );
+		$minimum  = str_starts_with( $compiler, 'minimum_' );
+		$compare  = $is_date ? 'compareDates' : 'compareTimes';
+		$valid    = $is_date ? 'isDate' : 'isTime';
+		$operator = $minimum ? '>=' : '<=';
+		$pair     = $pairs[ $is_date ? 'date' : 'time' ] ?? array();
+		$expr     = function ( array $p ) use ( $field, $descriptors ): ?array {
+			if ( 'formula' === ( $p['mode'] ?? 'fixed' ) ) {
+				$c = $this->custom_predicate( array( 'formula' => is_string( $p['formula'] ?? null ) ? $p['formula'] : '' ), $field, $descriptors );
+				return null === $c ? null : array( '(' . substr( $c[0], 1 ) . ')', $c[1] );
+			}
+			return is_string( $p['value'] ?? null ) ? array( $this->literal( $p['value'] ), array() ) : null;
+		};
+
 		if ( isset( $pair['minimum'], $pair['maximum'] ) ) {
-			$min = $this->bound_expression( $pair['minimum'], $field, $descriptors );
-			$max = $this->bound_expression( $pair['maximum'], $field, $descriptors );
+			$min = $expr( $pair['minimum'] );
+			$max = $expr( $pair['maximum'] );
 			if ( null === $min || null === $max ) {
 				return null;
 			}
-			$compare = $is_date ? 'compareDates' : 'compareTimes';
-			$valid   = $is_date ? 'isDate' : 'isTime';
+			$own   = $minimum ? $min : $max;
+			$other = $minimum ? $max : $min;
+			$deps  = array_values( array_unique( array_merge( $is_date ? $min[1] : $own[1], $is_date ? $max[1] : $other[1] ) ) );
 			if ( $is_date ) {
-				$dependencies = array_values( array_unique( array_merge( $min['dependencies'], $max['dependencies'] ) ) );
-				$owned        = $minimum ? $min['expression'] : $max['expression'];
-				$operator     = $minimum ? '>=' : '<=';
-				$predicate    = sprintf( '=%1$s(%2$s) && %1$s(%3$s) && %4$s(%2$s, %3$s) <= 0 && %4$s(%%value%%, %5$s) %6$s 0', $valid, $min['expression'], $max['expression'], $compare, $owned, $operator );
-			} else {
-				$own          = $minimum ? $min : $max;
-				$counterpart  = $minimum ? $max : $min;
-				$dependencies = array_values( array_unique( array_merge( $own['dependencies'], $counterpart['dependencies'] ) ) );
-				$range        = sprintf( '((%1$s(%2$s, %3$s) <= 0 && %1$s(%%value%%, %2$s) >= 0 && %1$s(%%value%%, %3$s) <= 0) || (%1$s(%2$s, %3$s) > 0 && (%1$s(%%value%%, %2$s) >= 0 || %1$s(%%value%%, %3$s) <= 0)))', $compare, $min['expression'], $max['expression'] );
-				$owned        = $own['expression'];
-				$other        = $counterpart['expression'];
-				$operator     = $minimum ? '>=' : '<=';
-				$paired       = sprintf( '((%1$s(%2$s, %3$s) <= 0 && %1$s(%%value%%, %4$s) %5$s 0) || (%1$s(%2$s, %3$s) > 0 && %6$s))', $compare, $min['expression'], $max['expression'], $owned, $operator, $range );
-				$predicate    = sprintf( '=%1$s(%2$s) && ((!%1$s(%3$s) && %4$s(%%value%%, %2$s) %5$s 0) || (%1$s(%3$s) && %6$s))', $valid, $owned, $other, $compare, $operator, $paired );
+				return array( sprintf( '=%1$s(%2$s) && %1$s(%3$s) && %4$s(%2$s, %3$s) <= 0 && %4$s(%%value%%, %5$s) %6$s 0', $valid, $min[0], $max[0], $compare, $own[0], $operator ), $deps );
 			}
-		} else {
-			$dependencies = $bound['dependencies'];
-			$compare      = $is_date ? 'compareDates' : 'compareTimes';
-			$valid        = $is_date ? 'isDate' : 'isTime';
-			$operator     = $minimum ? '>=' : '<=';
-			$predicate    = sprintf( '=%1$s(%2$s) && %3$s(%%value%%, %2$s) %4$s 0', $valid, $bound['expression'], $compare, $operator );
+			$range  = sprintf( '((%1$s(%2$s, %3$s) <= 0 && %1$s(%%value%%, %2$s) >= 0 && %1$s(%%value%%, %3$s) <= 0) || (%1$s(%2$s, %3$s) > 0 && (%1$s(%%value%%, %2$s) >= 0 || %1$s(%%value%%, %3$s) <= 0)))', $compare, $min[0], $max[0] );
+			$paired = sprintf( '((%1$s(%2$s, %3$s) <= 0 && %1$s(%%value%%, %4$s) %5$s 0) || (%1$s(%2$s, %3$s) > 0 && %6$s))', $compare, $min[0], $max[0], $own[0], $operator, $range );
+			return array( sprintf( '=%1$s(%2$s) && ((!%1$s(%3$s) && %4$s(%%value%%, %2$s) %5$s 0) || (%1$s(%3$s) && %6$s))', $valid, $own[0], $other[0], $compare, $operator, $paired ), $deps );
 		}
-		$inspection = $this->engine->inspect( substr( $predicate, 1 ), Formula_Engine::VALIDATION_CAPABILITIES );
-		return null === $inspection['error'] && array_map( array( self::class, 'dependency_alias' ), $dependencies ) === $this->external_dependencies( $inspection['dependencies'] )
-			? array(
-				'predicate'    => $predicate,
-				'dependencies' => $dependencies,
-			)
-			: null;
-	}
 
-	/**
-	 * @param array<string, mixed>             $parameters  Sanitized parameters.
-	 * @param array<string, mixed>             $field       Current field.
-	 * @param array<int, array<string, mixed>> $descriptors Ordered form fields.
-	 * @return array{expression: string, dependencies: array<int, string>}|null
-	 */
-	private function bound_expression( array $parameters, array $field, array $descriptors ): ?array {
-		if ( 'formula' === ( $parameters['mode'] ?? 'fixed' ) ) {
-			$formula  = is_string( $parameters['formula'] ?? null ) ? $parameters['formula'] : '';
-			$compiled = $this->custom_predicate( array( 'formula' => $formula ), $field, $descriptors );
-			return null === $compiled
-				? null
-				: array(
-					'expression'   => '(' . substr( $compiled['predicate'], 1 ) . ')',
-					'dependencies' => $compiled['dependencies'],
-				);
-		}
-		return is_string( $parameters['value'] ?? null )
-			? array(
-				'expression'   => $this->literal( $parameters['value'] ),
-				'dependencies' => array(),
-			)
-			: null;
-	}
-
-	/**
-	 * @param array<int, array<string, mixed>> $rules Normalized rules.
-	 * @return array<string, array<string, array<string, mixed>>>
-	 */
-	private function bound_pairs( array $rules ): array {
-		$pairs = array();
-		foreach ( $rules as $rule ) {
-			if ( true === ( $rule['invalid'] ?? false ) ) {
-				continue;
-			}
-			$type = (string) ( $rule['type'] ?? '' );
-			if ( preg_match( '/^(minimum|maximum)_(date|time)$/', $type, $matches ) ) {
-				$pairs[ $matches[2] ][ $matches[1] ] = is_array( $rule['parameters'] ?? null ) ? $rule['parameters'] : array();
-			}
-		}
-		return $pairs;
-	}
-
-	/**
-	 * @param array<int, string> $dependencies Inspected dependencies.
-	 * @return array<int, string>
-	 */
-	private function external_dependencies( array $dependencies ): array {
-		$result = array();
-		foreach ( $dependencies as $dependency ) {
-			if ( in_array( Formula_Variables::fold_identifier( $dependency ), self::RESERVED, true ) ) {
-				continue;
-			}
-			if ( ! in_array( $dependency, $result, true ) ) {
-				$result[] = $dependency;
-			}
-		}
-		return $result;
-	}
-
-	/**
-	 * @param array<string, mixed> $rule       Normalized rule.
-	 * @param array<string, mixed> $definition Frozen definition.
-	 */
-	private function message( array $rule, array $definition ): string {
-		if ( 'custom' === ( $rule['messageMode'] ?? 'default' ) && '' !== (string) ( $rule['message'] ?? '' ) ) {
-			return Validation_Rule_Registry::sanitize_message( (string) $rule['message'] );
-		}
-		try {
-			$message = ( $definition['defaultMessage'] )();
-		} catch ( \Throwable ) {
-			return $this->generic_message();
-		}
-		return is_string( $message ) && '' !== $message ? Validation_Rule_Registry::sanitize_message( $message ) : $this->generic_message();
+		$bound = $expr( $parameters );
+		return null === $bound ? null : array( sprintf( '=%1$s(%2$s) && %3$s(%%value%%, %2$s) %4$s 0', $valid, $bound[0], $compare, $operator ), $bound[1] );
 	}
 
 	private function literal( string $value ): string {
 		return '"' . str_replace( array( '\\', '"' ), array( '\\\\', '\\"' ), $value ) . '"';
-	}
-
-	private function server_only_record( string $type, string $predicate ): bool {
-		return match ( $type ) {
-			'wordpress_username_available' => '=isWordPressUsernameAvailable(%value%)' === $predicate,
-			'wordpress_email_available'    => '=isWordPressEmailAvailable(%value%)' === $predicate,
-			default                        => false,
-		};
-	}
-
-	/** @return array{id: string, type: string, predicate: string, message: string, dependencies: array<int, string>} */
-	private function invalid_record( string $id, string $type ): array {
-		return array(
-			'id'           => $id,
-			'type'         => $type,
-			'predicate'    => '=false',
-			'message'      => $this->generic_message(),
-			'dependencies' => array(),
-		);
-	}
-
-	private function generic_message(): string {
-		return __( 'This validation rule is invalid.', 'presswow-forms' );
 	}
 }

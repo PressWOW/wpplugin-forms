@@ -1,9 +1,3 @@
-/**
- * Stable Gutenberg selector projection tests.
- *
- * @package
- */
-
 const {
 	EMPTY_EDITOR_BLOCKS,
 	createEditorBlocksSelector,
@@ -11,70 +5,60 @@ const {
 	createProjectedEditorBlocksSelector,
 } = require( '../../src/js/editor/selector-stability' );
 
-const stores = ( { blocks, meta, postType = 'pwforms_form' } ) => ( store ) => {
-	if ( store === 'core/block-editor' ) {
-		return { getBlocks: () => blocks };
-	}
-	if ( store === 'core/editor' ) {
-		return {
-			getCurrentPostType: () => postType,
-			getEditedPostAttribute: () => meta,
-		};
-	}
-	return {};
-};
+const stores =
+	( { blocks, meta = {}, postType = 'pwforms_form' } ) =>
+	( store ) => {
+		if ( store === 'core/block-editor' ) {
+			return { getBlocks: () => blocks };
+		}
+		if ( store === 'core/editor' ) {
+			return {
+				getCurrentPostType: () => postType,
+				getEditedPostAttribute: () => meta,
+			};
+		}
+		return {};
+	};
 
 describe( 'editor selector stability', () => {
 	test( 'returns one frozen fallback and reuses shallow-equal block snapshots', () => {
 		const selector = createEditorBlocksSelector();
-		const firstBlock = { clientId: 'one' };
-		const firstSelect = stores( {
-			blocks: [ firstBlock ],
-			meta: {},
-		} );
-		const first = selector( firstSelect );
-		const repeated = selector(
-			stores( { blocks: [ firstBlock ], meta: {} } )
-		);
-		expect( repeated ).toBe( first );
+		const one = { clientId: 'one' };
+		const first = selector( stores( { blocks: [ one ] } ) );
 
+		expect( selector( stores( { blocks: [ one ] } ) ) ).toBe( first );
 		const changed = selector(
-			stores( { blocks: [ { clientId: 'two' } ], meta: {} } )
+			stores( { blocks: [ { clientId: 'two' } ] } )
 		);
 		expect( changed ).not.toBe( first );
 		expect( changed[ 0 ].clientId ).toBe( 'two' );
 
-		const empty = createEditorBlocksSelector();
-		expect( empty( stores( { blocks: undefined, meta: {} } ) ) ).toBe(
-			EMPTY_EDITOR_BLOCKS
-		);
+		expect(
+			createEditorBlocksSelector()( stores( { blocks: undefined } ) )
+		).toBe( EMPTY_EDITOR_BLOCKS );
 		expect( Object.isFrozen( EMPTY_EDITOR_BLOCKS ) ).toBe( true );
 	} );
 
 	test( 'retains structurally equal projections and detects nested block edits', () => {
 		const project = jest.fn( ( blocks ) =>
-			blocks.map( ( block ) => ( {
-				clientId: block.clientId,
-				label: block.attributes?.label || '',
+			blocks.map( ( b ) => ( {
+				clientId: b.clientId,
+				label: b.attributes?.label || '',
 			} ) )
 		);
 		const selector = createProjectedEditorBlocksSelector( project );
 		const block = { clientId: 'one', attributes: { label: 'Original' } };
-		const first = selector( stores( { blocks: [ block ], meta: {} } ) );
-		const repeated = selector(
-			stores( { blocks: [ block ], meta: {} } )
-		);
-		expect( repeated ).toBe( first );
+		const first = selector( stores( { blocks: [ block ] } ) );
+		expect( selector( stores( { blocks: [ block ] } ) ) ).toBe( first );
 
 		block.attributes.label = 'Renamed';
-		const renamed = selector( stores( { blocks: [ block ], meta: {} } ) );
+		const renamed = selector( stores( { blocks: [ block ] } ) );
 		expect( renamed ).not.toBe( first );
 		expect( renamed[ 0 ].label ).toBe( 'Renamed' );
 
-		const changed = selector(
-			stores( { blocks: [ { clientId: 'two' } ], meta: {} } )
-		);
-		expect( changed ).toEqual( [ { clientId: 'two', label: '' } ] );
+		expect(
+			selector( stores( { blocks: [ { clientId: 'two' } ] } ) )
+		).toEqual( [ { clientId: 'two', label: '' } ] );
 		expect( project ).toHaveBeenCalledTimes( 4 );
 	} );
 
@@ -83,10 +67,11 @@ describe( 'editor selector stability', () => {
 		const first = selector(
 			stores( { blocks: [], meta: { actions: [ 'one' ] } } )
 		);
-		const repeated = selector(
-			stores( { blocks: [], meta: { actions: first.meta.actions } } )
-		);
-		expect( repeated ).toBe( first );
+		expect(
+			selector(
+				stores( { blocks: [], meta: { actions: first.meta.actions } } )
+			)
+		).toBe( first );
 
 		const changed = selector(
 			stores( { blocks: [], meta: { actions: [ 'two' ] } } )

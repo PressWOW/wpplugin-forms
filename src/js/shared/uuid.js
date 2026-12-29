@@ -1,42 +1,33 @@
 /**
- * Browser-compatible UUID v4 generation for stable editor identifiers.
+ * Browser-compatible UUID v4 helpers for stable editor identifiers.
  *
  * @package
  */
 
-/**
- * Generate a standards-shaped UUID v4.
- *
- * Modern browsers use crypto.randomUUID(). The fallback uses getRandomValues()
- * when available and still sets the RFC 4122 version/variant bits. Math.random
- * is the final compatibility path for tests and older editor environments; the
- * identifier is for stable editor identity, not authentication.
- *
- * @return {string} UUID.
- */
-export const createUuid = () => {
-	const cryptoApi = globalThis.crypto;
-	if ( typeof cryptoApi?.randomUUID === 'function' ) {
-		return cryptoApi.randomUUID();
-	}
+export const UUID_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_V4_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const isUuid = ( v ) => typeof v === 'string' && UUID_PATTERN.test( v );
+export const isUuidV4 = ( v ) =>
+	typeof v === 'string' && UUID_V4_PATTERN.test( v );
 
+export const createUuid = () => {
+	const api = globalThis.crypto;
+	if ( typeof api?.randomUUID === 'function' ) {
+		return api.randomUUID();
+	}
 	const bytes = new Uint8Array( 16 );
-	if ( typeof cryptoApi?.getRandomValues === 'function' ) {
-		cryptoApi.getRandomValues( bytes );
+	if ( typeof api?.getRandomValues === 'function' ) {
+		api.getRandomValues( bytes );
 	} else {
-		for ( let index = 0; index < bytes.length; index += 1 ) {
-			bytes[ index ] = Math.floor( Math.random() * 256 );
+		for ( let i = 0; i < 16; i += 1 ) {
+			bytes[ i ] = Math.floor( Math.random() * 256 );
 		}
 	}
 	bytes[ 6 ] = ( bytes[ 6 ] % 16 ) + 64;
 	bytes[ 8 ] = ( bytes[ 8 ] % 64 ) + 128;
-
-	const hex = Array.from( bytes, ( byte ) =>
-		byte.toString( 16 ).padStart( 2, '0' )
-	).join( '' );
-
-	return `${ hex.slice( 0, 8 ) }-${ hex.slice( 8, 12 ) }-${ hex.slice(
-		12,
-		16
-	) }-${ hex.slice( 16, 20 ) }-${ hex.slice( 20 ) }`;
+	return Array.from( bytes, ( b ) => b.toString( 16 ).padStart( 2, '0' ) )
+		.join( '' )
+		.replace( /^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5' );
 };

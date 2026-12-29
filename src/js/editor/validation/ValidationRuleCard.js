@@ -1,7 +1,10 @@
 import { Button, Card, CardBody, TextareaControl } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { iconChevronDown, iconChevronUp, iconTrash } from '../icons';
-import { RuleParameters } from './RuleParameters';
+import { RuleParameters, validationParameterControlId } from './RuleParameters';
+import { draftRule, hasRuleError } from './validation-model';
+
+const DEFAULT_MSG = { messageMode: 'default', message: '' };
 
 export const ValidationRuleCard = ( {
 	definition,
@@ -18,20 +21,17 @@ export const ValidationRuleCard = ( {
 	total,
 } ) => {
 	const label = definition?.label || __( 'Invalid rule', 'presswow-forms' );
-	const defaultMessage = definition?.defaultMessage || '';
-	const displayedMessage =
-		rule.messageMode === 'custom' ? rule.message || '' : defaultMessage;
-	const authoringRule = rule.draftParameters
-		? { ...rule, parameters: rule.draftParameters }
-		: rule;
+	const isCustom = rule.messageMode === 'custom';
+	const msg = isCustom
+		? rule.message || ''
+		: definition?.defaultMessage || '';
+	const msgId = validationParameterControlId( rule.id, 'message' );
+	const msgStatusId = `${ msgId }-status`;
+
 	return (
 		<Card
 			className={ `pwforms-validation-rule${
-				diagnostics.general ||
-				diagnostics.message ||
-				Object.keys( diagnostics.parameters || {} ).length
-					? ' has-error'
-					: ''
+				hasRuleError( diagnostics ) ? ' has-error' : ''
 			}` }
 			id={ `pwforms-validation-rule-${ rule.id }` }
 		>
@@ -123,7 +123,7 @@ export const ValidationRuleCard = ( {
 					<div className="pwforms-validation-rule__parameters">
 						<RuleParameters
 							definition={ definition }
-							rule={ authoringRule }
+							rule={ draftRule( rule ) }
 							errors={ diagnostics.parameters }
 							results={ diagnostics.parameterResults }
 							equalsChoices={ equalsChoices }
@@ -135,7 +135,7 @@ export const ValidationRuleCard = ( {
 					</div>
 					<div className="pwforms-validation-rule__message">
 						<TextareaControl
-							id={ `pwforms-validation-${ rule.id }-message` }
+							id={ msgId }
 							label={ __(
 								'Validation message',
 								'presswow-forms'
@@ -144,12 +144,10 @@ export const ValidationRuleCard = ( {
 								diagnostics.message ? true : undefined
 							}
 							aria-describedby={
-								diagnostics.message
-									? `pwforms-validation-${ rule.id }-message-status`
-									: undefined
+								diagnostics.message ? msgStatusId : undefined
 							}
 							help={
-								rule.messageMode === 'custom'
+								isCustom
 									? __(
 											'Custom message for this form translation.',
 											'presswow-forms'
@@ -159,15 +157,12 @@ export const ValidationRuleCard = ( {
 											'presswow-forms'
 										)
 							}
-							value={ displayedMessage }
+							value={ msg }
 							onChange={ ( message ) =>
 								onUpdate(
 									message
 										? { messageMode: 'custom', message }
-										: {
-												messageMode: 'default',
-												message: '',
-											}
+										: DEFAULT_MSG
 								)
 							}
 						/>
@@ -179,18 +174,13 @@ export const ValidationRuleCard = ( {
 										'%d of 500 characters',
 										'presswow-forms'
 									),
-									Array.from( displayedMessage ).length
+									Array.from( msg ).length
 								) }
 							</span>
-							{ rule.messageMode === 'custom' && (
+							{ isCustom && (
 								<Button
 									variant="link"
-									onClick={ () =>
-										onUpdate( {
-											messageMode: 'default',
-											message: '',
-										} )
-									}
+									onClick={ () => onUpdate( DEFAULT_MSG ) }
 								>
 									{ __(
 										'Reset to default',
@@ -201,7 +191,7 @@ export const ValidationRuleCard = ( {
 						</div>
 						{ diagnostics.message && (
 							<p
-								id={ `pwforms-validation-${ rule.id }-message-status` }
+								id={ msgStatusId }
 								className="pwforms-validation-rule__error"
 								role="status"
 							>

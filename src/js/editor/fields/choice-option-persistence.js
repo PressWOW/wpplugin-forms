@@ -1,9 +1,11 @@
 import { useDispatch, useSelect } from '@wordpress/data';
-import { useEffect, useMemo } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 import { registerPlugin } from '@wordpress/plugins';
 
+import { useBlockingErrorNotice, usePostSavingLock } from '../save-lock';
 import { EMPTY_EDITOR_BLOCKS } from '../selector-stability';
+import { nextAnimationFrame } from '../utils';
 import { collectChoiceOptionDiagnostics } from './choice-option-diagnostics';
 
 export const CHOICE_OPTION_NOTICE = 'pwforms-choice-option-values';
@@ -20,80 +22,50 @@ export const dropdownOptionControlSelector = ( index, field = 'value' ) =>
 export const dropdownOptionValueSelector = ( index ) =>
 	dropdownOptionControlSelector( index );
 
-const focusDropdownOptionDiagnostic = (
-	diagnostic,
-	documentReference,
-	schedule
-) => {
-	const focusValue = () =>
-		schedule( () =>
-			schedule( () =>
-				documentReference
-					.querySelector(
-						dropdownOptionControlSelector(
-							diagnostic.firstInvalidIndex,
-							diagnostic.controlField
-						)
-					)
-					?.focus()
-			)
-		);
-	const openModal = () => {
-		const panel = documentReference.querySelector( DROPDOWN_OPTIONS_PANEL );
-		const trigger = panel?.querySelector( DROPDOWN_OPTIONS_TRIGGER );
-		if ( ! trigger ) {
-			return false;
-		}
-		trigger.click();
-		focusValue();
-		return true;
-	};
-
-	if ( openModal() ) {
-		return;
-	}
-
-	const panel = documentReference.querySelector( DROPDOWN_OPTIONS_PANEL );
-	panel?.querySelector( DROPDOWN_OPTIONS_PANEL_TOGGLE )?.click();
-	schedule( () => schedule( openModal ) );
-};
-
-const nextFrame = ( callback ) => {
-	if ( 'function' === typeof globalThis.requestAnimationFrame ) {
-		globalThis.requestAnimationFrame( callback );
-		return;
-	}
-	setTimeout( callback, 0 );
-};
+const afterTwoFrames = ( schedule, fn ) => schedule( () => schedule( fn ) );
 
 export const focusChoiceOptionDiagnostic = (
 	diagnostic,
 	actions,
-	documentReference = document,
-	schedule = nextFrame
+	doc = document,
+	schedule = nextAnimationFrame
 ) => {
 	actions.selectBlock?.( diagnostic.clientId );
 	actions.openGeneralSidebar?.( 'edit-post/block' );
-	schedule( () => {
-		schedule( () => {
-			if ( 'pwforms/dropdown' !== diagnostic.blockName ) {
-				const canvasDocument =
-					documentReference?.querySelector?.(
-						'iframe[name="editor-canvas"]'
-					)?.contentDocument || documentReference;
-				(
-					canvasDocument?.getElementById?.( diagnostic.controlId ) ||
-					documentReference?.getElementById?.( diagnostic.controlId )
-				)?.focus();
-				return;
+	afterTwoFrames( schedule, () => {
+		if ( 'pwforms/dropdown' !== diagnostic.blockName ) {
+			const canvas =
+				doc?.querySelector?.( 'iframe[name="editor-canvas"]' )
+					?.contentDocument || doc;
+			(
+				canvas?.getElementById?.( diagnostic.controlId ) ||
+				doc?.getElementById?.( diagnostic.controlId )
+			)?.focus();
+			return;
+		}
+		const openModal = () => {
+			const trigger = doc
+				.querySelector( DROPDOWN_OPTIONS_PANEL )
+				?.querySelector( DROPDOWN_OPTIONS_TRIGGER );
+			if ( ! trigger ) {
+				return false;
 			}
-
-			focusDropdownOptionDiagnostic(
-				diagnostic,
-				documentReference,
-				schedule
+			trigger.click();
+			const selector = dropdownOptionControlSelector(
+				diagnostic.firstInvalidIndex,
+				diagnostic.controlField
 			);
-		} );
+			afterTwoFrames( schedule, () =>
+				doc.querySelector( selector )?.focus()
+			);
+			return true;
+		};
+		if ( ! openModal() ) {
+			doc.querySelector( DROPDOWN_OPTIONS_PANEL )
+				?.querySelector( DROPDOWN_OPTIONS_PANEL_TOGGLE )
+				?.click();
+			afterTwoFrames( schedule, openModal );
+		}
 	} );
 };
 
@@ -115,66 +87,34 @@ export const ChoiceOptionSavingLock = () => {
 		[ blocks, postType ]
 	);
 	const editor = useDispatch( 'core/editor' );
-	const notices = useDispatch( 'core/notices' );
 	const blockEditor = useDispatch( 'core/block-editor' );
-	const editPost = useDispatch( 'core/edit-post' );
-
-	const invalid = diagnostics.length > 0;
-
-	// Keep one stable lock for the complete invalid interval. Diagnostic objects
-	// change while an author edits a row; coupling the lock cleanup to those
-	// objects creates a transient unlock between renders that Gutenberg can
-	// observe as a publishable document.
-	useEffect( () => {
-		if ( ! invalid ) {
-			editor.unlockPostSaving?.( CHOICE_OPTION_SAVE_LOCK );
-			editor.unlockPostAutosaving?.( CHOICE_OPTION_SAVE_LOCK );
-			return undefined;
-		}
-
-		editor.lockPostSaving?.( CHOICE_OPTION_SAVE_LOCK );
-		editor.lockPostAutosaving?.( CHOICE_OPTION_SAVE_LOCK );
-
-		return () => {
-			editor.unlockPostSaving?.( CHOICE_OPTION_SAVE_LOCK );
-			editor.unlockPostAutosaving?.( CHOICE_OPTION_SAVE_LOCK );
-		};
-	}, [ editor, invalid ] );
-
-	useEffect( () => {
-		const first = diagnostics[ 0 ];
-		if ( ! first ) {
-			notices.removeNotice?.( CHOICE_OPTION_NOTICE );
-			return undefined;
-		}
-
-		notices.createErrorNotice?.(
-			sprintf(
+	const first = diagnostics[ 0 ];
+	const message = first
+		? sprintf(
 				/* translators: 1: field label, 2: option-value error. */
 				__( '%1$s: %2$s', 'presswow-forms' ),
 				first.fieldLabel,
 				first.message
-			),
-			{
-				id: CHOICE_OPTION_NOTICE,
-				isDismissible: false,
-				actions: [
-					{
+			)
+		: '';
+	const action = useMemo(
+		() =>
+			first
+				? {
 						label: __( 'Fix option values', 'presswow-forms' ),
 						onClick: () =>
 							focusChoiceOptionDiagnostic( first, {
 								selectBlock: blockEditor.selectBlock,
-								openGeneralSidebar: editPost.openGeneralSidebar,
+								openGeneralSidebar: editor.openGeneralSidebar,
 							} ),
-					},
-				],
-			}
-		);
+					}
+				: null,
+		[ blockEditor, editor, first ]
+	);
 
-		return () => {
-			notices.removeNotice?.( CHOICE_OPTION_NOTICE );
-		};
-	}, [ blockEditor, diagnostics, editPost, notices ] );
+	// Boolean lock stays stable across invalid edits so Gutenberg never sees a transient unlock.
+	usePostSavingLock( CHOICE_OPTION_SAVE_LOCK, diagnostics.length > 0 );
+	useBlockingErrorNotice( CHOICE_OPTION_NOTICE, message, action );
 
 	return null;
 };

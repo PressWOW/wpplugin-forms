@@ -1,10 +1,6 @@
 /**
  * Blocking diagnostics for validation-rule authoring.
  *
- * Structural and parameter validity comes from the shared schema normalizer.
- * This module adds authoring-only reference, formula-result, and paired-bound
- * diagnostics without maintaining a second rule-type schema.
- *
  * @package
  */
 
@@ -12,10 +8,15 @@ import { __ } from '@wordpress/i18n';
 import { evaluateFormula, inspectFormula } from '../../formulas/formula-engine';
 import { createFormulaVariables } from '../../formulas/formula-variables';
 import { normalizeValidationRules } from '../../validation/rule-schema';
-import { isFieldBlock } from '../settings/field-key';
+import { UUID_PATTERN } from '../../shared/uuid';
 import {
+	activeParam,
+	collectValidationFields,
+	draftRule,
 	getEqualsChoicesFromIndex,
-	validationFieldIndex,
+	hasRuleError,
+	MAX_VALIDATION_RULES,
+	ruleDefs,
 } from './validation-model';
 
 export const VALIDATION_DIAGNOSTICS_CONTEXT = Object.freeze( {
@@ -23,130 +24,120 @@ export const VALIDATION_DIAGNOSTICS_CONTEXT = Object.freeze( {
 	serverTimestamp: '2026-01-01T12:00:00Z',
 } );
 
-const UUID_PATTERN =
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const datePattern = /^(\d{4})-(\d{2})-(\d{2})$/u;
-const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+const RANGE_RE = /^(minimum|maximum)_(length|value|date|time)$/u;
+const BOUND_TYPES = [ 'date', 'time', 'formula', 'number', 'text' ];
 
 const validDate = ( value ) => {
-	const match = datePattern.exec( String( value ?? '' ) );
-	if ( ! match ) {
+	const m = DATE_RE.exec( String( value ?? '' ) );
+	if ( ! m ) {
 		return false;
 	}
-	const year = Number( match[ 1 ] );
-	const month = Number( match[ 2 ] );
-	const day = Number( match[ 3 ] );
-	const leap = year % 4 === 0 && ( year % 100 !== 0 || year % 400 === 0 );
-	const days = [ 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ];
-	return (
-		year >= 1 &&
-		month >= 1 &&
-		month <= 12 &&
-		day >= 1 &&
-		day <= days[ month - 1 ]
-	);
+	const [ , y, mo, d ] = m.map( Number );
+	const leap = y % 4 === 0 && ( y % 100 !== 0 || y % 400 === 0 );
+	const max = [ 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ];
+	return y >= 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= max[ mo - 1 ];
 };
 
-const genericParameterError = () =>
-	__(
-		'Enter a value that matches this rule’s requirements.',
-		'presswow-forms'
-	);
-
-const firstParameterKey = ( definition ) =>
-	definition?.editor?.parameters?.find( ( parameter ) => parameter?.key )
-		?.key || '';
-
-const invalidParameterKey = ( rule, definition ) => {
-	const discriminator = definition?.parameterSchema?.discriminator;
-	const mode = rule?.parameters?.[ discriminator?.property ];
-	const branch = discriminator?.mapping?.[ mode ];
-	if ( branch?.properties ) {
-		const active = definition?.editor?.parameters?.find(
-			( parameter ) =>
-				parameter?.key !== discriminator.property &&
-				Object.hasOwn( branch.properties, parameter?.key )
-		);
-		if ( active?.key ) {
-			return active.key;
-		}
-	}
-	return firstParameterKey( definition );
+const FORMULA_SPECS = {
+	boolean: [
+		'',
+		( r ) => r.type === 'boolean',
+		__(
+			'The formula must return a Boolean value: true or false.',
+			'presswow-forms'
+		),
+	],
+	date: [
+		'2026-01-01',
+		( r ) => r.type === 'string' && validDate( r.value ),
+		__( 'The formula must return a valid date.', 'presswow-forms' ),
+	],
+	time: [
+		'12:00',
+		( r ) => r.type === 'string' && TIME_RE.test( r.value ),
+		__( 'The formula must return a valid time.', 'presswow-forms' ),
+	],
 };
 
-const authoringRule = ( rule ) =>
-	rule?.draftParameters
-		? { ...rule, parameters: rule.draftParameters }
-		: rule;
+const invalidParamKey = ( rule, def ) => {
+	const params = def?.editor?.parameters || [];
+	const d = def?.parameterSchema?.discriminator;
+	const props = d?.mapping?.[ rule?.parameters?.[ d.property ] ]?.properties;
+	const active = props
+		? params.find(
+				( p ) => p?.key !== d.property && Object.hasOwn( props, p?.key )
+			)
+		: null;
+	return active?.key || params.find( ( p ) => p?.key )?.key || '';
+};
 
 export const compareCanonicalValidationNumbers = ( left, right ) => {
-	const result = evaluateFormula(
+	const res = evaluateFormula(
 		'if(%left% > %right%, 1, if(%left% < %right%, -1, 0))',
 		{
 			left: { type: 'numeric', value: String( left ) },
 			right: { type: 'numeric', value: String( right ) },
 		}
 	);
-	return result.success ? result.value : null;
+	return res.success ? res.value : null;
 };
 
-const normalizeOne = ( rule, fieldType, definition ) => {
-	if ( ! definition ) {
-		return null;
+const RANGE_CMP = {
+	length: ( a, b ) => Number.parseInt( a, 10 ) > Number.parseInt( b, 10 ),
+	value: ( a, b ) => compareCanonicalValidationNumbers( a, b ) === 1,
+	date: ( a, b ) => String( a ) > String( b ),
+};
+
+const getResolver = ( ctx, allowPw, cache ) => {
+	if ( ! cache[ allowPw ] ) {
+		const list = [];
+		let idx = -1;
+		for ( const d of ctx.descriptors || [] ) {
+			if ( d.clientId === ctx.currentClientId ) {
+				idx = list.length;
+			}
+			if ( allowPw || d?.inputType !== 'password' ) {
+				list.push( d );
+			}
+		}
+		cache[ allowPw ] = createFormulaVariables(
+			list,
+			new Map(),
+			idx < 0 ? list.length : idx
+		);
 	}
-	const definitions = { [ definition.type ]: definition };
-	return normalizeValidationRules(
-		{ inputType: fieldType, validationRules: [ rule ] },
-		definitions
-	).find( ( item ) => item.type === definition.type );
+	return cache[ allowPw ];
 };
 
-const formulaDiagnostic = ( source, context, expectedType = 'boolean' ) => {
-	const invalid = ( error ) => ( { error, value: null, type: null } );
-	if ( typeof source !== 'string' || ! source.startsWith( '=' ) ) {
-		return invalid(
+const formulaDiagnostic = ( src, ctx, expected = 'boolean', cache = {} ) => {
+	const fail = ( error ) => ( { error, value: null, type: null } );
+	if ( typeof src !== 'string' || ! src.startsWith( '=' ) ) {
+		return fail(
 			__( 'Enter a formula beginning with =.', 'presswow-forms' )
 		);
 	}
-	if ( Array.from( source ).length > 4096 ) {
-		return invalid(
+	if ( Array.from( src ).length > 4096 ) {
+		return fail(
 			__( 'Keep the formula within 4,096 characters.', 'presswow-forms' )
 		);
 	}
-	const inspected = inspectFormula( source.slice( 1 ), { temporal: true } );
-	if ( inspected.error ) {
-		return invalid( __( 'Enter a valid formula.', 'presswow-forms' ) );
+	const expr = src.slice( 1 );
+	const info = inspectFormula( expr, { temporal: true } );
+	if ( info.error ) {
+		return fail( __( 'Enter a valid formula.', 'presswow-forms' ) );
 	}
-	const allDescriptors = context.descriptors || [];
-	const originalCurrentIndex = allDescriptors.findIndex(
-		( field ) => field.clientId === context.currentClientId
+	const allowPw = expected === 'boolean';
+	const deps = info.dependencies.filter(
+		( d ) => d.toLowerCase() !== 'value'
 	);
-	const allowPasswords = expectedType === 'boolean';
-	const descriptors = allDescriptors.filter(
-		( descriptor ) => allowPasswords || descriptor?.inputType !== 'password'
-	);
-	const currentIndex = allDescriptors
-		.slice(
-			0,
-			originalCurrentIndex < 0
-				? allDescriptors.length
-				: originalCurrentIndex
-		)
-		.filter(
-			( descriptor ) =>
-				allowPasswords || descriptor?.inputType !== 'password'
-		).length;
-	const dependencies = inspected.dependencies.filter(
-		( identifier ) => identifier.toLowerCase() !== 'value'
-	);
-	const resolver = createFormulaVariables(
-		descriptors,
-		new Map(),
-		currentIndex < 0 ? descriptors.length : currentIndex
-	);
-	if ( resolver.canonicalizeDependencies( dependencies ).errors.length ) {
-		return invalid(
-			allowPasswords
+	if (
+		getResolver( ctx, allowPw, cache ).canonicalizeDependencies( deps )
+			.errors.length
+	) {
+		return fail(
+			allowPw
 				? __(
 						'Use only available fields that come before this field.',
 						'presswow-forms'
@@ -157,331 +148,217 @@ const formulaDiagnostic = ( source, context, expectedType = 'boolean' ) => {
 					)
 		);
 	}
-	let sample = '';
-	if ( expectedType === 'date' ) {
-		sample = '2026-01-01';
-	} else if ( expectedType === 'time' ) {
-		sample = '12:00';
-	}
-	const variables = Object.fromEntries(
-		inspected.dependencies.map( ( dependency ) => [ dependency, sample ] )
+	const spec = FORMULA_SPECS[ expected ];
+	const sample = spec ? spec[ 0 ] : '';
+	const vars = Object.fromEntries(
+		info.dependencies.map( ( d ) => [ d, sample ] )
 	);
-	const result = evaluateFormula(
-		source.slice( 1 ),
-		variables,
-		context.clock || VALIDATION_DIAGNOSTICS_CONTEXT,
+	const res = evaluateFormula(
+		expr,
+		vars,
+		ctx.clock || VALIDATION_DIAGNOSTICS_CONTEXT,
 		{ temporal: true }
 	);
-	const validResult =
-		result.success &&
-		( ( expectedType === 'boolean' && result.type === 'boolean' ) ||
-			( expectedType === 'date' &&
-				result.type === 'string' &&
-				validDate( result.value ) ) ||
-			( expectedType === 'time' &&
-				result.type === 'string' &&
-				timePattern.test( result.value ) ) );
-	if ( ! validResult ) {
-		let message = __(
-			'The formula must return a Boolean value: true or false.',
-			'presswow-forms'
-		);
-		if ( expectedType === 'date' ) {
-			message = __(
-				'The formula must return a valid date.',
-				'presswow-forms'
-			);
-		} else if ( expectedType === 'time' ) {
-			message = __(
-				'The formula must return a valid time.',
-				'presswow-forms'
-			);
-		}
-		return invalid( message );
+	if ( ! res.success || ! spec?.[ 1 ]( res ) ) {
+		return fail( ( spec || FORMULA_SPECS.boolean )[ 2 ] );
 	}
-	return { error: '', value: result.value, type: result.type };
+	return { error: '', value: res.value, type: res.type };
 };
 
-const formulaExpectedType = ( parameter, definition ) => {
-	if ( parameter?.resultType ) {
-		return parameter.resultType;
-	}
-	const siblingTypes = ( definition?.editor?.parameters || [] ).map(
-		( item ) => item?.type
+const resolvedBound = ( rule, def, res ) => {
+	const p = ( def?.editor?.parameters || [] ).find(
+		( item ) =>
+			BOUND_TYPES.includes( item.type ) &&
+			activeParam( item, rule.parameters, def )
 	);
-	if ( siblingTypes.includes( 'date' ) ) {
-		return 'date';
+	if ( ! p ) {
+		return null;
 	}
-	if ( siblingTypes.includes( 'time' ) ) {
-		return 'time';
-	}
-	return 'boolean';
-};
-
-const activeParameter = ( parameter, rule, definition ) => {
-	const discriminator = definition?.parameterSchema?.discriminator;
-	if ( ! discriminator || parameter.key === discriminator.property ) {
-		return true;
-	}
-	const branch =
-		discriminator.mapping?.[ rule.parameters?.[ discriminator.property ] ];
-	return Boolean( branch?.properties?.[ parameter.key ] );
-};
-
-const parameterDiagnostics = ( rule, definition, context ) => {
-	const errors = {};
-	const results = {};
-	( definition?.editor?.parameters || [] ).forEach( ( parameter ) => {
-		if ( ! activeParameter( parameter, rule, definition ) ) {
-			return;
-		}
-		if ( parameter.type === 'field' ) {
-			const choices = context.equalsChoices || [];
-			if (
-				! choices.some(
-					( field ) =>
-						field.key === rule.parameters?.[ parameter.key ]
-				)
-			) {
-				errors[ parameter.key ] = __(
-					'Choose an available field.',
-					'presswow-forms'
-				);
-			}
-		}
-		if ( parameter.type === 'formula' ) {
-			const expectedType = formulaExpectedType( parameter, definition );
-			const diagnostic = formulaDiagnostic(
-				rule.parameters?.[ parameter.key ],
-				context,
-				expectedType
-			);
-			if ( diagnostic.error ) {
-				errors[ parameter.key ] = diagnostic.error;
-			} else {
-				results[ parameter.key ] = diagnostic;
-			}
-		}
-	} );
-	return { errors, results };
-};
-
-const resolvedBound = ( rule, definition, result ) => {
-	const parameters = definition?.editor?.parameters || [];
-	const temporal = parameters.find(
-		( parameter ) => parameter.type === 'date' || parameter.type === 'time'
-	);
-	if ( temporal && activeParameter( temporal, rule, definition ) ) {
-		return rule.parameters?.[ temporal.key ];
-	}
-	const formula = parameters.find(
-		( parameter ) => parameter.type === 'formula'
-	);
-	if ( formula && activeParameter( formula, rule, definition ) ) {
-		return result.parameterResults?.[ formula.key ]?.value;
-	}
-	const number = parameters.find(
-		( parameter ) =>
-			parameter.type === 'number' || parameter.type === 'text'
-	);
-	return number ? rule.parameters?.[ number.key ] : undefined;
+	return {
+		key: p.key,
+		value:
+			p.type === 'formula'
+				? res.parameterResults?.[ p.key ]?.value
+				: rule.parameters?.[ p.key ],
+	};
 };
 
 export const validateValidationRules = ( rules, context = {} ) => {
-	const definitions =
-		context.definitions ||
-		globalThis.pwformsEditorConfig?.validationRuleDefinitions ||
-		{};
-	const source = Array.isArray( rules ) ? rules : [];
+	const src = Array.isArray( rules ) ? rules : [];
+	if ( ! src.length ) {
+		return {
+			isValid: true,
+			firstInvalidRuleId: '',
+			firstInvalidParameter: '',
+			rules: [],
+		};
+	}
+
+	const defs = context.definitions || ruleDefs();
 	const seenIds = new Set();
 	const seenSingletons = new Set();
-	const normalizedAll = normalizeValidationRules(
-		{ inputType: context.fieldType, validationRules: source },
-		definitions
+	const equalsKeys = new Set(
+		( context.equalsChoices || [] ).map( ( f ) => f.key )
 	);
-	const results = source.map( ( rule ) => {
-		const effectiveRule = authoringRule( rule );
-		const definition = definitions?.[ rule?.type ];
-		const output = {
+	const cache = {};
+	const pairs = new Map();
+
+	const results = src.map( ( rule, index ) => {
+		const eff = draftRule( rule );
+		const def = defs?.[ rule?.type ];
+		const out = {
 			parameters: {},
 			parameterResults: {},
 			message: '',
 			general: '',
 		};
 		const id = typeof rule?.id === 'string' ? rule.id.toLowerCase() : '';
-		const duplicateId = id && seenIds.has( id );
+		const dupId = Boolean( id && seenIds.has( id ) );
 		if ( id ) {
 			seenIds.add( id );
 		}
-		const duplicateSingleton =
-			definition?.singleton && seenSingletons.has( rule?.type );
-		if ( definition?.singleton ) {
+		const dupSingle = Boolean(
+			def?.singleton && seenSingletons.has( rule?.type )
+		);
+		if ( def?.singleton ) {
 			seenSingletons.add( rule.type );
 		}
-		const normalized = normalizeOne(
-			effectiveRule,
-			context.fieldType,
-			definition
-		);
-		const validId = normalized?.mandatory
-			? normalized.id === rule?.id
+		const norm = def
+			? normalizeValidationRules(
+					{ inputType: context.fieldType, validationRules: [ eff ] },
+					{ [ def.type ]: def }
+				).find( ( item ) => item.type === def.type )
+			: null;
+		const validId = norm?.mandatory
+			? norm.id === rule?.id
 			: UUID_PATTERN.test( id );
-		if (
-			duplicateId ||
-			duplicateSingleton ||
-			! validId ||
-			! normalized ||
-			normalized.invalid
-		) {
-			output.general = __(
+
+		if ( dupId || dupSingle || ! validId || ! norm || norm.invalid ) {
+			out.general = __(
 				'This validation rule is invalid.',
 				'presswow-forms'
 			);
-			const key = invalidParameterKey( effectiveRule, definition );
-			if ( key && normalized?.invalid ) {
-				output.parameters[ key ] = genericParameterError();
+			const key = norm?.invalid && invalidParamKey( eff, def );
+			if ( key ) {
+				out.parameters[ key ] = __(
+					'Enter a value that matches this rule’s requirements.',
+					'presswow-forms'
+				);
 			}
 		} else {
-			const parameterState = parameterDiagnostics(
-				normalized,
-				definition,
-				context
-			);
-			output.parameters = parameterState.errors;
-			output.parameterResults = parameterState.results;
+			for ( const p of def?.editor?.parameters || [] ) {
+				if ( ! activeParam( p, norm.parameters, def ) ) {
+					continue;
+				}
+				if (
+					p.type === 'field' &&
+					! equalsKeys.has( norm.parameters?.[ p.key ] )
+				) {
+					out.parameters[ p.key ] = __(
+						'Choose an available field.',
+						'presswow-forms'
+					);
+				} else if ( p.type === 'formula' ) {
+					const expected =
+						p.resultType ||
+						( def?.editor?.parameters || [] ).find(
+							( x ) => x?.type === 'date' || x?.type === 'time'
+						)?.type ||
+						'boolean';
+					const diag = formulaDiagnostic(
+						norm.parameters?.[ p.key ],
+						context,
+						expected,
+						cache
+					);
+					if ( diag.error ) {
+						out.parameters[ p.key ] = diag.error;
+					} else {
+						out.parameterResults[ p.key ] = diag;
+					}
+				}
+			}
 		}
+
 		if (
 			rule?.messageMode === 'custom' &&
 			Array.from( String( rule.message || '' ) ).length > 500
 		) {
-			output.message = __(
+			out.message = __(
 				'Keep the message within 500 characters.',
 				'presswow-forms'
 			);
 		}
-		return output;
+
+		const rp = def?.editor?.rangePair;
+		const m = ! rp?.key && RANGE_RE.exec( rule?.type || '' );
+		const pk =
+			rp?.key && ( rp.role === 'minimum' || rp.role === 'maximum' )
+				? `${ rp.key }:${ rp.role }`
+				: m && `${ m[ 2 ] }:${ m[ 1 ] }`;
+		if ( pk ) {
+			pairs.set( pk, { rule, def, index } );
+		}
+		return out;
 	} );
 
-	const pairGroups = new Map();
-	source.forEach( ( rule, index ) => {
-		const definition = definitions?.[ rule?.type ];
-		const pair = definition?.editor?.rangePair;
+	for ( const [ key, isReversed ] of Object.entries( RANGE_CMP ) ) {
+		const lo = pairs.get( `${ key }:minimum` );
+		const hi = pairs.get( `${ key }:maximum` );
 		if (
-			pair?.key &&
-			( pair.role === 'minimum' || pair.role === 'maximum' )
-		) {
-			pairGroups.set( `${ pair.key }:${ pair.role }`, {
-				rule,
-				definition,
-				index,
-			} );
-			return;
-		}
-		const match = /^(minimum|maximum)_(length|value|date|time)$/u.exec(
-			rule?.type || ''
-		);
-		if ( match ) {
-			pairGroups.set( `${ match[ 2 ] }:${ match[ 1 ] }`, {
-				rule,
-				definition,
-				index,
-			} );
-		}
-	} );
-	for ( const key of [ 'length', 'value', 'date' ] ) {
-		const minimum = pairGroups.get( `${ key }:minimum` );
-		const maximum = pairGroups.get( `${ key }:maximum` );
-		if ( ! minimum || ! maximum ) {
-			continue;
-		}
-		const min = resolvedBound(
-			minimum.rule,
-			minimum.definition,
-			results[ minimum.index ]
-		);
-		const max = resolvedBound(
-			maximum.rule,
-			maximum.definition,
-			results[ maximum.index ]
-		);
-		if (
-			min === undefined ||
-			max === undefined ||
-			Object.keys( results[ minimum.index ].parameters ).length ||
-			Object.keys( results[ maximum.index ].parameters ).length
+			! lo ||
+			! hi ||
+			Object.keys( results[ lo.index ].parameters ).length ||
+			Object.keys( results[ hi.index ].parameters ).length
 		) {
 			continue;
 		}
-		let reversed = String( min ) > String( max );
-		if ( key === 'length' ) {
-			reversed = Number.parseInt( min, 10 ) > Number.parseInt( max, 10 );
-		} else if ( key === 'value' ) {
-			reversed = compareCanonicalValidationNumbers( min, max ) === 1;
-		}
-		if ( reversed ) {
-			const parameter = maximum.definition?.editor?.parameters?.find(
-				( item ) =>
-					activeParameter( item, maximum.rule, maximum.definition ) &&
-					[ 'number', 'text', 'date', 'formula' ].includes(
-						item.type
-					)
+		const min = resolvedBound( lo.rule, lo.def, results[ lo.index ] );
+		const max = resolvedBound( hi.rule, hi.def, results[ hi.index ] );
+		if (
+			min?.value !== undefined &&
+			max?.value !== undefined &&
+			isReversed( min.value, max.value )
+		) {
+			results[ hi.index ].parameters[ max.key ] = __(
+				'Maximum must be at least the minimum.',
+				'presswow-forms'
 			);
-			if ( parameter ) {
-				results[ maximum.index ].parameters[ parameter.key ] = __(
-					'Maximum must be at least the minimum.',
-					'presswow-forms'
-				);
-			}
 		}
 	}
 
-	const firstInvalidIndex = results.findIndex(
-		( errors ) =>
-			errors.general ||
-			errors.message ||
-			Object.keys( errors.parameters ).length
-	);
-	const authoredTypes = new Set( source.map( ( rule ) => rule?.type ) );
-	const restoredMandatoryCount = normalizedAll.filter(
-		( rule ) => rule.mandatory && ! authoredTypes.has( rule.type )
-	).length;
-	// Implicit format checks are valid without opening a field inspector.
-	// Count retained authored rules so restoration cannot conceal truncation.
-	const structurallyChanged =
-		normalizedAll.length - restoredMandatoryCount !== source.length;
+	const firstBad = results.findIndex( hasRuleError );
+	let changed = false;
+	if ( firstBad === -1 && src.length <= MAX_VALIDATION_RULES ) {
+		const all = normalizeValidationRules(
+			{ inputType: context.fieldType, validationRules: src },
+			defs
+		);
+		const types = new Set( src.map( ( r ) => r?.type ) );
+		const restored = all.filter(
+			( r ) => r.mandatory && ! types.has( r.type )
+		).length;
+		changed = all.length - restored !== src.length;
+	}
+
 	return {
 		isValid:
-			firstInvalidIndex === -1 &&
-			! structurallyChanged &&
-			source.length <= 20,
-		firstInvalidRuleId:
-			firstInvalidIndex === -1
-				? ''
-				: source[ firstInvalidIndex ]?.id || '',
+			firstBad === -1 && ! changed && src.length <= MAX_VALIDATION_RULES,
+		firstInvalidRuleId: firstBad === -1 ? '' : src[ firstBad ]?.id || '',
 		firstInvalidParameter:
-			firstInvalidIndex === -1
+			firstBad === -1
 				? ''
-				: Object.keys( results[ firstInvalidIndex ].parameters )[ 0 ] ||
-					( results[ firstInvalidIndex ].message ? 'message' : '' ),
+				: Object.keys( results[ firstBad ].parameters )[ 0 ] ||
+					( results[ firstBad ].message ? 'message' : '' ),
 		rules: results,
 	};
 };
 
-const validationBlocks = ( blocks, output = [] ) => {
-	( Array.isArray( blocks ) ? blocks : [] ).forEach( ( block ) => {
-		if ( isFieldBlock( block?.name ) ) {
-			output.push( block );
-		}
-		validationBlocks( block?.innerBlocks, output );
-	} );
-	return output;
-};
-
 export const buildValidationInventory = ( blocks ) => {
-	const descriptors = validationFieldIndex( blocks );
+	const { descriptors, fieldBlocks } = collectValidationFields( blocks );
 	return {
 		descriptors,
-		fields: validationBlocks( blocks ).map( ( block ) => ( {
+		fields: fieldBlocks.map( ( block ) => ( {
 			block,
 			equalsChoices: getEqualsChoicesFromIndex(
 				descriptors,
@@ -492,39 +369,40 @@ export const buildValidationInventory = ( blocks ) => {
 };
 
 export const hasInvalidEditorValidation = ( blocks, definitions ) => {
-	const inventory = buildValidationInventory( blocks );
-	const seenRuleIds = new Set();
-	const duplicateAuthoredId = inventory.fields.some( ( { block } ) =>
-		( block.attributes?.validationRules || [] ).some( ( rule ) => {
+	const { descriptors, fieldBlocks } = collectValidationFields( blocks );
+	const seen = new Set();
+	const defs = definitions || ruleDefs();
+
+	return fieldBlocks.some( ( block ) => {
+		const rules = block.attributes?.validationRules;
+		if ( ! Array.isArray( rules ) || ! rules.length ) {
+			return false;
+		}
+		for ( const rule of rules ) {
 			const id =
 				typeof rule?.id === 'string' ? rule.id.toLowerCase() : '';
-			if ( ! UUID_PATTERN.test( id ) ) {
-				return false;
+			if ( UUID_PATTERN.test( id ) ) {
+				if ( seen.has( id ) ) {
+					return true;
+				}
+				seen.add( id );
 			}
-			if ( seenRuleIds.has( id ) ) {
-				return true;
-			}
-			seenRuleIds.add( id );
-			return false;
-		} )
-	);
-
-	return (
-		duplicateAuthoredId ||
-		inventory.fields.some(
-			( { block, equalsChoices } ) =>
-				! validateValidationRules(
-					block.attributes?.validationRules || [],
-					{
-						fieldType:
-							block.attributes?.inputType ||
-							block.name.replace( 'pwforms/', '' ),
-						descriptors: inventory.descriptors,
-						currentClientId: block.clientId,
-						equalsChoices,
-						definitions,
-					}
-				).isValid
-		)
-	);
+		}
+		const needsEquals = rules.some( ( r ) =>
+			defs?.[ r?.type ]?.editor?.parameters?.some(
+				( p ) => p?.type === 'field'
+			)
+		);
+		return ! validateValidationRules( rules, {
+			fieldType:
+				block.attributes?.inputType ||
+				block.name.replace( 'pwforms/', '' ),
+			descriptors,
+			currentClientId: block.clientId,
+			equalsChoices: needsEquals
+				? getEqualsChoicesFromIndex( descriptors, block.clientId )
+				: [],
+			definitions: defs,
+		} ).isValid;
+	} );
 };

@@ -469,10 +469,6 @@ return array(
 				'type'    => 'string',
 				'default' => '',
 			),
-			'branchingRules'      => array(
-				'type'    => 'array',
-				'default' => array(),
-			),
 		),
 		'providesContext' => array(
 			'pwforms/pageIndex' => 'pageIndex',
@@ -498,7 +494,6 @@ return array(
 			),
 		),
 		'editorStyle'     => 'pwforms-editor',
-		'style'           => 'file:./page.css',
 	),
 	'radio-buttons'       => array(
 		'$schema'     => 'https://schemas.wp.org/trunk/block.json',
@@ -653,39 +648,6 @@ return array(
 			'viewportWidth' => 360,
 			'attributes'    => array(
 				'label' => 'I agree to the terms',
-			),
-		),
-		'editorStyle' => 'pwforms-editor',
-	),
-	'submit-button'       => array(
-		'$schema'     => 'https://schemas.wp.org/trunk/block.json',
-		'apiVersion'  => 3,
-		'name'        => 'pwforms/submit-button',
-		'title'       => 'Submit Button',
-		'description' => 'Form submit button.',
-		'category'    => 'pwforms',
-		'keywords'    => array(
-			'form',
-			'submit',
-			'button',
-		),
-		'textdomain'  => 'presswow-forms',
-		'attributes'  => array(
-			'label' => array(
-				'type'    => 'string',
-				'default' => 'Submit',
-				'role'    => 'content',
-			),
-		),
-		'supports'    => array(
-			'html'     => false,
-			'inserter' => false,
-			'reusable' => false,
-		),
-		'example'     => array(
-			'viewportWidth' => 360,
-			'attributes'    => array(
-				'label' => 'Submit',
 			),
 		),
 		'editorStyle' => 'pwforms-editor',

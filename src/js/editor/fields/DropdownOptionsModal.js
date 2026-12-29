@@ -4,270 +4,282 @@ import {
 	Card,
 	CardBody,
 	CardFooter,
-	Modal,
 	Notice,
 	TextControl,
 } from '@wordpress/components';
 import { useInstanceId } from '@wordpress/compose';
-import { useEffect, useState } from '@wordpress/element';
+import { useEffect, useMemo, useState } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
+import { ScopedModal } from '../compat/ScopedModal';
 import {
 	iconChevronDown as chevronDown,
 	iconChevronUp as chevronUp,
 	iconTrash as trash,
 } from '../icons';
+import { normalizeChoiceOptionValue } from './choice-option-diagnostics';
 import {
-	diagnoseChoiceOptionValues,
-	normalizeChoiceOptionValue,
-} from './choice-option-diagnostics';
+	createGeneratedChoiceOption,
+	findChoiceDefaultOption,
+	getChoiceOptions,
+	moveItem,
+	removeChoiceOptionAt,
+	validateChoiceOptions,
+} from './choice-options-model';
 
 let draftSequence = 0;
-
 const createDraftKey = () => `pwforms-option-${ ++draftSequence }`;
-
-const invalidDropdownOptionTextPattern =
-	/[<>\u0000-\u001f\u007f]|%[a-f0-9]{2}/i;
 
 export const normalizeDropdownOptionValue = normalizeChoiceOptionValue;
 
-const createGeneratedOption = ( options, startingNumber = 1 ) => {
-	const usedValues = new Set(
-		options.map( ( option ) =>
-			normalizeDropdownOptionValue( option.value )
-		)
-	);
-	let optionNumber = startingNumber;
-	while ( usedValues.has( `option-${ optionNumber }` ) ) {
-		optionNumber++;
-	}
-
-	return {
-		label: sprintf(
-			/* translators: %d: Option number. */
-			__( 'Option %d', 'presswow-forms' ),
-			optionNumber
-		),
-		value: `option-${ optionNumber }`,
-		defaultChecked: false,
-	};
+const omitEditorKey = ( option ) => {
+	const next = { ...option };
+	delete next._editorKey;
+	return next;
 };
 
-const getDropdownOptions = ( options ) => {
-	const current = Array.isArray( options ) ? [ ...options ] : [];
-	while ( current.length < 2 ) {
-		current.push( createGeneratedOption( current, current.length + 1 ) );
-	}
-	return current;
-};
-
-const allocateDraftKey = ( options, keyFactory ) => {
-	const usedKeys = new Set(
-		options.map( ( option ) => String( option._editorKey || '' ) )
-	);
-
-	for ( let attempt = 0; attempt < 100; attempt++ ) {
-		const candidate = String( keyFactory() || '' );
-		if ( candidate && ! usedKeys.has( candidate ) ) {
-			return candidate;
+const allocateDraftKey = ( usedKeys, keyFactory ) => {
+	for ( let i = 0; i < 100; i++ ) {
+		const key = String( keyFactory() || '' );
+		if ( key && ! usedKeys.has( key ) ) {
+			usedKeys.add( key );
+			return key;
 		}
 	}
-
-	let fallback = createDraftKey();
-	while ( usedKeys.has( fallback ) ) {
-		fallback = createDraftKey();
-	}
-	return fallback;
+	let key;
+	do {
+		key = createDraftKey();
+	} while ( usedKeys.has( key ) );
+	usedKeys.add( key );
+	return key;
 };
 
-export const getDropdownOptionControlId = ( editorKey, field ) => {
-	const safeKey = String( editorKey || 'option' ).replace(
+export const getDropdownOptionControlId = ( editorKey, field ) =>
+	`pwforms-dropdown-option-${ String( editorKey || 'option' ).replace(
 		/[^A-Za-z0-9_-]/g,
 		'-'
-	);
-	return `pwforms-dropdown-option-${ safeKey }-${ field }`;
+	) }-${ field }`;
+
+export const cloneDropdownOptions = (
+	options,
+	keyFactory = createDraftKey
+) => {
+	const usedKeys = new Set();
+	return getChoiceOptions( options, 2 ).map( ( option ) => ( {
+		...omitEditorKey( option ),
+		_editorKey: allocateDraftKey( usedKeys, keyFactory ),
+	} ) );
 };
 
-export const cloneDropdownOptions = ( options, keyFactory = createDraftKey ) =>
-	getDropdownOptions( options ).reduce( ( draft, option ) => {
-		const nextOption = { ...option };
-		delete nextOption._editorKey;
-		return [
-			...draft,
-			{
-				...nextOption,
-				_editorKey: allocateDraftKey( draft, keyFactory ),
-			},
-		];
-	}, [] );
-
 export const addDropdownOption = ( options, keyFactory = createDraftKey ) => {
-	const generatedOption = createGeneratedOption( options );
-
+	const usedKeys = new Set(
+		options.map( ( o ) => String( o._editorKey || '' ) )
+	);
 	return [
 		...options,
 		{
-			...generatedOption,
-			_editorKey: allocateDraftKey( options, keyFactory ),
+			...createGeneratedChoiceOption( options ),
+			_editorKey: allocateDraftKey( usedKeys, keyFactory ),
 		},
 	];
 };
 
-export const moveDropdownOption = ( options, from, to ) => {
-	if (
-		! Array.isArray( options ) ||
-		! Number.isInteger( from ) ||
-		! Number.isInteger( to ) ||
-		from < 0 ||
-		from >= options.length ||
-		to < 0 ||
-		to >= options.length ||
-		from === to
-	) {
-		return options;
-	}
-
-	const next = [ ...options ];
-	const [ moved ] = next.splice( from, 1 );
-	next.splice( to, 0, moved );
-	return next;
-};
+export const moveDropdownOption = moveItem;
 
 export const removeDropdownOption = ( options, editorKey, minimum = 2 ) => {
-	if ( ! Array.isArray( options ) || options.length <= minimum ) {
+	if ( ! Array.isArray( options ) ) {
 		return options;
 	}
-
-	const index = options.findIndex(
-		( option ) => option._editorKey === editorKey
-	);
-	if ( -1 === index ) {
-		return options;
-	}
-
-	return options.filter( ( option, optionIndex ) => optionIndex !== index );
+	const index = options.findIndex( ( o ) => o._editorKey === editorKey );
+	return index === -1
+		? options
+		: removeChoiceOptionAt( options, index, minimum );
 };
 
-export const getDropdownDefaultKey = ( options, defaultValue ) => {
-	const normalizedDefault = normalizeDropdownOptionValue( defaultValue );
-	return normalizedDefault
-		? options.find(
-				( option ) =>
-					normalizeDropdownOptionValue( option.value ) ===
-					normalizedDefault
-			)?._editorKey || ''
-		: '';
-};
+export const getDropdownDefaultKey = ( options, defaultValue ) =>
+	findChoiceDefaultOption( options, defaultValue )?._editorKey || '';
+
+const draftRowKey = ( draft, index ) =>
+	draft[ index ]?._editorKey || `option-${ index + 1 }`;
 
 export const validateDropdownOptions = ( options ) => {
 	const draft = Array.isArray( options ) ? options : [];
-	const errors = {};
-	const optionCountError =
-		draft.length < 2
-			? __( 'Add at least two options.', 'presswow-forms' )
-			: '';
-
-	draft.forEach( ( option, index ) => {
-		const editorKey = option._editorKey || `option-${ index + 1 }`;
-		const rawLabel = String( option.label ?? '' );
-		const label = normalizeDropdownOptionValue( rawLabel );
-		const rawValue = String( option.value ?? '' );
-		const value = normalizeDropdownOptionValue( rawValue );
-		const rowErrors = {};
-
-		if ( ! label ) {
-			rowErrors.label = __( 'Enter an option label.', 'presswow-forms' );
-		} else if ( invalidDropdownOptionTextPattern.test( rawLabel ) ) {
-			rowErrors.label = __(
-				'Remove angle brackets, control characters, and codes like %20.',
-				'presswow-forms'
-			);
-		}
-		if ( ! value ) {
-			rowErrors.value = __( 'Enter an option value.', 'presswow-forms' );
-		} else if ( invalidDropdownOptionTextPattern.test( rawValue ) ) {
-			rowErrors.value = __(
-				'Remove angle brackets, control characters, and codes like %20.',
-				'presswow-forms'
-			);
-		}
-
-		if ( Object.keys( rowErrors ).length ) {
-			errors[ editorKey ] = rowErrors;
-		}
-	} );
-
-	const duplicateValues = diagnoseChoiceOptionValues( draft );
-	Object.entries( duplicateValues.fields ).forEach(
-		( [ index, fieldErrors ] ) => {
-			const editorKey = draft[ Number( index ) ]?._editorKey;
-			if ( editorKey && fieldErrors.value ) {
-				errors[ editorKey ] = {
-					...( errors[ editorKey ] || {} ),
-					value: fieldErrors.value,
-				};
-			}
-		}
+	const { diagnostics, optionCountError, isValid } = validateChoiceOptions(
+		draft,
+		2
 	);
+	const errors = {};
+	Object.entries( diagnostics.fields ).forEach( ( [ i, fieldErrors ] ) => {
+		errors[ draftRowKey( draft, Number( i ) ) ] = fieldErrors;
+	} );
 
 	let firstInvalidControlId = optionCountError
 		? 'pwforms-dropdown-options-add'
 		: '';
-	if ( ! firstInvalidControlId ) {
-		for ( const option of draft ) {
-			const rowErrors = errors[ option._editorKey ];
-			if ( rowErrors?.label ) {
-				firstInvalidControlId = getDropdownOptionControlId(
-					option._editorKey,
-					'label'
-				);
-				break;
-			}
-			if ( rowErrors?.value ) {
-				firstInvalidControlId = getDropdownOptionControlId(
-					option._editorKey,
-					'value'
-				);
-				break;
-			}
-		}
+	if ( ! firstInvalidControlId && diagnostics.firstInvalidIndex >= 0 ) {
+		firstInvalidControlId = getDropdownOptionControlId(
+			draftRowKey( draft, diagnostics.firstInvalidIndex ),
+			diagnostics.firstInvalidField
+		);
 	}
-
-	return {
-		errors,
-		firstInvalidControlId,
-		isValid: ! optionCountError && 0 === Object.keys( errors ).length,
-		optionCountError,
-	};
+	return { errors, firstInvalidControlId, isValid, optionCountError };
 };
 
 export const commitDropdownDraft = ( options, defaultKey ) => ( {
-	options: options.map( ( option ) => {
-		const committedOption = { ...option };
-		delete committedOption._editorKey;
-		committedOption.label = normalizeDropdownOptionValue(
-			committedOption.label
-		);
-		committedOption.value = normalizeDropdownOptionValue(
-			committedOption.value
-		);
-		return committedOption;
-	} ),
+	options: options.map( ( option ) => ( {
+		...omitEditorKey( option ),
+		label: normalizeDropdownOptionValue( option.label ),
+		value: normalizeDropdownOptionValue( option.value ),
+	} ) ),
 	defaultValue: normalizeDropdownOptionValue(
-		options.find( ( option ) => option._editorKey === defaultKey )?.value
+		options.find( ( o ) => o._editorKey === defaultKey )?.value
 	),
 } );
 
-const revealFocusedOptionControl = ( event ) => {
+const revealFocused = ( event ) => {
 	if (
 		event.target !== event.currentTarget &&
-		'function' === typeof event.target.scrollIntoView
+		typeof event.target.scrollIntoView === 'function'
 	) {
-		event.target.scrollIntoView( {
-			block: 'nearest',
-			inline: 'nearest',
-		} );
+		event.target.scrollIntoView( { block: 'nearest', inline: 'nearest' } );
 	}
 };
+
+const TEXT_COLUMNS = [
+	[ 'label', __( 'Label', 'presswow-forms' ) ],
+	[ 'value', __( 'Value', 'presswow-forms' ) ],
+];
+
+const HEADER_COLUMNS = [
+	...TEXT_COLUMNS,
+	[ 'order', __( 'Order', 'presswow-forms' ) ],
+	[ 'remove', __( 'Remove', 'presswow-forms' ) ],
+];
+
+const DropdownOptionRow = ( {
+	option,
+	index,
+	count,
+	errors,
+	onUpdate,
+	onMove,
+	onRemove,
+} ) => {
+	const num = index + 1;
+	const key = option._editorKey;
+	return (
+		<tr
+			className="pwforms-dropdown-options-modal__row"
+			data-pwforms-option-index={ index }
+		>
+			{ TEXT_COLUMNS.map( ( [ field, label ] ) => (
+				<td
+					key={ field }
+					className={ `pwforms-dropdown-options-modal__${ field }` }
+				>
+					<TextControl
+						id={ getDropdownOptionControlId( key, field ) }
+						aria-invalid={ !! errors?.[ field ] }
+						label={ label }
+						hideLabelFromVision
+						value={ option[ field ] ?? '' }
+						onChange={ ( val ) => onUpdate( key, field, val ) }
+						help={ errors?.[ field ] }
+					/>
+				</td>
+			) ) }
+			<td className="pwforms-dropdown-options-modal__order">
+				<div className="pwforms-dropdown-options-modal__order-actions">
+					<Button
+						icon={ chevronUp }
+						label={ sprintf(
+							/* translators: %d: Option position. */
+							__( 'Move option %d up', 'presswow-forms' ),
+							num
+						) }
+						disabled={ index === 0 }
+						onClick={ () => onMove( index, index - 1 ) }
+						__next40pxDefaultSize
+					/>
+					<Button
+						icon={ chevronDown }
+						label={ sprintf(
+							/* translators: %d: Option position. */
+							__( 'Move option %d down', 'presswow-forms' ),
+							num
+						) }
+						disabled={ index === count - 1 }
+						onClick={ () => onMove( index, index + 1 ) }
+						__next40pxDefaultSize
+					/>
+				</div>
+			</td>
+			<td className="pwforms-dropdown-options-modal__remove">
+				<Button
+					icon={ trash }
+					label={ sprintf(
+						/* translators: %d: Option position. */
+						__( 'Remove option %d', 'presswow-forms' ),
+						num
+					) }
+					disabled={ count <= 2 }
+					isDestructive
+					onClick={ () => onRemove( option, index ) }
+					__next40pxDefaultSize
+				/>
+			</td>
+		</tr>
+	);
+};
+
+const DropdownOptionsTable = ( { legendId, draft, errors, handlers } ) => (
+	<Card className="pwforms-dropdown-options-modal__table">
+		<CardBody>
+			<fieldset className="pwforms-dropdown-options-modal__fieldset">
+				<legend
+					id={ legendId }
+					className="pwforms-dropdown-options-modal__legend"
+				>
+					{ __( 'Dropdown options', 'presswow-forms' ) }
+				</legend>
+				<div
+					className="pwforms-dropdown-options-modal__table-scroll"
+					role="region"
+					aria-labelledby={ legendId }
+					onFocusCapture={ revealFocused }
+					tabIndex={ 0 }
+				>
+					<table>
+						<thead>
+							<tr className="pwforms-dropdown-options-modal__header">
+								{ HEADER_COLUMNS.map( ( [ key, heading ] ) => (
+									<th
+										key={ key }
+										className={ `pwforms-dropdown-options-modal__${ key }` }
+										scope="col"
+									>
+										{ heading }
+									</th>
+								) ) }
+							</tr>
+						</thead>
+						<tbody>
+							{ draft.map( ( option, index ) => (
+								<DropdownOptionRow
+									key={ option._editorKey }
+									option={ option }
+									index={ index }
+									count={ draft.length }
+									errors={ errors[ option._editorKey ] }
+									{ ...handlers }
+								/>
+							) ) }
+						</tbody>
+					</table>
+				</div>
+			</fieldset>
+		</CardBody>
+	</Card>
+);
 
 export const DropdownOptionsModal = ( {
 	options,
@@ -281,38 +293,31 @@ export const DropdownOptionsModal = ( {
 	const [ defaultKey, setDefaultKey ] = useState( () =>
 		getDropdownDefaultKey( draft, defaultValue )
 	);
-	const validation = validateDropdownOptions( draft );
-	const [ focusRequest, setFocusRequest ] = useState( {
-		controlId: '',
-		sequence: 0,
-	} );
-	const defaultGroupName = useInstanceId(
+	const [ focusId, setFocusId ] = useState( null );
+	const validation = useMemo(
+		() => validateDropdownOptions( draft ),
+		[ draft ]
+	);
+	const legendId = `${ useInstanceId(
 		DropdownOptionsModal,
 		'pwforms-dropdown-options-default'
-	);
-	const tableLegendId = `${ defaultGroupName }-legend`;
+	) }-legend`;
 
 	useEffect( () => {
-		if ( ! focusRequest.controlId ) {
-			return;
+		if ( focusId?.id ) {
+			document.getElementById( focusId.id )?.focus();
 		}
-		document.getElementById( focusRequest.controlId )?.focus();
-	}, [ focusRequest ] );
+	}, [ focusId ] );
 
-	const updateOption = ( editorKey, field, value ) => {
-		setDraft( ( current ) =>
-			current.map( ( option ) =>
-				option._editorKey === editorKey
-					? { ...option, [ field ]: value }
-					: option
+	const onUpdate = ( editorKey, field, value ) =>
+		setDraft( ( cur ) =>
+			cur.map( ( o ) =>
+				o._editorKey === editorKey ? { ...o, [ field ]: value } : o
 			)
 		);
-	};
 
-	const moveOption = ( index, nextIndex ) => {
-		setDraft( ( current ) =>
-			moveDropdownOption( current, index, nextIndex )
-		);
+	const onMove = ( index, nextIndex ) => {
+		setDraft( ( cur ) => moveDropdownOption( cur, index, nextIndex ) );
 		speak(
 			sprintf(
 				/* translators: 1: Previous option position, 2: New option position. */
@@ -324,22 +329,17 @@ export const DropdownOptionsModal = ( {
 		);
 	};
 
-	const removeOption = ( option, index ) => {
+	const onRemove = ( option, index ) => {
 		const nextDraft = removeDropdownOption( draft, option._editorKey );
-		const nextIndex = Math.min( index, nextDraft.length - 1 );
-		const nextOption = nextDraft[ nextIndex ];
+		const next = nextDraft[ Math.min( index, nextDraft.length - 1 ) ];
 		setDraft( nextDraft );
 		if ( defaultKey === option._editorKey ) {
 			setDefaultKey( '' );
 		}
-		if ( nextOption ) {
-			setFocusRequest( ( current ) => ( {
-				controlId: getDropdownOptionControlId(
-					nextOption._editorKey,
-					'label'
-				),
-				sequence: current.sequence + 1,
-			} ) );
+		if ( next ) {
+			setFocusId( {
+				id: getDropdownOptionControlId( next._editorKey, 'label' ),
+			} );
 		}
 		speak(
 			sprintf(
@@ -352,19 +352,15 @@ export const DropdownOptionsModal = ( {
 	};
 
 	const applyDraft = () => {
-		const nextValidation = validateDropdownOptions( draft );
-		if ( ! nextValidation.isValid ) {
-			setFocusRequest( ( current ) => ( {
-				controlId: nextValidation.firstInvalidControlId,
-				sequence: current.sequence + 1,
-			} ) );
+		if ( ! validation.isValid ) {
+			setFocusId( { id: validation.firstInvalidControlId } );
 			return;
 		}
 		onApply( commitDropdownDraft( draft, defaultKey ) );
 	};
 
 	return (
-		<Modal
+		<ScopedModal
 			title={ __( 'Dropdown options', 'presswow-forms' ) }
 			className="preferences-modal pwforms-preferences-modal pwforms-dropdown-options-modal"
 			onRequestClose={ onCancel }
@@ -392,263 +388,19 @@ export const DropdownOptionsModal = ( {
 						</Notice>
 					) }
 
-					<Card className="pwforms-dropdown-options-modal__table">
-						<CardBody>
-							<fieldset className="pwforms-dropdown-options-modal__fieldset">
-								<legend
-									id={ tableLegendId }
-									className="pwforms-dropdown-options-modal__legend"
-								>
-									{ __(
-										'Dropdown options',
-										'presswow-forms'
-									) }
-								</legend>
-								<div
-									className="pwforms-dropdown-options-modal__table-scroll"
-									role="region"
-									aria-labelledby={ tableLegendId }
-									onFocusCapture={
-										revealFocusedOptionControl
-									}
-									tabIndex={ 0 }
-								>
-									<table>
-										<thead>
-											<tr className="pwforms-dropdown-options-modal__header">
-												<th
-													className="pwforms-dropdown-options-modal__label"
-													scope="col"
-												>
-													{ __(
-														'Label',
-														'presswow-forms'
-													) }
-												</th>
-												<th
-													className="pwforms-dropdown-options-modal__value"
-													scope="col"
-												>
-													{ __(
-														'Value',
-														'presswow-forms'
-													) }
-												</th>
-												<th
-													className="pwforms-dropdown-options-modal__order"
-													scope="col"
-												>
-													{ __(
-														'Order',
-														'presswow-forms'
-													) }
-												</th>
-												<th
-													className="pwforms-dropdown-options-modal__remove"
-													scope="col"
-												>
-													{ __(
-														'Remove',
-														'presswow-forms'
-													) }
-												</th>
-											</tr>
-										</thead>
-										<tbody>
-											{ draft.map( ( option, index ) => {
-												const optionNumber = index + 1;
-												const labelId =
-													getDropdownOptionControlId(
-														option._editorKey,
-														'label'
-													);
-												const valueId =
-													getDropdownOptionControlId(
-														option._editorKey,
-														'value'
-													);
-												return (
-													<tr
-														className="pwforms-dropdown-options-modal__row"
-														data-pwforms-option-index={
-															index
-														}
-														key={
-															option._editorKey
-														}
-													>
-														<td className="pwforms-dropdown-options-modal__label">
-															<TextControl
-																id={ labelId }
-																aria-invalid={
-																	!! validation
-																		.errors[
-																		option
-																			._editorKey
-																	]?.label
-																}
-																label={ __(
-																	'Label',
-																	'presswow-forms'
-																) }
-																hideLabelFromVision
-																value={
-																	option.label ??
-																	''
-																}
-																onChange={ (
-																	value
-																) =>
-																	updateOption(
-																		option._editorKey,
-																		'label',
-																		value
-																	)
-																}
-																help={
-																	validation
-																		.errors[
-																		option
-																			._editorKey
-																	]?.label
-																}
-															/>
-														</td>
-														<td className="pwforms-dropdown-options-modal__value">
-															<TextControl
-																id={ valueId }
-																aria-invalid={
-																	!! validation
-																		.errors[
-																		option
-																			._editorKey
-																	]?.value
-																}
-																label={ __(
-																	'Value',
-																	'presswow-forms'
-																) }
-																hideLabelFromVision
-																value={
-																	option.value ??
-																	''
-																}
-																onChange={ (
-																	value
-																) =>
-																	updateOption(
-																		option._editorKey,
-																		'value',
-																		value
-																	)
-																}
-																help={
-																	validation
-																		.errors[
-																		option
-																			._editorKey
-																	]?.value
-																}
-															/>
-														</td>
-														<td className="pwforms-dropdown-options-modal__order">
-															<div className="pwforms-dropdown-options-modal__order-actions">
-																<Button
-																	icon={
-																		chevronUp
-																	}
-																	label={ sprintf(
-																		/* translators: %d: Option position. */
-																		__(
-																			'Move option %d up',
-																			'presswow-forms'
-																		),
-																		optionNumber
-																	) }
-																	disabled={
-																		0 ===
-																		index
-																	}
-																	onClick={ () =>
-																		moveOption(
-																			index,
-																			index -
-																				1
-																		)
-																	}
-																	__next40pxDefaultSize
-																/>
-																<Button
-																	icon={
-																		chevronDown
-																	}
-																	label={ sprintf(
-																		/* translators: %d: Option position. */
-																		__(
-																			'Move option %d down',
-																			'presswow-forms'
-																		),
-																		optionNumber
-																	) }
-																	disabled={
-																		index ===
-																		draft.length -
-																			1
-																	}
-																	onClick={ () =>
-																		moveOption(
-																			index,
-																			index +
-																				1
-																		)
-																	}
-																	__next40pxDefaultSize
-																/>
-															</div>
-														</td>
-														<td className="pwforms-dropdown-options-modal__remove">
-															<Button
-																icon={ trash }
-																label={ sprintf(
-																	/* translators: %d: Option position. */
-																	__(
-																		'Remove option %d',
-																		'presswow-forms'
-																	),
-																	optionNumber
-																) }
-																disabled={
-																	draft.length <=
-																	2
-																}
-																isDestructive
-																onClick={ () =>
-																	removeOption(
-																		option,
-																		index
-																	)
-																}
-																__next40pxDefaultSize
-															/>
-														</td>
-													</tr>
-												);
-											} ) }
-										</tbody>
-									</table>
-								</div>
-							</fieldset>
-						</CardBody>
-					</Card>
+					<DropdownOptionsTable
+						legendId={ legendId }
+						draft={ draft }
+						errors={ validation.errors }
+						handlers={ { onUpdate, onMove, onRemove } }
+					/>
 
 					<Button
 						id="pwforms-dropdown-options-add"
 						className="pwforms-dropdown-options-modal__add"
 						variant="secondary"
 						onClick={ () =>
-							setDraft( ( current ) =>
-								addDropdownOption( current )
-							)
+							setDraft( ( cur ) => addDropdownOption( cur ) )
 						}
 						__next40pxDefaultSize
 					>
@@ -669,6 +421,6 @@ export const DropdownOptionsModal = ( {
 					</Button>
 				</CardFooter>
 			</div>
-		</Modal>
+		</ScopedModal>
 	);
 };

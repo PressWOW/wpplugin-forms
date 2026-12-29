@@ -1,2026 +1,1020 @@
 /**
  * Restricted formula parser, evaluator, inspector, and template resolver.
  *
- * Formula values are inert scalar data. This module never evaluates source as
- * JavaScript or reads properties from supplied values.
+ * Formula values are inert scalar data; never evaluates source as JS.
  *
  * @package
  */
 
-import { foldFormulaIdentifier } from './formula-variables';
+import { foldFormulaIdentifier, foldFormulaText } from './formula-variables';
+import {
+	createTemplateResolver,
+	TEMPLATE_LIMITS,
+	templateSegments,
+} from './template-resolver';
 
-const LIMITS = Object.freeze( {
-	expressionLength: 4096,
-	templateLength: 20000,
-	tokens: 512,
-	nestingDepth: 32,
-	argumentsPerCall: 50,
-	templateSegments: 100,
-	outputLength: 100000,
-	roundPrecisionMin: -12,
-	roundPrecisionMax: 12,
+export { templateSegments };
+
+const EXPR_MAX = 4096;
+const TOKENS_MAX = 512;
+const DEPTH_MAX = 32;
+const ARGS_MAX = 50;
+const OUTPUT_MAX = TEMPLATE_LIMITS.outputLength;
+const CACHE_MAX = 512;
+const EMPTY_OBJ = Object.freeze( {} );
+const END_TOK = Object.freeze( { t: 'end', v: null } );
+const S_TRUE = Object.freeze( { t: 'boolean', v: true } );
+const S_FALSE = Object.freeze( { t: 'boolean', v: false } );
+const S_EMPTY = Object.freeze( { t: 'string', v: '' } );
+const S_INVALID = Object.freeze( { t: 'invalid', v: null } );
+const varRes = ( found, key = null, value = null, error = null ) => ( {
+	found,
+	key,
+	value,
+	error,
 } );
+const UNKNOWN_VAR = Object.freeze(
+	varRes( false, null, null, 'formula_unknown_variable' )
+);
+const EMPTY_RESOLVER = Object.freeze( { resolve: () => UNKNOWN_VAR } );
 
-const FUNCTIONS = new Map( [
-	[ 'max', { min: 1, max: LIMITS.argumentsPerCall } ],
-	[ 'min', { min: 1, max: LIMITS.argumentsPerCall } ],
-	[ 'round', { min: 1, max: 2 } ],
-	[ 'floor', { min: 1, max: 1 } ],
-	[ 'ceil', { min: 1, max: 1 } ],
-	[ 'avg', { min: 1, max: LIMITS.argumentsPerCall } ],
-	[ 'sum', { min: 1, max: LIMITS.argumentsPerCall } ],
-	[ 'abs', { min: 1, max: 1 } ],
-	[ 'tolower', { min: 1, max: 1 } ],
-	[ 'toupper', { min: 1, max: 1 } ],
-	[ 'if', { min: 3, max: 3 } ],
-	[ 'contains', { min: 2, max: 2 } ],
-	[ 'notcontains', { min: 2, max: 2 } ],
-	[ 'isempty', { min: 1, max: 1 } ],
-	[ 'isnotempty', { min: 1, max: 1 } ],
-	[ 'startswith', { min: 2, max: 2 } ],
-	[ 'endswith', { min: 2, max: 2 } ],
-	[ 'length', { min: 1, max: 1 } ],
-	[ 'equals', { min: 3, max: 3 } ],
-	[ 'isemail', { min: 1, max: 1 } ],
-	[ 'isphone', { min: 1, max: 1 } ],
-	[ 'isurl', { min: 1, max: 1 } ],
-	[ 'isinteger', { min: 1, max: 1 } ],
-	[ 'isdate', { min: 1, max: 1 } ],
-	[ 'istime', { min: 1, max: 1 } ],
-	[ 'isdecimal', { min: 1, max: 1 } ],
-	[ 'iswordpressusername', { min: 1, max: 1 } ],
-	[ 'comparedates', { min: 2, max: 2 } ],
-	[ 'comparetimes', { min: 2, max: 2 } ],
-	[ 'today', { min: 0, max: 0 } ],
-	[ 'now', { min: 0, max: 0 } ],
-	[ 'adddays', { min: 2, max: 2 } ],
-	[ 'addweeks', { min: 2, max: 2 } ],
-	[ 'addmonths', { min: 2, max: 2 } ],
-	[ 'addyears', { min: 2, max: 2 } ],
-	[ 'addminutes', { min: 2, max: 2 } ],
-	[ 'addhours', { min: 2, max: 2 } ],
-] );
-
-const PARSE_CACHE_LIMIT = 512;
-
-const INFIX = new Map( [
-	[ '||', { precedence: 1, type: 'logical' } ],
-	[ '&&', { precedence: 5, type: 'logical' } ],
-	[ '==', { precedence: 10, type: 'comparison' } ],
-	[ '!=', { precedence: 10, type: 'comparison' } ],
-	[ '<', { precedence: 10, type: 'comparison' } ],
-	[ '<=', { precedence: 10, type: 'comparison' } ],
-	[ '>', { precedence: 10, type: 'comparison' } ],
-	[ '>=', { precedence: 10, type: 'comparison' } ],
-	[ '+', { precedence: 20, type: 'binary' } ],
-	[ '-', { precedence: 20, type: 'binary' } ],
-	[ '*', { precedence: 30, type: 'binary' } ],
-	[ '/', { precedence: 30, type: 'binary' } ],
-] );
-
-class FormulaError extends Error {
-	constructor( code ) {
-		super( code );
-		this.code = code;
+const INFIX = Object.create( null );
+for ( const [ p, kind, ops ] of [
+	[ 1, 'logical', '||' ],
+	[ 5, 'logical', '&&' ],
+	[ 10, 'comparison', '== != < <= > >=' ],
+	[ 20, 'binary', '+ -' ],
+	[ 30, 'binary', '* /' ],
+] ) {
+	for ( const op of ops.split( ' ' ) ) {
+		INFIX[ op ] = [ p, kind ];
 	}
 }
+const MONTH_DAYS = [ 0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 ];
+const TOK_TAG = [ '', '', '', '', 'num', 'id', 'op' ];
 
-const lengthOf = ( value ) => Array.from( value ).length;
+const INVALID_CHAR_RE =
+	/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const HIGH_SURR_RE = /[\ud800-\udbff]/;
+const SURR_PAIR_RE = /[\ud800-\udbff][\udc00-\udfff]/g;
+const TOKEN_RE =
+	/\s+|%([^%]+)%|'((?:[^'\\]+|\\['\\])*)'|"((?:[^"\\]+|\\["\\])*)"|(\d+(?:\.\d*)?|\.\d+)|([\p{L}_][\p{L}\p{N}_]*)|(==|!=|<=|>=|&&|\|\||[+\-*/<>!])|([(),])/uy;
+const ESC_RE = /\\(['"\\])/g;
+const NUMERIC_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u;
+const SCI_RE = /^(\d+)(?:\.(\d*))?e([+-]?\d+)$/;
+const CANON_INT_RE = /^(?:0|-?[1-9]\d{0,14})$/u;
+const CANON_DEC_RE = /^(?:0|-?[1-9]\d*(?:\.\d*[1-9])?|0\.\d*[1-9])$/u;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u;
+const WP_USER_RE = /^[A-Za-z0-9_.@-]+(?: [A-Za-z0-9_.@-]+)*$/;
+const SCHEME_RE = /^([a-z][a-z0-9+.-]*):/iu;
+const HTTP_RE = /^https?:\/\//iu;
+const AUTH_RE = /^https?:\/\/([^/?#]*)/iu;
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const DIGITS_RE = /^\d+$/;
+const IPV4_CHARS_RE = /^[0-9.]+$/;
+const IPV4_RE =
+	/^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const HOSTNAME_RE =
+	/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const OFFSET_RE = /^([+-])((?:[01]\d|2[0-3])):([0-5]\d)$/;
+const ISO_TS_RE =
+	/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
-const validSource = ( source, limit ) => {
-	if ( typeof source !== 'string' ) {
-		throw new FormulaError( 'formula_invalid_source' );
-	}
-	for ( let index = 0; index < source.length; index += 1 ) {
-		const code = source.charCodeAt( index );
-		const supportedWhitespace = [ 0x09, 0x0a, 0x0d ].includes( code );
-		if (
-			( code <= 0x1f && ! supportedWhitespace ) ||
-			( code >= 0x7f && code <= 0x9f ) ||
-			( code >= 0xd800 &&
-				code <= 0xdbff &&
-				( index + 1 >= source.length ||
-					source.charCodeAt( index + 1 ) < 0xdc00 ||
-					source.charCodeAt( index + 1 ) > 0xdfff ) ) ||
-			( code >= 0xdc00 &&
-				code <= 0xdfff &&
-				( index === 0 ||
-					source.charCodeAt( index - 1 ) < 0xd800 ||
-					source.charCodeAt( index - 1 ) > 0xdbff ) )
-		) {
-			throw new FormulaError( 'formula_invalid_source' );
-		}
-	}
-	if ( lengthOf( source ) > limit ) {
-		throw new FormulaError( 'formula_source_too_long' );
-	}
-	return source;
-};
-
-const unique = ( values ) => {
-	const seen = new Set();
-	return values.filter( ( value ) => {
-		if ( seen.has( value ) ) {
-			return false;
-		}
-		seen.add( value );
-		return true;
-	} );
-};
-
-const tokenize = ( source ) => {
-	const tokens = [];
-	const dependencies = [];
-	let position = 0;
-	const add = ( type, value = null ) => {
-		tokens.push( { type, value } );
-		if ( tokens.length > LIMITS.tokens ) {
-			throw new FormulaError( 'formula_too_many_tokens' );
-		}
-	};
-
-	try {
-		while ( position < source.length ) {
-			const character = source[ position ];
-			if ( /\s/u.test( character ) ) {
-				position += 1;
-				continue;
-			}
-
-			if ( character === '%' ) {
-				const end = source.indexOf( '%', position + 1 );
-				if ( end === -1 ) {
-					throw new FormulaError( 'formula_syntax_error' );
-				}
-				const identifier = source.slice( position + 1, end ).trim();
-				if ( ! identifier ) {
-					throw new FormulaError( 'formula_syntax_error' );
-				}
-				dependencies.push( identifier );
-				add( 'variable', identifier );
-				position = end + 1;
-				continue;
-			}
-
-			if ( character === "'" || character === '"' ) {
-				const quote = character;
-				let value = '';
-				let closed = false;
-				position += 1;
-				while ( position < source.length ) {
-					const current = source[ position ];
-					if ( current === quote ) {
-						closed = true;
-						position += 1;
-						break;
-					}
-					if ( current === '\\' ) {
-						const escaped = source[ position + 1 ];
-						if ( escaped !== quote && escaped !== '\\' ) {
-							throw new FormulaError( 'formula_syntax_error' );
-						}
-						value += escaped;
-						position += 2;
-						continue;
-					}
-					value += current;
-					position += 1;
-				}
-				if ( ! closed ) {
-					throw new FormulaError( 'formula_syntax_error' );
-				}
-				add( 'string', value );
-				continue;
-			}
-
-			const number = source
-				.slice( position )
-				.match( /^(?:\d+(?:\.\d*)?|\.\d+)/u );
-			if ( number ) {
-				add( 'number', number[ 0 ] );
-				position += number[ 0 ].length;
-				continue;
-			}
-
-			const identifier = source
-				.slice( position )
-				.match( /^[\p{L}_][\p{L}\p{N}_]*/u );
-			if ( identifier ) {
-				add( 'identifier', identifier[ 0 ] );
-				position += identifier[ 0 ].length;
-				continue;
-			}
-
-			const pair = source.slice( position, position + 2 );
-			if ( [ '==', '!=', '<=', '>=', '&&', '||' ].includes( pair ) ) {
-				add( 'operator', pair );
-				position += 2;
-				continue;
-			}
-			if ( [ '+', '-', '*', '/', '<', '>', '!' ].includes( character ) ) {
-				add( 'operator', character );
-				position += 1;
-				continue;
-			}
-			if ( character === '(' ) {
-				add( 'leftParen' );
-				position += 1;
-				continue;
-			}
-			if ( character === ')' ) {
-				add( 'rightParen' );
-				position += 1;
-				continue;
-			}
-			if ( character === ',' ) {
-				add( 'comma' );
-				position += 1;
-				continue;
-			}
-			throw new FormulaError( 'formula_syntax_error' );
-		}
-	} catch ( error ) {
-		if ( error instanceof FormulaError ) {
-			error.dependencies = unique( dependencies );
-		}
-		throw error;
-	}
-
-	return { tokens, dependencies: unique( dependencies ) };
-};
-
-class Parser {
-	constructor( tokens ) {
-		this.tokens = tokens;
-		this.position = 0;
-	}
-
-	current() {
-		return this.tokens[ this.position ] || { type: 'end', value: null };
-	}
-
-	take() {
-		const token = this.current();
-		this.position += 1;
-		return token;
-	}
-
-	expect( type ) {
-		if ( this.current().type !== type ) {
-			throw new FormulaError( 'formula_syntax_error' );
-		}
-		return this.take();
-	}
-
-	parse() {
-		if ( this.tokens.length === 0 ) {
-			throw new FormulaError( 'formula_syntax_error' );
-		}
-		const ast = this.expression( 0, 0 );
-		if ( this.current().type !== 'end' ) {
-			throw new FormulaError( 'formula_syntax_error' );
-		}
-		return ast;
-	}
-
-	expression( minimumPrecedence, depth ) {
-		if ( depth > LIMITS.nestingDepth ) {
-			throw new FormulaError( 'formula_nesting_too_deep' );
-		}
-		let left = this.prefix( depth );
-		while ( this.current().type === 'operator' ) {
-			const definition = INFIX.get( this.current().value );
-			if ( ! definition || definition.precedence < minimumPrecedence ) {
-				break;
-			}
-			const operator = this.take().value;
-			const right = this.expression( definition.precedence + 1, depth );
-			left = {
-				type: definition.type,
-				operator,
-				left,
-				right,
-			};
-		}
-		return left;
-	}
-
-	prefix( depth ) {
-		const token = this.take();
-		if ( token.type === 'number' ) {
-			return {
-				type: 'literal',
-				value: Number( token.value ),
-				literalType: 'number',
-			};
-		}
-		if ( token.type === 'string' ) {
-			return {
-				type: 'literal',
-				value: token.value,
-				literalType: 'string',
-			};
-		}
-		if ( token.type === 'variable' ) {
-			return { type: 'variable', identifier: token.value };
-		}
-		if (
-			token.type === 'operator' &&
-			[ '+', '-', '!' ].includes( token.value )
-		) {
-			return {
-				type: 'unary',
-				operator: token.value,
-				argument: this.expression( 40, depth + 1 ),
-			};
-		}
-		if ( token.type === 'leftParen' ) {
-			const expression = this.expression( 0, depth + 1 );
-			this.expect( 'rightParen' );
-			return expression;
-		}
-		if ( token.type === 'identifier' ) {
-			const normalized = token.value.toLowerCase();
-			if ( normalized === 'true' || normalized === 'false' ) {
-				return {
-					type: 'literal',
-					value: normalized === 'true',
-					literalType: 'boolean',
-				};
-			}
-			if ( this.current().type !== 'leftParen' ) {
-				throw new FormulaError( 'formula_syntax_error' );
-			}
-			this.take();
-			const args = [];
-			if ( this.current().type !== 'rightParen' ) {
-				do {
-					args.push( this.expression( 0, depth + 1 ) );
-					if ( args.length > LIMITS.argumentsPerCall ) {
-						throw new FormulaError( 'formula_too_many_arguments' );
-					}
-					if ( this.current().type !== 'comma' ) {
-						break;
-					}
-					this.take();
-				} while ( true );
-			}
-			this.expect( 'rightParen' );
-			return { type: 'call', name: normalized, arguments: args };
-		}
-		throw new FormulaError( 'formula_syntax_error' );
-	}
-}
-
-const walkCalls = ( node, callback ) => {
-	if ( node.type === 'call' ) {
-		callback( node );
-		node.arguments.forEach( ( argument ) =>
-			walkCalls( argument, callback )
-		);
-		return;
-	}
-	if ( node.type === 'unary' ) {
-		walkCalls( node.argument, callback );
-		return;
-	}
-	if (
-		node.type === 'binary' ||
-		node.type === 'comparison' ||
-		node.type === 'logical'
-	) {
-		walkCalls( node.left, callback );
-		walkCalls( node.right, callback );
+const ferr = ( code, dependencies ) =>
+	Object.assign( new Error( code ), { formula: true, code, dependencies } );
+const need = ( ok, code = 'formula_invalid_type', deps ) => {
+	if ( ! ok ) {
+		throw ferr( code, deps );
 	}
 };
-
-const validateCalls = ( node, capabilities = {} ) => {
-	walkCalls( node, ( call ) => {
-		if (
-			! FUNCTIONS.has( call.name ) ||
-			( [ 'today', 'now' ].includes( call.name ) &&
-				capabilities.temporal !== true )
-		) {
-			throw new FormulaError( 'formula_unknown_function' );
-		}
-	} );
-	walkCalls( node, ( call ) => {
-		const definition = FUNCTIONS.get( call.name );
-		if (
-			call.arguments.length < definition.min ||
-			call.arguments.length > definition.max
-		) {
-			throw new FormulaError( 'formula_invalid_arity' );
-		}
-	} );
-};
-
-const normalizedCapabilityKey = ( capabilities ) =>
-	JSON.stringify(
-		capabilities && typeof capabilities === 'object'
-			? Object.keys( capabilities )
-					.filter( ( key ) => capabilities[ key ] === true )
-					.sort()
-			: []
-	);
-
-const deepFreeze = ( value ) => {
-	if ( ! value || typeof value !== 'object' || Object.isFrozen( value ) ) {
-		return value;
-	}
-	Object.values( value ).forEach( deepFreeze );
-	return Object.freeze( value );
-};
-
-const cacheParseResult = ( cache, key, result ) => {
-	const immutable = deepFreeze( result );
-	if ( cache === null || key === null ) {
-		return immutable;
-	}
-	if ( cache.size >= PARSE_CACHE_LIMIT ) {
-		cache.delete( cache.keys().next().value );
-	}
-	cache.set( key, immutable );
-	return immutable;
-};
-
-const parseResult = ( source, capabilities = {}, cache = null ) => {
-	const cacheKey =
-		typeof source === 'string'
-			? `${ normalizedCapabilityKey( capabilities ) }\u0000${ source }`
-			: null;
-	if ( cache !== null && cacheKey !== null && cache.has( cacheKey ) ) {
-		return cache.get( cacheKey );
-	}
-
-	let dependencies = [];
-	try {
-		validSource( source, LIMITS.expressionLength );
-		const tokenized = tokenize( source );
-		dependencies = tokenized.dependencies;
-		const ast = new Parser( tokenized.tokens ).parse();
-		validateCalls( ast, capabilities );
-		return cacheParseResult( cache, cacheKey, {
-			success: true,
-			ast,
-			error: null,
-			dependencies,
-		} );
-	} catch ( error ) {
-		if ( error instanceof FormulaError && error.dependencies ) {
-			dependencies = error.dependencies;
-		}
-		return cacheParseResult( cache, cacheKey, {
-			success: false,
-			ast: null,
-			error:
-				error instanceof FormulaError
-					? error.code
-					: 'formula_syntax_error',
-			dependencies,
-		} );
-	}
-};
-
-/**
- * Parse formula source into the closed abstract syntax tree.
- *
- * @param {unknown} source       Formula source.
- * @param {Object}  capabilities Explicit formula capabilities.
- * @return {{success: boolean, ast: Object|null, error: string|null, dependencies: string[]}} Parse result.
- */
-export const parseFormula = ( source, capabilities = {} ) =>
-	parseResult( source, capabilities );
-
-/**
- * Inspect syntax and dependencies without evaluating values.
- *
- * @param {unknown}  source       Formula source.
- * @param {Object}   capabilities Explicit formula capabilities.
- * @param {Map|null} cache        Controller-owned parse cache.
- * @return {{dependencies: string[], error: string|null}} Inspection result.
- */
-const inspectFormulaWithCache = ( source, capabilities = {}, cache = null ) => {
-	const parsed = parseResult( source, capabilities, cache );
-	return { dependencies: parsed.dependencies, error: parsed.error };
-};
-
-export const inspectFormula = ( source, capabilities = {} ) =>
-	inspectFormulaWithCache( source, capabilities );
-
-const failure = ( error, dependencies = [] ) => ( {
-	success: false,
-	value: null,
-	type: null,
+const outcome = ( ok, value, type, error, dependencies = [] ) => ( {
+	success: ok,
+	value,
+	type,
 	error,
 	dependencies,
 } );
-
-const success = ( value, dependencies, type = typeof value ) => ( {
-	success: true,
-	value,
-	type,
-	error: null,
-	dependencies,
-} );
-
-const normalizeNumber = ( value ) => ( Object.is( value, -0 ) ? 0 : value );
-
-const checkedNumber = ( value ) => {
-	if ( ! Number.isFinite( value ) ) {
-		throw new FormulaError( 'formula_non_finite' );
-	}
-	const normalized = normalizeNumber( value );
-	if (
-		Number.isInteger( normalized ) &&
-		! Number.isSafeInteger( normalized )
-	) {
-		throw new FormulaError( 'formula_unsafe_integer' );
-	}
-	return normalized;
+const failure = ( error, deps ) => outcome( false, null, null, error, deps );
+const success = ( value, deps, type = typeof value ) =>
+	outcome( true, value, type, null, deps );
+const lengthOf = ( s ) =>
+	HIGH_SURR_RE.test( s )
+		? s.length - ( s.match( SURR_PAIR_RE )?.length || 0 )
+		: s.length;
+const validSource = ( src, limit ) => {
+	need(
+		typeof src === 'string' && ! INVALID_CHAR_RE.test( src ),
+		'formula_invalid_source'
+	);
+	need(
+		src.length <= limit || lengthOf( src ) <= limit,
+		'formula_source_too_long'
+	);
+	return src;
 };
 
-const scalar = ( value, stringIntent = false ) => {
-	if ( value === null || typeof value === 'undefined' ) {
-		return { type: 'string', value: '', stringIntent: false };
-	}
-	if ( typeof value === 'number' ) {
-		return {
-			type: 'number',
-			value: checkedNumber( value ),
-			stringIntent: false,
-		};
-	}
-	if ( typeof value === 'boolean' ) {
-		return { type: 'boolean', value, stringIntent: false };
-	}
-	if ( typeof value === 'string' ) {
-		return { type: 'string', value, stringIntent, numericScalar: false };
-	}
-	if ( Array.isArray( value ) ) {
-		const keys = Object.keys( value );
-		if (
-			keys.length !== value.length ||
-			! keys.every( ( key, index ) => key === String( index ) )
-		) {
-			return { type: 'invalid', value: null, stringIntent: false };
+const tokenize = ( src ) => {
+	const tokens = [];
+	const deps = [];
+	const add = ( t, v = null ) => {
+		tokens.push( { t, v } );
+		need( tokens.length <= TOKENS_MAX, 'formula_too_many_tokens', deps );
+	};
+	TOKEN_RE.lastIndex = 0;
+	while ( TOKEN_RE.lastIndex < src.length ) {
+		const m = TOKEN_RE.exec( src );
+		need( m, 'formula_syntax_error', deps );
+		if ( m[ 1 ] !== undefined ) {
+			const id = m[ 1 ].trim();
+			need( id, 'formula_syntax_error', deps );
+			if ( ! deps.includes( id ) ) {
+				deps.push( id );
+			}
+			add( 'var', id );
+		} else if ( m[ 2 ] !== undefined || m[ 3 ] !== undefined ) {
+			const raw = m[ 2 ] ?? m[ 3 ];
+			add(
+				'str',
+				raw.includes( '\\' ) ? raw.replace( ESC_RE, '$1' ) : raw
+			);
+		} else if ( m[ 7 ] !== undefined ) {
+			add( m[ 7 ] );
+		} else {
+			for ( let i = 4; i <= 6; i += 1 ) {
+				if ( m[ i ] !== undefined ) {
+					add( TOK_TAG[ i ], m[ i ] );
+					break;
+				}
+			}
 		}
-		return {
-			type: 'list',
-			value: value.map( ( item ) => {
-				if (
-					typeof item !== 'string' &&
-					typeof item !== 'number' &&
-					typeof item !== 'boolean'
-				) {
-					throw new FormulaError( 'formula_invalid_type' );
-				}
-				if ( typeof item === 'number' && ! Number.isFinite( item ) ) {
-					throw new FormulaError( 'formula_invalid_type' );
-				}
-				return scalar( item );
-			} ),
-			stringIntent: false,
-		};
 	}
-	if ( typeof value === 'object' ) {
-		if (
-			Object.keys( value ).length === 2 &&
-			value.type === 'numeric' &&
-			typeof value.value === 'string' &&
-			numericString( value.value )
-		) {
-			return {
-				type: 'string',
-				value: value.value,
-				stringIntent: false,
-				numericScalar: true,
+	return { tokens, deps };
+};
+
+const lit = ( v, lt ) => ( { type: 'literal', value: v, literalType: lt } );
+
+const parseTokens = ( tokens ) => {
+	need( tokens.length, 'formula_syntax_error' );
+	let pos = 0;
+	const calls = [];
+	const cur = () => tokens[ pos ] || END_TOK;
+	const expect = ( t ) => {
+		need( cur().t === t, 'formula_syntax_error' );
+		pos += 1;
+	};
+	const expr = ( minPrec, d ) => {
+		need( d <= DEPTH_MAX, 'formula_nesting_too_deep' );
+		let left = prefix( d );
+		while ( cur().t === 'op' ) {
+			const op = cur().v;
+			const def = INFIX[ op ];
+			if ( ! def || def[ 0 ] < minPrec ) {
+				break;
+			}
+			pos += 1;
+			left = {
+				type: def[ 1 ],
+				operator: op,
+				left,
+				right: expr( def[ 0 ] + 1, d ),
 			};
 		}
-		return { type: 'invalid', value: null, stringIntent: false };
-	}
-	throw new FormulaError( 'formula_non_numeric' );
+		return left;
+	};
+	const prefix = ( d ) => {
+		const { t, v } = cur();
+		pos += 1;
+		if ( t === 'num' ) {
+			return lit( Number( v ), 'number' );
+		}
+		if ( t === 'str' ) {
+			return lit( v, 'string' );
+		}
+		if ( t === 'var' ) {
+			return { type: 'variable', identifier: v };
+		}
+		if ( t === 'op' && '+-!'.includes( v ) ) {
+			return { type: 'unary', operator: v, argument: expr( 40, d + 1 ) };
+		}
+		if ( t === '(' ) {
+			const inner = expr( 0, d + 1 );
+			expect( ')' );
+			return inner;
+		}
+		need( t === 'id', 'formula_syntax_error' );
+		const name = v.toLowerCase();
+		if ( name === 'true' || name === 'false' ) {
+			return lit( name === 'true', 'boolean' );
+		}
+		expect( '(' );
+		const args = [];
+		while ( cur().t !== ')' ) {
+			if ( args.length ) {
+				expect( ',' );
+			}
+			args.push( expr( 0, d + 1 ) );
+			need( args.length <= ARGS_MAX, 'formula_too_many_arguments' );
+		}
+		expect( ')' );
+		const node = { type: 'call', name, arguments: args };
+		calls.push( node );
+		return node;
+	};
+	const ast = expr( 0, 0 );
+	need( cur().t === 'end', 'formula_syntax_error' );
+	return { ast, calls };
 };
 
-const rejectList = ( item ) => {
-	if ( item.type === 'list' || item.type === 'invalid' ) {
-		throw new FormulaError( 'formula_invalid_type' );
+const deepFreeze = ( v ) => {
+	if ( ! v || typeof v !== 'object' || Object.isFrozen( v ) ) {
+		return v;
 	}
-	return item;
+	Object.values( v ).forEach( deepFreeze );
+	return Object.freeze( v );
 };
 
-const numericString = ( value ) =>
-	/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test( value.trim() );
-
-const numeric = ( item ) => {
-	rejectList( item );
-	if ( item.type === 'boolean' ) {
-		throw new FormulaError( 'formula_non_numeric' );
+const capKey = ( caps ) => {
+	if ( ! caps || caps === EMPTY_OBJ || typeof caps !== 'object' ) {
+		return '';
 	}
-	if ( item.type === 'number' ) {
-		return checkedNumber( item.value );
+	const active = [];
+	for ( const k in caps ) {
+		if ( Object.hasOwn( caps, k ) && caps[ k ] === true ) {
+			active.push( k );
+		}
 	}
-	if ( item.value === '' ) {
-		return 0;
-	}
-	if ( ! numericString( item.value ) ) {
-		throw new FormulaError( 'formula_non_numeric' );
-	}
-	return checkedNumber( Number( item.value.trim() ) );
+	return active.length <= 1
+		? active[ 0 ] || ''
+		: active.sort().join( '\u0001' );
 };
 
-const canBeNumeric = ( item ) => {
-	rejectList( item );
-	if ( item.type === 'boolean' ) {
-		return false;
-	}
-	return (
-		item.type === 'number' ||
-		item.value === '' ||
-		numericString( item.value )
+const checkedNum = ( v ) => {
+	need( Number.isFinite( v ), 'formula_non_finite' );
+	const n = v === 0 ? 0 : v;
+	need(
+		! Number.isInteger( n ) || Number.isSafeInteger( n ),
+		'formula_unsafe_integer'
 	);
+	return n;
+};
+const safeInt = ( v ) => {
+	need( Number.isSafeInteger( v ) );
+	return v;
+};
+const trimNum = ( s ) => {
+	const t = s.trim();
+	return NUMERIC_RE.test( t ) ? t : null;
+};
+const boolScalar = ( v ) => ( v ? S_TRUE : S_FALSE );
+
+const scalar = ( v, s = false ) => {
+	if ( v === null || v === undefined ) {
+		return S_EMPTY;
+	}
+	const k = typeof v;
+	if ( k === 'number' ) {
+		return { t: 'number', v: checkedNum( v ) };
+	}
+	if ( k === 'boolean' ) {
+		return boolScalar( v );
+	}
+	if ( k === 'string' ) {
+		return v === '' && ! s ? S_EMPTY : { t: 'string', v, s };
+	}
+	if ( Array.isArray( v ) ) {
+		const ks = Object.keys( v );
+		if (
+			ks.length !== v.length ||
+			ks.some( ( x, i ) => x !== String( i ) )
+		) {
+			return S_INVALID;
+		}
+		return {
+			t: 'list',
+			v: v.map( ( x ) => {
+				const tx = typeof x;
+				need(
+					tx === 'string' ||
+						tx === 'boolean' ||
+						( tx === 'number' && Number.isFinite( x ) )
+				);
+				return scalar( x );
+			} ),
+		};
+	}
+	if ( k === 'object' ) {
+		const ok =
+			Object.keys( v ).length === 2 &&
+			v.type === 'numeric' &&
+			typeof v.value === 'string' &&
+			trimNum( v.value ) !== null;
+		return ok ? { t: 'string', v: v.value, n: true } : S_INVALID;
+	}
+	throw ferr( 'formula_non_numeric' );
 };
 
-const canonical = ( item ) => {
-	rejectList( item );
-	if ( item.type === 'boolean' ) {
-		return item.value ? 'true' : 'false';
-	}
-	if ( item.type === 'number' ) {
-		return String( normalizeNumber( item.value ) );
-	}
-	return item.value;
+const rejectList = ( x ) => {
+	need( x.t !== 'list' && x.t !== 'invalid' );
+	return x;
 };
-
-const canonicalDecimal = ( item ) => {
-	let source;
-	if ( item.type === 'number' ) {
-		source = String( normalizeNumber( item.value ) );
-	} else if ( item.type === 'string' && item.value === '' ) {
-		source = '0';
-	} else if ( item.type === 'string' && numericString( item.value ) ) {
-		source = item.value.trim();
-	} else {
-		throw new FormulaError( 'formula_non_numeric' );
+const numeric = ( x ) => {
+	rejectList( x );
+	if ( x.t === 'number' ) {
+		return checkedNum( x.v );
 	}
-	const negative = source.startsWith( '-' );
-	source = source.replace( /^[+-]/u, '' ).toLowerCase();
-	const scientific = source.match( /^(\d+)(?:\.(\d*))?e([+-]?\d+)$/u );
-	if ( scientific ) {
-		const digits = `${ scientific[ 1 ] }${ scientific[ 2 ] || '' }`;
-		const decimalIndex = scientific[ 1 ].length + Number( scientific[ 3 ] );
-		if ( decimalIndex <= 0 ) {
-			source = `0.${ '0'.repeat( -decimalIndex ) }${ digits }`;
-		} else if ( decimalIndex >= digits.length ) {
-			source = `${ digits }${ '0'.repeat(
-				decimalIndex - digits.length
-			) }`;
-		} else {
-			source = `${ digits.slice( 0, decimalIndex ) }.${ digits.slice(
-				decimalIndex
-			) }`;
+	if ( x.t === 'string' ) {
+		if ( x.v === '' ) {
+			return 0;
+		}
+		const t = trimNum( x.v );
+		if ( t !== null ) {
+			return checkedNum( Number( t ) );
 		}
 	}
-	let [ integer, fraction = '' ] = source.split( '.' );
-	integer = ( integer || '0' ).replace( /^0+(?=\d)/u, '' ) || '0';
-	fraction = fraction.replace( /0+$/u, '' );
-	const zero = integer === '0' && fraction === '';
-	return {
-		negative: negative && ! zero,
-		integer,
-		fraction,
-	};
+	throw ferr( 'formula_non_numeric' );
 };
-
-const compareCanonicalDecimals = ( left, right ) => {
-	const a = canonicalDecimal( left );
-	const b = canonicalDecimal( right );
-	if ( a.negative !== b.negative ) {
-		return a.negative ? -1 : 1;
+const canBeNumeric = ( x ) =>
+	Boolean(
+		rejectList( x ) &&
+		( x.t === 'number' ||
+			( x.t === 'string' && ( x.v === '' || trimNum( x.v ) !== null ) ) )
+	);
+const canonical = ( x ) => {
+	rejectList( x );
+	if ( x.t === 'boolean' ) {
+		return x.v ? 'true' : 'false';
 	}
-	let order = Math.sign( a.integer.length - b.integer.length );
-	if ( order === 0 ) {
-		order = compareDigitStrings( a.integer, b.integer );
-	}
-	if ( order === 0 ) {
-		const width = Math.max( a.fraction.length, b.fraction.length );
-		const leftFraction = a.fraction.padEnd( width, '0' );
-		const rightFraction = b.fraction.padEnd( width, '0' );
-		order = compareDigitStrings( leftFraction, rightFraction );
-	}
-	return a.negative ? -order : order;
+	return x.t === 'number' ? String( x.v === 0 ? 0 : x.v ) : x.v;
 };
-
-const compareDigitStrings = ( left, right ) => {
-	if ( left === right ) {
+const checkedString = ( s ) => {
+	need(
+		s.length <= OUTPUT_MAX || lengthOf( s ) <= OUTPUT_MAX,
+		'formula_output_too_long'
+	);
+	return s;
+};
+const truthy = ( x ) => {
+	rejectList( x );
+	if ( x.t === 'boolean' ) {
+		return x.v;
+	}
+	if ( x.t === 'number' ) {
+		return x.v !== 0;
+	}
+	if ( x.v === '' ) {
+		return false;
+	}
+	const t = trimNum( x.v );
+	return t === null || Number( t ) !== 0;
+};
+const cmpVal = ( a, b ) => {
+	if ( a === b ) {
 		return 0;
 	}
-	return left < right ? -1 : 1;
+	return a < b ? -1 : 1;
 };
 
-const exactEquals = ( left, right ) => {
-	if (
-		( left.type === 'number' || left.numericScalar ) &&
-		( right.type === 'number' || right.numericScalar )
-	) {
-		return compareCanonicalDecimals( left, right ) === 0;
+const canonicalDecimal = ( x ) => {
+	let src = null;
+	if ( x.t === 'number' ) {
+		src = String( x.v === 0 ? 0 : x.v );
+	} else if ( x.t === 'string' ) {
+		src = x.v === '' ? '0' : trimNum( x.v );
 	}
-	if ( left.type !== right.type ) {
+	need( src !== null, 'formula_non_numeric' );
+	const neg = src[ 0 ] === '-';
+	src = src.replace( /^[+-]/, '' ).toLowerCase();
+	const sci = SCI_RE.exec( src );
+	if ( sci ) {
+		const d = sci[ 1 ] + ( sci[ 2 ] || '' );
+		const i = sci[ 1 ].length + Number( sci[ 3 ] );
+		if ( i <= 0 ) {
+			src = `0.${ '0'.repeat( -i ) }${ d }`;
+		} else {
+			src =
+				i >= d.length
+					? d + '0'.repeat( i - d.length )
+					: `${ d.slice( 0, i ) }.${ d.slice( i ) }`;
+		}
+	}
+	const [ iPart = '0', fPart = '' ] = src.split( '.' );
+	const intPart = iPart.replace( /^0+(?=\d)/, '' ) || '0';
+	const frac = fPart.replace( /0+$/, '' );
+	return { neg: neg && ( intPart !== '0' || frac !== '' ), intPart, frac };
+};
+
+const compareDecimals = ( l, r ) => {
+	if ( l.t === 'number' && r.t === 'number' ) {
+		return cmpVal( l.v === 0 ? 0 : l.v, r.v === 0 ? 0 : r.v );
+	}
+	const a = canonicalDecimal( l );
+	const b = canonicalDecimal( r );
+	if ( a.neg !== b.neg ) {
+		return a.neg ? -1 : 1;
+	}
+	let o =
+		Math.sign( a.intPart.length - b.intPart.length ) ||
+		cmpVal( a.intPart, b.intPart );
+	if ( o === 0 ) {
+		const w = Math.max( a.frac.length, b.frac.length );
+		o = cmpVal( a.frac.padEnd( w, '0' ), b.frac.padEnd( w, '0' ) );
+	}
+	return a.neg ? -o : o;
+};
+
+const exactEquals = ( l, r ) => {
+	if ( ( l.t === 'number' || l.n ) && ( r.t === 'number' || r.n ) ) {
+		return compareDecimals( l, r ) === 0;
+	}
+	if ( l.t !== r.t ) {
 		return false;
 	}
-	if ( left.type === 'list' ) {
-		return (
-			left.value.length === right.value.length &&
-			left.value.every( ( item, index ) =>
-				exactEquals( item, right.value[ index ] )
-			)
-		);
-	}
-	return left.value === right.value;
+	return l.t === 'list'
+		? l.v.length === r.v.length &&
+				l.v.every( ( x, i ) => exactEquals( x, r.v[ i ] ) )
+		: l.v === r.v;
 };
 
-const checkedString = ( value ) => {
-	if ( lengthOf( value ) > LIMITS.outputLength ) {
-		throw new FormulaError( 'formula_output_too_long' );
-	}
-	return value;
-};
-
-const encodeRfc3986 = ( value ) => {
-	try {
-		return encodeURIComponent( value ).replace(
-			/[!'()*]/gu,
-			( character ) =>
-				`%${ character.charCodeAt( 0 ).toString( 16 ).toUpperCase() }`
-		);
-	} catch {
-		throw new FormulaError( 'formula_invalid_source' );
-	}
-};
-
-const truthy = ( item ) => {
-	rejectList( item );
-	if ( item.type === 'boolean' ) {
-		return item.value;
-	}
-	if ( item.type === 'number' ) {
-		return normalizeNumber( item.value ) !== 0;
-	}
-	if ( item.value === '' ) {
-		return false;
-	}
-	return numericString( item.value )
-		? Number( item.value.trim() ) !== 0
-		: true;
-};
-
-const objectResolver = ( variables ) => {
-	let entries = [];
-	if ( variables instanceof Map ) {
-		entries = Array.from( variables.entries() );
-	} else if (
-		variables &&
-		typeof variables === 'object' &&
-		! Array.isArray( variables )
-	) {
-		entries = Object.entries( variables );
-	}
-	const normalized = new Map();
-	entries.forEach( ( [ key, value ] ) => {
-		const folded = foldFormulaIdentifier( key );
-		if ( ! normalized.has( folded ) ) {
-			normalized.set( folded, { key, value } );
-		}
-	} );
-	return {
-		resolve: ( identifier ) => {
-			const match = normalized.get( foldFormulaIdentifier( identifier ) );
-			return match
-				? {
-						found: true,
-						key: match.key,
-						value: match.value,
-						error: null,
-					}
-				: {
-						found: false,
-						key: null,
-						value: null,
-						error: 'formula_unknown_variable',
-					};
-		},
-	};
-};
-
-const asResolver = ( variables ) =>
-	variables && typeof variables.resolve === 'function'
-		? variables
-		: objectResolver( variables );
-
-const compare = ( operator, left, right ) => {
-	rejectList( left );
-	rejectList( right );
-	let leftValue;
-	let rightValue;
-	if ( canBeNumeric( left ) && canBeNumeric( right ) ) {
-		const order = compareCanonicalDecimals( left, right );
-		if ( operator === '==' ) {
-			return order === 0;
-		}
-		if ( operator === '!=' ) {
-			return order !== 0;
-		}
-		if ( operator === '<' ) {
-			return order < 0;
-		}
-		if ( operator === '<=' ) {
-			return order <= 0;
-		}
-		if ( operator === '>' ) {
-			return order > 0;
-		}
-		return order >= 0;
-	} else if ( left.type === 'boolean' && right.type === 'boolean' ) {
-		leftValue = left.value;
-		rightValue = right.value;
+const compare = ( op, l, r ) => {
+	rejectList( l );
+	rejectList( r );
+	let o;
+	if ( canBeNumeric( l ) && canBeNumeric( r ) ) {
+		o = compareDecimals( l, r );
+	} else if ( l.t === 'boolean' && r.t === 'boolean' ) {
+		o = cmpVal( l.v, r.v );
 	} else {
-		leftValue = canonical( left );
-		rightValue = canonical( right );
+		o = cmpVal( canonical( l ), canonical( r ) );
 	}
-	if ( operator === '==' ) {
-		return leftValue === rightValue;
+	if ( o === 0 ) {
+		return op[ 1 ] === '=' && op[ 0 ] !== '!';
 	}
-	if ( operator === '!=' ) {
-		return leftValue !== rightValue;
-	}
-	if ( operator === '<' ) {
-		return leftValue < rightValue;
-	}
-	if ( operator === '<=' ) {
-		return leftValue <= rightValue;
-	}
-	if ( operator === '>' ) {
-		return leftValue > rightValue;
-	}
-	return leftValue >= rightValue;
+	return op === '!=' || op[ 0 ] === ( o < 0 ? '<' : '>' );
 };
 
-const foldWithoutTrimming = ( value ) => {
-	let folded = value;
-	for ( let pass = 0; pass < 3; pass += 1 ) {
-		const next = Array.from( folded )
-			.map( ( codePoint ) =>
-				codePoint === '\u0131'
-					? codePoint
-					: codePoint.toUpperCase().toLowerCase()
-			)
-			.join( '' );
-		if ( next === folded ) {
-			return next;
+const objectResolver = ( vars ) => {
+	if ( ! vars || typeof vars !== 'object' || Array.isArray( vars ) ) {
+		return EMPTY_RESOLVER;
+	}
+	const norm = new Map();
+	for ( const [ key, val ] of vars instanceof Map
+		? vars
+		: Object.entries( vars ) ) {
+		const k = foldFormulaIdentifier( key );
+		if ( ! norm.has( k ) ) {
+			norm.set( k, varRes( true, key, val ) );
 		}
-		folded = next;
 	}
-	return folded;
+	return norm.size
+		? {
+				resolve: ( id ) =>
+					norm.get( foldFormulaIdentifier( id ) ) || UNKNOWN_VAR,
+			}
+		: EMPTY_RESOLVER;
 };
+const asResolver = ( v ) =>
+	v && typeof v.resolve === 'function' ? v : objectResolver( v );
 
-const isCanonicalInteger = ( value ) =>
-	typeof value === 'string' &&
-	/^(?:0|-[1-9]\d*|[1-9]\d*)$/u.test( value ) &&
-	value.replace( /^-/u, '' ).length <= 15;
+const isLeap = ( y ) => y % 4 === 0 && ( y % 100 !== 0 || y % 400 === 0 );
+const daysInMonth = ( y, m ) =>
+	m === 2 && isLeap( y ) ? 29 : MONTH_DAYS[ m ];
+const pad = ( n, w = 2 ) => String( n ).padStart( w, '0' );
 
-const isCanonicalDecimal = ( value ) => {
-	if (
-		typeof value !== 'string' ||
-		! /^(?:0|-[1-9]\d*(?:\.\d*[1-9])?|[1-9]\d*(?:\.\d*[1-9])?|0\.\d*[1-9])$/u.test(
-			value
-		)
-	) {
-		return false;
-	}
-	const unsigned = value.replace( /^-/u, '' );
-	const [ integer, fraction = '' ] = unsigned.split( '.' );
-	const significant = `${ integer }${ fraction }`.replace( /^0+/u, '' );
-	return significant.length <= 15 && fraction.length <= 15;
-};
-
-const dateParts = ( value ) => {
-	if ( typeof value !== 'string' ) {
+const dateParts = ( v ) => {
+	const m = typeof v === 'string' ? DATE_RE.exec( v ) : null;
+	if ( ! m ) {
 		return null;
 	}
-	const match = value.match( /^(\d{4})-(\d{2})-(\d{2})$/u );
-	if ( ! match ) {
-		return null;
-	}
-	const year = Number( match[ 1 ] );
-	const month = Number( match[ 2 ] );
-	if ( year < 1 || month < 1 || month > 12 ) {
-		return null;
-	}
-	const day = Number( match[ 3 ] );
-	const leap = year % 4 === 0 && ( year % 100 !== 0 || year % 400 === 0 );
-	const monthDays = [
-		31,
-		leap ? 29 : 28,
-		31,
-		30,
-		31,
-		30,
-		31,
-		31,
-		30,
-		31,
-		30,
-		31,
-	];
-	return day >= 1 && day <= monthDays[ month - 1 ]
-		? { year, month, day }
+	const [ y, mo, d ] = m.slice( 1 ).map( Number );
+	return y >= 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth( y, mo )
+		? { y, m: mo, d }
 		: null;
 };
-
-const timeMinutes = ( value ) => {
-	if ( typeof value !== 'string' || ! /^\d{2}:\d{2}$/u.test( value ) ) {
-		return null;
-	}
-	const [ hour, minute ] = value.split( ':' ).map( Number );
-	return hour < 24 && minute < 60 ? hour * 60 + minute : null;
+const timeMinutes = ( v ) => {
+	const m = typeof v === 'string' ? TIME_RE.exec( v ) : null;
+	return m ? Number( m[ 1 ] ) * 60 + Number( m[ 2 ] ) : null;
 };
-
-const daysFromCivil = ( year, month, day ) => {
-	const adjustedYear = year - ( month <= 2 ? 1 : 0 );
-	const era = Math.floor( adjustedYear / 400 );
-	const yearOfEra = adjustedYear - era * 400;
-	const adjustedMonth = month + ( month > 2 ? -3 : 9 );
-	const dayOfYear = Math.floor( ( 153 * adjustedMonth + 2 ) / 5 ) + day - 1;
+const isCanonicalDec = ( v ) => {
+	if ( ! CANON_DEC_RE.test( v ) ) {
+		return false;
+	}
+	const dot = v.indexOf( '.' );
 	return (
-		era * 146097 +
-		yearOfEra * 365 +
-		Math.floor( yearOfEra / 4 ) -
-		Math.floor( yearOfEra / 100 ) +
-		dayOfYear
+		( dot < 0 || v.length - dot - 1 <= 15 ) &&
+		v.replace( /^[-0.]+|\./g, '' ).length <= 15
 	);
 };
-
-const civilFromDays = ( serial ) => {
-	const era = Math.floor( serial / 146097 );
-	const dayOfEra = serial - era * 146097;
-	const yearOfEra = Math.floor(
-		( dayOfEra -
-			Math.floor( dayOfEra / 1460 ) +
-			Math.floor( dayOfEra / 36524 ) -
-			Math.floor( dayOfEra / 146096 ) ) /
-			365
-	);
-	let year = yearOfEra + era * 400;
-	const dayOfYear =
-		dayOfEra -
-		( 365 * yearOfEra +
-			Math.floor( yearOfEra / 4 ) -
-			Math.floor( yearOfEra / 100 ) );
-	const monthPrime = Math.floor( ( 5 * dayOfYear + 2 ) / 153 );
-	const day = dayOfYear - Math.floor( ( 153 * monthPrime + 2 ) / 5 ) + 1;
-	const month = monthPrime + ( monthPrime < 10 ? 3 : -9 );
-	year += month <= 2 ? 1 : 0;
-	return { year, month, day };
-};
-
-const formatDate = ( { year, month, day } ) =>
-	`${ String( year ).padStart( 4, '0' ) }-${ String( month ).padStart(
-		2,
-		'0'
-	) }-${ String( day ).padStart( 2, '0' ) }`;
-
-const formatTime = ( minutes ) => {
-	const wrapped = ( ( minutes % 1440 ) + 1440 ) % 1440;
-	return `${ String( Math.floor( wrapped / 60 ) ).padStart(
-		2,
-		'0'
-	) }:${ String( wrapped % 60 ).padStart( 2, '0' ) }`;
-};
-
-const integralDelta = ( item ) => {
-	const value = numeric( item );
-	if ( ! Number.isSafeInteger( value ) ) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	return value;
-};
-
-const looksLikeEmail = ( value ) =>
-	/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u.test( value );
 
 const looksLikeUrl = ( value ) => {
 	if ( /\s/u.test( value ) ) {
 		return false;
 	}
-	let candidate = value;
-	if ( ! /^https?:\/\//iu.test( candidate ) ) {
-		if ( candidate.includes( '://' ) ) {
+	let url = value;
+	if ( ! HTTP_RE.test( url ) ) {
+		const s = SCHEME_RE.exec( url );
+		if ( url.includes( '://' ) || ( s && ! s[ 1 ].includes( '.' ) ) ) {
 			return false;
 		}
-		const scheme = candidate.match( /^([a-z][a-z0-9+.-]*):/iu );
-		if ( scheme && ! scheme[ 1 ].includes( '.' ) ) {
-			return false;
-		}
-		candidate = `https://${ candidate }`;
+		url = `https://${ url }`;
 	}
-	const authorityMatch = candidate.match( /^https?:\/\/([^/?#]*)/iu );
-	if ( ! authorityMatch ) {
-		return false;
-	}
-	let hostPort = authorityMatch[ 1 ];
-	hostPort = hostPort.slice( hostPort.lastIndexOf( '@' ) + 1 );
-	if ( hostPort === '' || hostPort.startsWith( '[' ) ) {
-		return false;
-	}
-	let host = hostPort;
-	let port = null;
-	const colon = hostPort.lastIndexOf( ':' );
-	if ( colon >= 0 ) {
-		host = hostPort.slice( 0, colon );
-		port = hostPort.slice( colon + 1 );
-	}
-	if ( host === '' || /[^\x00-\x7f]/u.test( host ) ) {
-		return false;
-	}
-	if (
+	const auth = AUTH_RE.exec( url );
+	const hp = auth ? auth[ 1 ].slice( auth[ 1 ].lastIndexOf( '@' ) + 1 ) : '';
+	const colon = hp.lastIndexOf( ':' );
+	const host = colon < 0 ? hp : hp.slice( 0, colon );
+	const port = colon < 0 ? null : hp.slice( colon + 1 );
+	const badPort =
 		port !== null &&
-		( ! /^\d+$/u.test( port ) ||
+		( ! DIGITS_RE.test( port ) ||
 			Number( port ) < 1 ||
-			Number( port ) > 65535 )
-	) {
-		return false;
-	}
-	if ( /^[0-9.]+$/u.test( host ) ) {
-		const octets = host.split( '.' );
-		if (
-			octets.length !== 4 ||
-			! octets.every(
-				( octet ) =>
-					/^\d+$/u.test( octet ) &&
-					Number( octet ) <= 255 &&
-					String( Number( octet ) ) === octet
-			)
-		) {
-			return false;
-		}
-	} else if (
-		! /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(
-			host
-		)
-	) {
-		return false;
-	}
-	try {
-		const parsed = new URL( candidate );
-		return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-	} catch {
-		return false;
-	}
-};
-
-const fixedOffsetMinutes = ( timezone ) => {
-	const match = /^([+-])((?:[01]\d|2[0-3])):([0-5]\d)$/u.exec( timezone );
-	if ( ! match ) {
-		return null;
-	}
-	const minutes = Number( match[ 2 ] ) * 60 + Number( match[ 3 ] );
-	return match[ 1 ] === '-' ? -minutes : minutes;
-};
-
-const validatedContext = ( context ) => {
-	if ( ! context || typeof context.timezone !== 'string' ) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	const timestamp =
-		typeof context.serverTimestamp === 'string'
-			? context.serverTimestamp
-			: '';
-	const match =
-		/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-](\d{2}):(\d{2}))$/u.exec(
-			timestamp
-		);
+			Number( port ) > 65535 );
+	const okHost = IPV4_CHARS_RE.test( host )
+		? IPV4_RE.test( host )
+		: HOSTNAME_RE.test( host );
 	if (
-		! match ||
-		dateParts( `${ match[ 1 ] }-${ match[ 2 ] }-${ match[ 3 ] }` ) ===
-			null ||
-		Number( match[ 4 ] ) > 23 ||
-		Number( match[ 5 ] ) > 59 ||
-		Number( match[ 6 ] ) > 59 ||
-		( match[ 7 ] !== 'Z' &&
-			( Number( match[ 8 ] ) > 23 || Number( match[ 9 ] ) > 59 ) )
+		! host ||
+		hp[ 0 ] === '[' ||
+		NON_ASCII_RE.test( host ) ||
+		badPort ||
+		! okHost
 	) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	const instant = new Date( timestamp );
-	if ( Number.isNaN( instant.getTime() ) ) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	const offsetMinutes = fixedOffsetMinutes( context.timezone );
-	if ( offsetMinutes !== null ) {
-		return { instant, offsetMinutes };
+		return false;
 	}
 	try {
-		new Intl.DateTimeFormat( 'en-GB', { timeZone: context.timezone } );
+		return HTTP_RE.test( new URL( url ).href );
 	} catch {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	return { instant, offsetMinutes: null };
-};
-
-const contextParts = ( context ) => {
-	const validated = validatedContext( context );
-	if ( validated.offsetMinutes !== null ) {
-		const local = new Date(
-			validated.instant.getTime() + validated.offsetMinutes * 60000
-		);
-		const year = local.getUTCFullYear();
-		if ( year < 1 || year > 9999 ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return {
-			year: String( year ).padStart( 4, '0' ),
-			month: String( local.getUTCMonth() + 1 ).padStart( 2, '0' ),
-			day: String( local.getUTCDate() ).padStart( 2, '0' ),
-			hour: String( local.getUTCHours() ).padStart( 2, '0' ),
-			minute: String( local.getUTCMinutes() ).padStart( 2, '0' ),
-		};
-	}
-	try {
-		const parts = new Intl.DateTimeFormat( 'en-GB', {
-			timeZone: context.timezone,
-			year: 'numeric',
-			month: '2-digit',
-			day: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit',
-			hourCycle: 'h23',
-			era: 'short',
-		} ).formatToParts( validated.instant );
-		const local = Object.fromEntries(
-			parts
-				.filter( ( part ) => part.type !== 'literal' )
-				.map( ( part ) => [ part.type, part.value ] )
-		);
-		const year = Number( local.year );
-		if (
-			local.era !== 'AD' ||
-			! Number.isInteger( year ) ||
-			year < 1 ||
-			year > 9999
-		) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return local;
-	} catch {
-		throw new FormulaError( 'formula_invalid_type' );
+		return false;
 	}
 };
 
-/**
- * Derive validation instants from a rendered server baseline and monotonic time.
- *
- * @param {Object}                          context      Rendered formula context.
- * @param {(...args: unknown[]) => unknown} monotonicNow Monotonic elapsed-time reader in milliseconds.
- * @return {{current: ((...args: unknown[]) => unknown)}} Context clock.
- */
+const TZ_FORMATTERS = new Map();
+const TZ_OPTS = {
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	hourCycle: 'h23',
+	era: 'short',
+};
+
+const validatedContext = ( ctx ) => {
+	const ts = ctx?.serverTimestamp;
+	const tz = ctx?.timezone;
+	const m =
+		typeof tz === 'string' && typeof ts === 'string'
+			? ISO_TS_RE.exec( ts )
+			: null;
+	const instant = m && dateParts( m[ 1 ] ) ? new Date( ts ) : null;
+	need( instant && ! Number.isNaN( instant.getTime() ) );
+	const off = OFFSET_RE.exec( tz );
+	if ( off ) {
+		const mins = Number( off[ 2 ] ) * 60 + Number( off[ 3 ] );
+		return { instant, offset: off[ 1 ] === '-' ? -mins : mins };
+	}
+	let fmt = TZ_FORMATTERS.get( tz );
+	if ( ! fmt ) {
+		try {
+			fmt = new Intl.DateTimeFormat( 'en-GB', {
+				...TZ_OPTS,
+				timeZone: tz,
+			} );
+		} catch {
+			throw ferr( 'formula_invalid_type' );
+		}
+		if ( TZ_FORMATTERS.size >= 64 ) {
+			TZ_FORMATTERS.delete( TZ_FORMATTERS.keys().next().value );
+		}
+		TZ_FORMATTERS.set( tz, fmt );
+	}
+	return { instant, offset: null, fmt };
+};
+
+const clockStr = ( ctx, isDate ) => {
+	const v = validatedContext( ctx );
+	if ( v.offset !== null ) {
+		const dt = new Date( v.instant.getTime() + v.offset * 60000 );
+		const y = dt.getUTCFullYear();
+		need( y >= 1 && y <= 9999 );
+		const iso = dt.toISOString();
+		return scalar(
+			isDate ? iso.slice( 0, 10 ) : iso.slice( 11, 16 ),
+			true
+		);
+	}
+	const p = {};
+	try {
+		v.fmt.formatToParts( v.instant ).forEach( ( x ) => {
+			p[ x.type ] = x.value;
+		} );
+	} catch {
+		throw ferr( 'formula_invalid_type' );
+	}
+	const y = Number( p.year );
+	need( p.era === 'AD' && Number.isInteger( y ) && y >= 1 && y <= 9999 );
+	return scalar(
+		isDate
+			? `${ pad( y, 4 ) }-${ p.month }-${ p.day }`
+			: `${ p.hour }:${ p.minute }`,
+		true
+	);
+};
+
 export const createFormulaContextClock = ( context, monotonicNow ) => {
-	const validated = validatedContext( context );
-	if ( typeof monotonicNow !== 'function' ) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	const origin = monotonicNow();
-	if ( ! Number.isFinite( origin ) ) {
-		throw new FormulaError( 'formula_invalid_type' );
-	}
+	const base = validatedContext( context ).instant.getTime();
+	const origin = typeof monotonicNow === 'function' ? monotonicNow() : NaN;
+	need( Number.isFinite( origin ) );
 	let elapsed = 0;
-
 	return {
 		current: () => {
 			const reading = monotonicNow();
-			if ( ! Number.isFinite( reading ) ) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
+			need( Number.isFinite( reading ) );
 			elapsed = Math.max( elapsed, reading - origin );
-			const instant = new Date(
-				validated.instant.getTime() +
-					Math.floor( elapsed / 1000 ) * 1000
-			);
+			const ms = base + Math.floor( elapsed / 1000 ) * 1000;
 			return {
 				timezone: context.timezone,
-				serverTimestamp: instant.toISOString().replace( '.000Z', 'Z' ),
+				serverTimestamp: new Date( ms )
+					.toISOString()
+					.replace( '.000Z', 'Z' ),
 			};
 		},
 	};
 };
 
-const roundHalfAway = ( value, precision ) => {
-	const [ coefficient, sourceExponent = '0' ] = String( Math.abs( value ) )
+const roundFn = ( args ) => {
+	const val = numeric( args[ 0 ] );
+	const p = args.length === 2 ? numeric( args[ 1 ] ) : 0;
+	need(
+		Number.isInteger( p ) && p >= -12 && p <= 12,
+		'formula_invalid_round_precision'
+	);
+	const [ coeff, exp = '0' ] = String( Math.abs( val ) )
 		.toLowerCase()
 		.split( 'e' );
-	const [ whole, fraction = '' ] = coefficient.split( '.' );
-	const digitText = `${ whole }${ fraction }`;
-	const digits = BigInt( digitText );
-	const decimalIndex = whole.length + Number( sourceExponent );
-	const scaledExponent = decimalIndex - digitText.length + precision;
+	const [ whole, frac = '' ] = coeff.split( '.' );
+	const text = whole + frac;
+	const digits = BigInt( text );
+	const scaledExp = whole.length + Number( exp ) - text.length + p;
 	let rounded;
-
-	if ( scaledExponent >= 0 ) {
-		rounded = digits * 10n ** BigInt( scaledExponent );
+	if ( scaledExp >= 0 ) {
+		rounded = digits * 10n ** BigInt( scaledExp );
 	} else {
-		const divisor = 10n ** BigInt( -scaledExponent );
-		rounded = digits / divisor;
-		if ( ( digits % divisor ) * 2n >= divisor ) {
+		const div = 10n ** BigInt( -scaledExp );
+		rounded = digits / div;
+		if ( ( digits % div ) * 2n >= div ) {
 			rounded += 1n;
 		}
 	}
-
-	const result = Number( `${ rounded }e${ -precision }` );
-	return checkedNumber( value < 0 ? -result : result );
+	const res = Number( `${ rounded }e${ -p }` );
+	return scalar( checkedNum( val < 0 ? -res : res ) );
 };
 
-const evaluateAst = ( node, resolver, canonicalDependencies, context ) => {
-	if ( node.type === 'literal' ) {
-		return scalar( node.value, node.literalType === 'string' );
-	}
-	if ( node.type === 'variable' ) {
-		const resolved = resolver.resolve( node.identifier );
-		if ( ! resolved.found ) {
-			throw new FormulaError(
-				resolved.error || 'formula_unknown_variable'
-			);
-		}
-		if ( ! canonicalDependencies.includes( resolved.key ) ) {
-			canonicalDependencies.push( resolved.key );
-		}
-		return scalar( resolved.value );
-	}
-	if ( node.type === 'unary' ) {
-		const argument = evaluateAst(
-			node.argument,
-			resolver,
-			canonicalDependencies,
-			context
-		);
-		if ( node.operator === '!' ) {
-			return scalar( ! truthy( argument ) );
-		}
-		const value = numeric( argument );
-		return scalar(
-			checkedNumber( node.operator === '-' ? -value : value )
-		);
-	}
-	if ( node.type === 'comparison' ) {
-		return scalar(
-			compare(
-				node.operator,
-				evaluateAst(
-					node.left,
-					resolver,
-					canonicalDependencies,
-					context
-				),
-				evaluateAst(
-					node.right,
-					resolver,
-					canonicalDependencies,
-					context
-				)
-			)
-		);
-	}
-	if ( node.type === 'logical' ) {
-		const left = evaluateAst(
-			node.left,
-			resolver,
-			canonicalDependencies,
-			context
-		);
-		const leftTruthy = truthy( left );
-		if ( node.operator === '&&' && ! leftTruthy ) {
-			return scalar( false );
-		}
-		if ( node.operator === '||' && leftTruthy ) {
-			return scalar( true );
-		}
-		return scalar(
-			truthy(
-				evaluateAst(
-					node.right,
-					resolver,
-					canonicalDependencies,
-					context
-				)
-			)
-		);
-	}
-	if ( node.type === 'binary' ) {
-		const left = evaluateAst(
-			node.left,
-			resolver,
-			canonicalDependencies,
-			context
-		);
-		const right = evaluateAst(
-			node.right,
-			resolver,
-			canonicalDependencies,
-			context
-		);
-		if ( node.operator === '+' ) {
-			if (
-				! left.stringIntent &&
-				! right.stringIntent &&
-				canBeNumeric( left ) &&
-				canBeNumeric( right )
-			) {
-				return scalar(
-					checkedNumber( numeric( left ) + numeric( right ) )
-				);
-			}
+const sumNums = ( nums ) => nums.reduce( ( t, n ) => checkedNum( t + n ), 0 );
+const numFn = ( fn ) => ( args ) =>
+	scalar( checkedNum( fn( args.map( numeric ) ) ) );
+const caseFn =
+	( m ) =>
+	( [ a ] ) =>
+		scalar( checkedString( canonical( a )[ m ]() ), true );
+const strPred =
+	( fn ) =>
+	( [ c ] ) =>
+		boolScalar( c.t === 'string' && ! c.n && fn( c.v ) );
+const strAffix =
+	( m ) =>
+	( [ h, n ] ) => {
+		need( h.t === 'string' && n.t === 'string' );
+		return boolScalar( h.v[ m ]( n.v ) );
+	};
+const temporalCmp =
+	( parse ) =>
+	( [ l, r ] ) => {
+		const a = l.t === 'string' ? parse( l.v ) : null;
+		const b = r.t === 'string' ? parse( r.v ) : null;
+		need( a !== null && b !== null );
+		return scalar( cmpVal( a, b ) );
+	};
+const addDate =
+	( mult, byMonth ) =>
+	( [ dateArg, deltaArg ] ) => {
+		const d = dateArg.t === 'string' ? dateParts( dateArg.v ) : null;
+		need( d );
+		const step = safeInt( safeInt( numeric( deltaArg ) ) * mult );
+		if ( byMonth ) {
+			const idx = safeInt( d.y * 12 + d.m - 1 + step );
+			const y = Math.floor( idx / 12 );
+			const mo = ( ( ( idx % 12 ) + 12 ) % 12 ) + 1;
+			need( y >= 1 && y <= 9999 );
+			const day = Math.min( d.d, daysInMonth( y, mo ) );
 			return scalar(
-				checkedString(
-					`${ canonical( left ) }${ canonical( right ) }`
-				),
+				`${ pad( y, 4 ) }-${ pad( mo ) }-${ pad( day ) }`,
 				true
 			);
 		}
-		const leftNumber = numeric( left );
-		const rightNumber = numeric( right );
-		if ( node.operator === '/' && rightNumber === 0 ) {
-			throw new FormulaError( 'formula_division_by_zero' );
-		}
-		let result = leftNumber / rightNumber;
-		if ( node.operator === '-' ) {
-			result = leftNumber - rightNumber;
-		} else if ( node.operator === '*' ) {
-			result = leftNumber * rightNumber;
-		}
-		return scalar( checkedNumber( result ) );
-	}
-
-	if ( node.name === 'if' ) {
-		const condition = evaluateAst(
-			node.arguments[ 0 ],
-			resolver,
-			canonicalDependencies,
-			context
-		);
-		return evaluateAst(
-			node.arguments[ truthy( condition ) ? 1 : 2 ],
-			resolver,
-			canonicalDependencies,
-			context
-		);
-	}
-
-	const args = node.arguments.map( ( argument ) =>
-		evaluateAst( argument, resolver, canonicalDependencies, context )
-	);
-	if ( node.name === 'length' ) {
-		if ( args[ 0 ].type === 'string' && ! args[ 0 ].numericScalar ) {
-			return scalar( lengthOf( args[ 0 ].value ) );
-		}
-		if ( args[ 0 ].type === 'list' ) {
-			return scalar( args[ 0 ].value.length );
-		}
-		throw new FormulaError( 'formula_invalid_type' );
-	}
-	if ( node.name === 'equals' ) {
-		const [ left, right, insensitive ] = args;
-		if ( insensitive.type !== 'boolean' ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		if ( insensitive.value ) {
-			if (
-				left.type !== 'string' ||
-				left.numericScalar ||
-				right.type !== 'string' ||
-				right.numericScalar
-			) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
-			return scalar(
-				foldWithoutTrimming( left.value ) ===
-					foldWithoutTrimming( right.value )
-			);
-		}
-		return scalar( exactEquals( left, right ) );
-	}
-	if (
-		[
-			'isemail',
-			'isphone',
-			'isurl',
-			'isinteger',
-			'isdate',
-			'istime',
-			'isdecimal',
-		].includes( node.name )
-	) {
-		const candidate = args[ 0 ];
-		if ( candidate.type !== 'string' || candidate.numericScalar ) {
-			return scalar( false );
-		}
-		if ( node.name === 'isemail' ) {
-			return scalar( looksLikeEmail( candidate.value ) );
-		}
-		if ( node.name === 'isphone' ) {
-			return scalar( candidate.value.replace( /\D+/gu, '' ).length >= 5 );
-		}
-		if ( node.name === 'isurl' ) {
-			return scalar( looksLikeUrl( candidate.value ) );
-		}
-		if ( node.name === 'isinteger' ) {
-			return scalar( isCanonicalInteger( candidate.value ) );
-		}
-		if ( node.name === 'isdate' ) {
-			return scalar( dateParts( candidate.value ) !== null );
-		}
-		if ( node.name === 'istime' ) {
-			return scalar( timeMinutes( candidate.value ) !== null );
-		}
-		return scalar( isCanonicalDecimal( candidate.value ) );
-	}
-	if ( node.name === 'iswordpressusername' ) {
-		const candidate = args[ 0 ];
+		need( Math.abs( step ) <= 3652425 );
+		const dt = new Date( 0 );
+		dt.setUTCFullYear( d.y, d.m - 1, d.d + step );
+		const y = dt.getUTCFullYear();
+		need( y >= 1 && y <= 9999 );
+		return scalar( dt.toISOString().slice( 0, 10 ), true );
+	};
+const addTime =
+	( mult ) =>
+	( [ timeArg, deltaArg ] ) => {
+		const mins = timeArg.t === 'string' ? timeMinutes( timeArg.v ) : null;
+		need( mins !== null );
+		const delta = safeInt( safeInt( numeric( deltaArg ) ) * mult );
+		const w = ( ( safeInt( mins + delta ) % 1440 ) + 1440 ) % 1440;
 		return scalar(
-			candidate.type === 'string' &&
-				! candidate.numericScalar &&
-				candidate.value.length > 0 &&
-				candidate.value.length <= 60 &&
-				! /[\r\n\u2028\u2029]/u.test( candidate.value ) &&
-				/^[A-Za-z0-9_.@-]+(?: [A-Za-z0-9_.@-]+)*$/u.test(
-					candidate.value
-				)
-		);
-	}
-	if ( node.name === 'comparedates' || node.name === 'comparetimes' ) {
-		const [ left, right ] = args;
-		if ( left.type !== 'string' || right.type !== 'string' ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		let leftValue = timeMinutes( left.value );
-		let rightValue = timeMinutes( right.value );
-		if ( node.name === 'comparedates' ) {
-			leftValue = dateParts( left.value ) ? left.value : null;
-			rightValue = dateParts( right.value ) ? right.value : null;
-		}
-		if ( leftValue === null || rightValue === null ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return scalar( compareDigitStrings( leftValue, rightValue ) );
-	}
-	if ( node.name === 'today' || node.name === 'now' ) {
-		const parts = contextParts( context );
-		return scalar(
-			node.name === 'today'
-				? `${ parts.year.padStart( 4, '0' ) }-${ parts.month }-${
-						parts.day
-					}`
-				: `${ parts.hour }:${ parts.minute }`,
+			`${ pad( Math.floor( w / 60 ) ) }:${ pad( w % 60 ) }`,
 			true
 		);
+	};
+const isEmptyArg = ( a ) => {
+	need( a.t !== 'invalid' );
+	return a.t === 'list' ? a.v.length === 0 : a.t === 'string' && a.v === '';
+};
+const containsArg = ( [ h, n ] ) => {
+	if ( h.t === 'list' ) {
+		rejectList( n );
+		return h.v.some( ( x ) => compare( '==', x, n ) );
 	}
-	if (
-		[ 'adddays', 'addweeks', 'addmonths', 'addyears' ].includes( node.name )
-	) {
-		const date =
-			args[ 0 ].type === 'string' ? dateParts( args[ 0 ].value ) : null;
-		if ( ! date ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		const delta = integralDelta( args[ 1 ] );
-		let result;
-		if ( node.name === 'adddays' || node.name === 'addweeks' ) {
-			const days = node.name === 'addweeks' ? delta * 7 : delta;
-			if ( ! Number.isSafeInteger( days ) ) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
-			const serial =
-				daysFromCivil( date.year, date.month, date.day ) + days;
-			if ( ! Number.isSafeInteger( serial ) ) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
-			result = civilFromDays( serial );
-		} else {
-			const monthDelta = node.name === 'addyears' ? delta * 12 : delta;
-			if ( ! Number.isSafeInteger( monthDelta ) ) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
-			const monthIndex = date.year * 12 + date.month - 1 + monthDelta;
-			if ( ! Number.isSafeInteger( monthIndex ) ) {
-				throw new FormulaError( 'formula_invalid_type' );
-			}
-			const year = Math.floor( monthIndex / 12 );
-			const month = ( ( ( monthIndex % 12 ) + 12 ) % 12 ) + 1;
-			const lastDay = civilFromDays(
-				daysFromCivil( year, month + 1, 1 ) - 1
-			).day;
-			result = { year, month, day: Math.min( date.day, lastDay ) };
-		}
-		if ( result.year < 1 || result.year > 9999 ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return scalar( formatDate( result ), true );
+	need( h.t === 'string' && n.t === 'string' );
+	return h.v.includes( n.v );
+};
+const lengthFn = ( [ a ] ) => {
+	if ( a.t === 'string' && ! a.n ) {
+		return scalar( lengthOf( a.v ) );
 	}
-	if ( node.name === 'addminutes' || node.name === 'addhours' ) {
-		const minutes =
-			args[ 0 ].type === 'string' ? timeMinutes( args[ 0 ].value ) : null;
-		if ( minutes === null ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		const delta = integralDelta( args[ 1 ] );
-		const minuteDelta = node.name === 'addhours' ? delta * 60 : delta;
-		if ( ! Number.isSafeInteger( minuteDelta ) ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		const result = minutes + minuteDelta;
-		if ( ! Number.isSafeInteger( result ) ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return scalar( formatTime( result ), true );
+	need( a.t === 'list' );
+	return scalar( a.v.length );
+};
+const equalsFn = ( [ l, r, ci ] ) => {
+	need( ci.t === 'boolean' );
+	if ( ! ci.v ) {
+		return boolScalar( exactEquals( l, r ) );
 	}
-	if ( [ 'isempty', 'isnotempty' ].includes( node.name ) ) {
-		if ( args[ 0 ].type === 'invalid' ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		const empty =
-			args[ 0 ].type === 'list'
-				? args[ 0 ].value.length === 0
-				: args[ 0 ].type === 'string' && args[ 0 ].value === '';
-		return scalar( node.name === 'isempty' ? empty : ! empty );
-	}
-	if ( [ 'contains', 'notcontains' ].includes( node.name ) ) {
-		const [ haystack, needle ] = args;
-		let contains;
-		if ( haystack.type === 'list' ) {
-			rejectList( needle );
-			contains = haystack.value.some( ( item ) =>
-				compare( '==', item, needle )
-			);
-		} else if ( haystack.type === 'string' && needle.type === 'string' ) {
-			contains = haystack.value.includes( needle.value );
-		} else {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return scalar( node.name === 'contains' ? contains : ! contains );
-	}
-	if ( [ 'startswith', 'endswith' ].includes( node.name ) ) {
-		if ( args[ 0 ].type !== 'string' || args[ 1 ].type !== 'string' ) {
-			throw new FormulaError( 'formula_invalid_type' );
-		}
-		return scalar(
-			node.name === 'startswith'
-				? args[ 0 ].value.startsWith( args[ 1 ].value )
-				: args[ 0 ].value.endsWith( args[ 1 ].value )
-		);
-	}
-	if ( [ 'tolower', 'toupper' ].includes( node.name ) ) {
-		const value = checkedString(
-			node.name === 'tolower'
-				? canonical( args[ 0 ] ).toLowerCase()
-				: canonical( args[ 0 ] ).toUpperCase()
-		);
-		return scalar( value, true );
-	}
-	const numbers = args.map( numeric );
-	if ( node.name === 'round' ) {
-		const precision = numbers.length === 2 ? numbers[ 1 ] : 0;
-		if (
-			! Number.isInteger( precision ) ||
-			precision < LIMITS.roundPrecisionMin ||
-			precision > LIMITS.roundPrecisionMax
-		) {
-			throw new FormulaError( 'formula_invalid_round_precision' );
-		}
-		return scalar( roundHalfAway( numbers[ 0 ], precision ) );
-	}
-	if ( node.name === 'floor' ) {
-		return scalar( checkedNumber( Math.floor( numbers[ 0 ] ) ) );
-	}
-	if ( node.name === 'ceil' ) {
-		return scalar( checkedNumber( Math.ceil( numbers[ 0 ] ) ) );
-	}
-	if ( node.name === 'abs' ) {
-		return scalar( checkedNumber( Math.abs( numbers[ 0 ] ) ) );
-	}
-	if ( node.name === 'max' ) {
-		return scalar( checkedNumber( Math.max( ...numbers ) ) );
-	}
-	if ( node.name === 'min' ) {
-		return scalar( checkedNumber( Math.min( ...numbers ) ) );
-	}
-	let total = 0;
-	numbers.forEach( ( number ) => {
-		total = checkedNumber( total + number );
-	} );
-	return scalar(
-		node.name === 'avg' ? checkedNumber( total / numbers.length ) : total
-	);
+	need( l.t === 'string' && ! l.n && r.t === 'string' && ! r.n );
+	return boolScalar( foldFormulaText( l.v ) === foldFormulaText( r.v ) );
 };
 
-/**
- * Evaluate formula source against inert scalar variables.
- *
- * @param {unknown}    source       Formula source.
- * @param {Object|Map} variables    Scalar values or a prepared resolver.
- * @param {Object}     context      Injected timezone and server timestamp.
- * @param {Object}     capabilities Explicit formula capabilities.
- * @param {Map|null}   cache        Controller-owned parse cache.
- * @return {{success: boolean, value: unknown, type: string|null, error: string|null, dependencies: string[]}} Result.
- */
-const evaluateFormulaWithCache = (
-	source,
-	variables = {},
-	context = {},
-	capabilities = {},
-	cache = null
-) => {
-	const parsed = parseResult( source, capabilities, cache );
+const FUNCTIONS = Object.assign( Object.create( null ), {
+	max: [ 1, ARGS_MAX, numFn( ( n ) => Math.max( ...n ) ) ],
+	min: [ 1, ARGS_MAX, numFn( ( n ) => Math.min( ...n ) ) ],
+	sum: [ 1, ARGS_MAX, numFn( sumNums ) ],
+	avg: [ 1, ARGS_MAX, numFn( ( n ) => sumNums( n ) / n.length ) ],
+	floor: [ 1, 1, numFn( ( [ n ] ) => Math.floor( n ) ) ],
+	ceil: [ 1, 1, numFn( ( [ n ] ) => Math.ceil( n ) ) ],
+	abs: [ 1, 1, numFn( ( [ n ] ) => Math.abs( n ) ) ],
+	round: [ 1, 2, roundFn ],
+	tolower: [ 1, 1, caseFn( 'toLowerCase' ) ],
+	toupper: [ 1, 1, caseFn( 'toUpperCase' ) ],
+	if: [ 3, 3, null ],
+	contains: [ 2, 2, ( a ) => boolScalar( containsArg( a ) ) ],
+	notcontains: [ 2, 2, ( a ) => boolScalar( ! containsArg( a ) ) ],
+	isempty: [ 1, 1, ( [ a ] ) => boolScalar( isEmptyArg( a ) ) ],
+	isnotempty: [ 1, 1, ( [ a ] ) => boolScalar( ! isEmptyArg( a ) ) ],
+	startswith: [ 2, 2, strAffix( 'startsWith' ) ],
+	endswith: [ 2, 2, strAffix( 'endsWith' ) ],
+	length: [ 1, 1, lengthFn ],
+	equals: [ 3, 3, equalsFn ],
+	isemail: [ 1, 1, strPred( ( v ) => EMAIL_RE.test( v ) ) ],
+	isphone: [ 1, 1, strPred( ( v ) => v.replace( /\D+/gu, '' ).length >= 5 ) ],
+	isurl: [ 1, 1, strPred( looksLikeUrl ) ],
+	isinteger: [ 1, 1, strPred( ( v ) => CANON_INT_RE.test( v ) ) ],
+	isdecimal: [ 1, 1, strPred( isCanonicalDec ) ],
+	isdate: [ 1, 1, strPred( ( v ) => dateParts( v ) !== null ) ],
+	istime: [ 1, 1, strPred( ( v ) => timeMinutes( v ) !== null ) ],
+	iswordpressusername: [
+		1,
+		1,
+		strPred(
+			( v ) => v.length > 0 && v.length <= 60 && WP_USER_RE.test( v )
+		),
+	],
+	comparedates: [
+		2,
+		2,
+		temporalCmp( ( v ) => ( dateParts( v ) ? v : null ) ),
+	],
+	comparetimes: [ 2, 2, temporalCmp( timeMinutes ) ],
+	today: [ 0, 0, ( _, ctx ) => clockStr( ctx, true ), true ],
+	now: [ 0, 0, ( _, ctx ) => clockStr( ctx, false ), true ],
+	adddays: [ 2, 2, addDate( 1, false ) ],
+	addweeks: [ 2, 2, addDate( 7, false ) ],
+	addmonths: [ 2, 2, addDate( 1, true ) ],
+	addyears: [ 2, 2, addDate( 12, true ) ],
+	addminutes: [ 2, 2, addTime( 1 ) ],
+	addhours: [ 2, 2, addTime( 60 ) ],
+} );
+
+const evalAst = ( root, vars, ctx ) => {
+	const ev = ( node ) => {
+		switch ( node.type ) {
+			case 'literal':
+				return scalar( node.value, node.literalType === 'string' );
+			case 'variable': {
+				const r = vars.get( node.identifier );
+				need( r.found, r.error || 'formula_unknown_variable' );
+				return scalar( r.value );
+			}
+			case 'unary': {
+				const a = ev( node.argument );
+				if ( node.operator === '!' ) {
+					return boolScalar( ! truthy( a ) );
+				}
+				const n = numeric( a );
+				return scalar( checkedNum( node.operator === '-' ? -n : n ) );
+			}
+			case 'comparison':
+				return boolScalar(
+					compare( node.operator, ev( node.left ), ev( node.right ) )
+				);
+			case 'logical': {
+				const lt = truthy( ev( node.left ) );
+				return lt === ( node.operator === '||' )
+					? boolScalar( lt )
+					: boolScalar( truthy( ev( node.right ) ) );
+			}
+			case 'binary': {
+				const l = ev( node.left );
+				const r = ev( node.right );
+				if ( node.operator === '+' ) {
+					if (
+						! l.s &&
+						! r.s &&
+						canBeNumeric( l ) &&
+						canBeNumeric( r )
+					) {
+						return scalar(
+							checkedNum( numeric( l ) + numeric( r ) )
+						);
+					}
+					return scalar(
+						checkedString( canonical( l ) + canonical( r ) ),
+						true
+					);
+				}
+				const a = numeric( l );
+				const b = numeric( r );
+				if ( node.operator === '/' ) {
+					need( b !== 0, 'formula_division_by_zero' );
+					return scalar( checkedNum( a / b ) );
+				}
+				return scalar(
+					checkedNum( node.operator === '-' ? a - b : a * b )
+				);
+			}
+			default: {
+				const a = node.arguments;
+				if ( node.name === 'if' ) {
+					return ev( a[ truthy( ev( a[ 0 ] ) ) ? 1 : 2 ] );
+				}
+				return FUNCTIONS[ node.name ][ 2 ]( a.map( ev ), ctx );
+			}
+		}
+	};
+	return ev( root );
+};
+
+const parseResult = ( src, caps = EMPTY_OBJ, cache = null, freeze = false ) => {
+	const key =
+		cache && typeof src === 'string'
+			? `${ capKey( caps ) }\u0000${ src }`
+			: null;
+	if ( key !== null && cache.has( key ) ) {
+		return cache.get( key );
+	}
+	let deps = [];
+	let res;
+	try {
+		validSource( src, EXPR_MAX );
+		const tok = tokenize( src );
+		deps = tok.deps;
+		const { ast, calls } = parseTokens( tok.tokens );
+		let badArity = false;
+		for ( const c of calls ) {
+			const def = FUNCTIONS[ c.name ];
+			need(
+				def && ( ! def[ 3 ] || caps?.temporal === true ),
+				'formula_unknown_function'
+			);
+			if (
+				c.arguments.length < def[ 0 ] ||
+				c.arguments.length > def[ 1 ]
+			) {
+				badArity = true;
+			}
+		}
+		need( ! badArity, 'formula_invalid_arity' );
+		res = { success: true, ast, error: null, dependencies: deps };
+	} catch ( e ) {
+		res = {
+			success: false,
+			ast: null,
+			error: e?.formula ? e.code : 'formula_syntax_error',
+			dependencies: e?.formula && e.dependencies ? e.dependencies : deps,
+		};
+	}
+	if ( freeze || cache ) {
+		deepFreeze( res );
+	}
+	if ( key !== null ) {
+		if ( cache.size >= CACHE_MAX ) {
+			cache.delete( cache.keys().next().value );
+		}
+		cache.set( key, res );
+	}
+	return res;
+};
+
+const inspect = ( src, caps, cache = null ) => {
+	const p = parseResult( src, caps, cache );
+	return { dependencies: p.dependencies, error: p.error };
+};
+
+const evalFormula = ( src, env, ctx, caps, cache = null ) => {
+	const parsed = parseResult( src, caps, cache );
 	if ( ! parsed.success ) {
 		return failure( parsed.error, parsed.dependencies );
 	}
-	const resolver = asResolver( variables );
-	const dependencies = unique(
-		parsed.dependencies.map( ( identifier ) => {
-			const resolved = resolver.resolve( identifier );
-			return resolved.found ? resolved.key : identifier;
-		} )
-	);
+	const deps = [];
+	let vars = null;
+	if ( parsed.dependencies.length ) {
+		const resolver = asResolver( env );
+		vars = new Map();
+		for ( const id of parsed.dependencies ) {
+			const r = resolver.resolve( id );
+			vars.set( id, r );
+			const k = r.found ? r.key : id;
+			if ( ! deps.includes( k ) ) {
+				deps.push( k );
+			}
+		}
+	}
 	try {
-		const value = evaluateAst(
-			parsed.ast,
-			resolver,
-			dependencies,
-			context
+		const val = evalAst( parsed.ast, vars, ctx );
+		need( val.t !== 'list', 'formula_invalid_result_type' );
+		need( val.t !== 'invalid', 'formula_non_numeric' );
+		return success(
+			val.t === 'string' ? checkedString( val.v ) : val.v,
+			deps,
+			val.t
 		);
-		if ( value.type === 'list' ) {
-			throw new FormulaError( 'formula_invalid_result_type' );
-		}
-		if ( value.type === 'invalid' ) {
-			throw new FormulaError( 'formula_non_numeric' );
-		}
-		const output =
-			value.type === 'string'
-				? checkedString( value.value )
-				: value.value;
-		return success( output, dependencies, value.type );
-	} catch ( error ) {
-		return failure(
-			error instanceof FormulaError ? error.code : 'formula_syntax_error',
-			dependencies.length ? dependencies : parsed.dependencies
-		);
+	} catch ( e ) {
+		return failure( e?.formula ? e.code : 'formula_syntax_error', deps );
 	}
 };
 
-export const evaluateFormula = (
-	source,
-	variables = {},
-	context = {},
-	capabilities = {}
-) => evaluateFormulaWithCache( source, variables, context, capabilities );
-
-/**
- * Evaluate an authored, equals-prefixed boolean condition.
- *
- * @param {unknown}    source       Authored condition source.
- * @param {Object|Map} variables    Scalar values or a prepared resolver.
- * @param {Object}     context      Injected timezone and server timestamp.
- * @param {Object}     capabilities Explicit formula capabilities.
- * @param {Map|null}   cache        Controller-owned parse cache.
- * @return {{success: boolean, value: unknown, type: string|null, error: string|null, dependencies: string[]}} Result.
- */
-const evaluateConditionWithCache = (
-	source,
-	variables = {},
-	context = {},
-	capabilities = {},
-	cache = null
-) => {
-	try {
-		validSource( source, LIMITS.expressionLength );
-	} catch ( error ) {
-		return failure(
-			error instanceof FormulaError
-				? error.code
-				: 'formula_invalid_source'
-		);
-	}
-	if ( ! source.startsWith( '=' ) ) {
-		return failure( 'formula_syntax_error' );
-	}
-
-	const result = evaluateFormulaWithCache(
-		source.slice( 1 ),
-		variables,
-		context,
-		capabilities,
-		cache
-	);
-	if ( result.success && result.type !== 'boolean' ) {
-		return failure( 'formula_invalid_result_type', result.dependencies );
-	}
-	return result;
-};
-
-export const evaluateCondition = (
-	source,
-	variables = {},
-	context = {},
-	capabilities = {}
-) => evaluateConditionWithCache( source, variables, context, capabilities );
-
-const findFormulaEnd = ( source, start ) => {
-	let depth = 1;
-	let quote = null;
-	let escaped = false;
-	for ( let position = start; position < source.length; position += 1 ) {
-		const character = source[ position ];
-		if ( quote ) {
-			if ( escaped ) {
-				escaped = false;
-			} else if ( character === '\\' ) {
-				escaped = true;
-			} else if ( character === quote ) {
-				quote = null;
-			}
-			continue;
-		}
-		if ( character === "'" || character === '"' ) {
-			quote = character;
-			continue;
-		}
-		if ( character === '(' ) {
-			depth += 1;
-		} else if ( character === ')' ) {
-			depth -= 1;
-			if ( depth === 0 ) {
-				return position;
-			}
-		}
-	}
-	return -1;
-};
-
-const templateSegments = ( source ) => {
-	const segments = [];
-	let literal = '';
-	let position = 0;
-	const pushLiteral = () => {
-		if ( literal ) {
-			segments.push( { type: 'literal', value: literal } );
-			literal = '';
-		}
-	};
-	const push = ( segment ) => {
-		pushLiteral();
-		segments.push( segment );
-		if ( segments.length > LIMITS.templateSegments ) {
-			throw new FormulaError( 'formula_too_many_segments' );
-		}
-	};
-
-	while ( position < source.length ) {
-		if ( source.startsWith( '(=', position ) ) {
-			const end = findFormulaEnd( source, position + 2 );
-			if ( end === -1 ) {
-				throw new FormulaError( 'formula_syntax_error' );
-			}
-			push( {
-				type: 'formula',
-				value: source.slice( position + 2, end ),
-			} );
-			position = end + 1;
-			continue;
-		}
-		if ( source[ position ] === '%' ) {
-			const octet = source.slice( position + 1, position + 3 );
-			if ( /^[0-9a-f]{2}$/iu.test( octet ) ) {
-				literal += source.slice( position, position + 3 );
-				position += 3;
-				continue;
-			}
-			const end = source.indexOf( '%', position + 1 );
-			if ( end !== -1 ) {
-				const identifier = source.slice( position + 1, end ).trim();
-				if ( identifier ) {
-					push( { type: 'placeholder', value: identifier } );
-					position = end + 1;
-					continue;
-				}
-			}
-		}
-		literal += source[ position ];
-		position += 1;
-	}
-	pushLiteral();
-	if ( segments.length > LIMITS.templateSegments ) {
-		throw new FormulaError( 'formula_too_many_segments' );
-	}
-	return segments;
-};
-
-/**
- * Resolve a formula-capable authored template once.
- *
- * @param {unknown}    source    Authored template.
- * @param {Object|Map} variables Scalar values or a prepared resolver.
- * @param {Object}     options   Set `encode` to encode dynamic segments.
- * @param {Map|null}   cache     Controller-owned parse cache.
- * @return {{success: boolean, value: string|null, type: string|null, error: string|null, dependencies: string[]}} Result.
- */
-const resolveTemplateWithCache = (
-	source,
-	variables = {},
-	options = {},
-	cache = null
-) => {
-	try {
-		validSource( source, LIMITS.templateLength );
-	} catch ( error ) {
-		return failure(
-			error instanceof FormulaError
-				? error.code
-				: 'formula_invalid_source'
-		);
-	}
-	const resolver = asResolver( variables );
-	const inspectReferences = ( expression ) => {
-		if ( ! options.strictReferences ) {
-			return { success: true, error: null, dependencies: [] };
-		}
-		const inspection = inspectFormulaWithCache( expression, {}, cache );
-		if ( inspection.error ) {
-			return failure( inspection.error, inspection.dependencies );
-		}
-		const dependencies = [];
-		for ( const identifier of inspection.dependencies ) {
-			const resolved = resolver.resolve( identifier );
-			const dependency = resolved.found ? resolved.key : identifier;
-			if ( ! dependencies.includes( dependency ) ) {
-				dependencies.push( dependency );
-			}
-			if ( ! resolved.found ) {
-				return failure(
-					resolved.error || 'formula_unknown_variable',
-					dependencies
-				);
-			}
-		}
-		return { success: true, error: null, dependencies };
-	};
-	if ( source.startsWith( '=' ) ) {
-		const inspected = inspectReferences( source.slice( 1 ) );
-		if ( ! inspected.success ) {
-			return inspected;
-		}
-		const evaluated = evaluateFormulaWithCache(
-			source.slice( 1 ),
-			resolver,
-			{},
-			{},
-			cache
-		);
-		if ( ! evaluated.success ) {
-			return evaluated;
-		}
-		const value = canonical( scalar( evaluated.value ) );
+const evalCond = ( src, env, ctx, caps, cache = null ) => {
+	const isEq = typeof src === 'string' && src.charCodeAt( 0 ) === 61;
+	const expr = isEq ? src.slice( 1 ) : '';
+	const ok =
+		isEq &&
+		cache &&
+		src.length <= EXPR_MAX &&
+		cache.get( `${ capKey( caps ) }\u0000${ expr }` )?.success;
+	if ( ! ok ) {
 		try {
-			const resolvedDependencies = [
-				...new Set( [
-					...inspected.dependencies,
-					...evaluated.dependencies,
-				] ),
-			];
-			return success(
-				checkedString(
-					options.encode ? encodeRfc3986( value ) : value
-				),
-				resolvedDependencies,
-				'string'
-			);
-		} catch ( error ) {
-			return failure( error.code, [
-				...new Set( [
-					...inspected.dependencies,
-					...evaluated.dependencies,
-				] ),
-			] );
+			validSource( src, EXPR_MAX );
+			need( isEq, 'formula_syntax_error' );
+		} catch ( e ) {
+			return failure( e?.formula ? e.code : 'formula_invalid_source' );
 		}
 	}
-
-	let segments;
-	try {
-		segments = templateSegments( source );
-	} catch ( error ) {
-		return failure(
-			error instanceof FormulaError ? error.code : 'formula_syntax_error'
-		);
-	}
-
-	let output = '';
-	const dependencies = [];
-	const append = ( value, dynamic = false ) => {
-		const next = dynamic && options.encode ? encodeRfc3986( value ) : value;
-		output = checkedString( output + next );
-	};
-	try {
-		for ( const segment of segments ) {
-			if ( segment.type === 'literal' ) {
-				append( segment.value );
-				continue;
-			}
-			if ( segment.type === 'placeholder' ) {
-				const resolved = resolver.resolve( segment.value );
-				const key = resolved.found ? resolved.key : segment.value;
-				if ( ! dependencies.includes( key ) ) {
-					dependencies.push( key );
-				}
-				append(
-					resolved.found ? canonical( scalar( resolved.value ) ) : '',
-					true
-				);
-				continue;
-			}
-			const inspected = inspectReferences( segment.value );
-			inspected.dependencies.forEach( ( dependency ) => {
-				if ( ! dependencies.includes( dependency ) ) {
-					dependencies.push( dependency );
-				}
-			} );
-			if ( ! inspected.success ) {
-				return failure( inspected.error, dependencies );
-			}
-			const evaluated = evaluateFormulaWithCache(
-				segment.value,
-				resolver,
-				{},
-				{},
-				cache
-			);
-			evaluated.dependencies.forEach( ( dependency ) => {
-				if ( ! dependencies.includes( dependency ) ) {
-					dependencies.push( dependency );
-				}
-			} );
-			if ( ! evaluated.success ) {
-				return failure( evaluated.error, dependencies );
-			}
-			append( canonical( scalar( evaluated.value ) ), true );
-		}
-		return success( output, dependencies, 'string' );
-	} catch ( error ) {
-		return failure(
-			error instanceof FormulaError ? error.code : 'formula_syntax_error',
-			dependencies
-		);
-	}
+	const res = evalFormula( expr, env, ctx, caps, cache );
+	return res.success && res.type !== 'boolean'
+		? failure( 'formula_invalid_result_type', res.dependencies )
+		: res;
 };
 
-export const resolveTemplate = ( source, variables = {}, options = {} ) =>
-	resolveTemplateWithCache( source, variables, options );
+const resolveTpl = createTemplateResolver( {
+	validSource,
+	asResolver,
+	inspectFormulaWithCache: inspect,
+	evaluateFormulaWithCache: evalFormula,
+	canonicalScalar: ( v ) => canonical( scalar( v ) ),
+	checkedString,
+	failure,
+	success,
+} );
 
-/**
- * Create one bounded immutable parse cache owned by a form/editor controller.
- * Dropping the returned runtime drops its cache; values are never retained.
- *
- * @return {Object} Formula API bound to one controller lifetime.
- */
-export const createFormulaRuntime = () => {
-	const cache = new Map();
-
-	return Object.freeze( {
-		parseFormula: ( source, capabilities = {} ) =>
-			parseResult( source, capabilities, cache ),
-		inspectFormula: ( source, capabilities = {} ) =>
-			inspectFormulaWithCache( source, capabilities, cache ),
-		evaluateFormula: (
-			source,
-			variables = {},
-			context = {},
-			capabilities = {}
-		) =>
-			evaluateFormulaWithCache(
-				source,
-				variables,
-				context,
-				capabilities,
-				cache
-			),
-		evaluateCondition: (
-			source,
-			variables = {},
-			context = {},
-			capabilities = {}
-		) =>
-			evaluateConditionWithCache(
-				source,
-				variables,
-				context,
-				capabilities,
-				cache
-			),
-		resolveTemplate: ( source, variables = {}, options = {} ) =>
-			resolveTemplateWithCache( source, variables, options, cache ),
+const bindRuntime = ( cache ) =>
+	Object.freeze( {
+		parseFormula: ( s, c ) => parseResult( s, c, cache, true ),
+		inspectFormula: ( s, c ) => inspect( s, c, cache ),
+		evaluateFormula: ( s, v, ctx, c ) => evalFormula( s, v, ctx, c, cache ),
+		evaluateCondition: ( s, v, ctx, c ) => evalCond( s, v, ctx, c, cache ),
+		resolveTemplate: ( s, v, o ) => resolveTpl( s, v, o, cache ),
 	} );
-};
+
+export const createFormulaRuntime = () => bindRuntime( new Map() );
+
+export const {
+	parseFormula,
+	inspectFormula,
+	evaluateFormula,
+	evaluateCondition,
+	resolveTemplate,
+} = bindRuntime( null );

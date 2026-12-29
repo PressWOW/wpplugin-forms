@@ -87,15 +87,6 @@ return array(
 					),
 				),
 				array(
-					'directory' => 'submit-button',
-					'name'      => 'pwforms/submit-button',
-					'source'    => 'blocks/submit-button/block.json',
-					'feature'   => null,
-					'owners'    => array(
-						'shared',
-					),
-				),
-				array(
 					'directory' => 'textarea',
 					'name'      => 'pwforms/textarea',
 					'source'    => 'blocks/textarea/block.json',

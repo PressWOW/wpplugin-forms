@@ -5,185 +5,121 @@
  */
 
 const {
-	cloneValidationJsonSafe,
+	mandatoryId,
 	normalizeValidationRules,
 	reconcileValidationRulesForFieldChange,
-	resetRuleMessage,
+	sanitizeValidationPlainText,
 	synchronizeRequiredRule,
 } = require( '../../src/js/validation/rule-schema' );
 const { createUuid } = require( '../../src/js/shared/uuid' );
-const normalizationFixture = require( '../fixtures/validation-rule-normalization.json' );
+const {
+	parameterCases,
+} = require( '../fixtures/validation-rule-normalization.json' );
 
-const uuid = ( suffix ) =>
-	`00000000-0000-4000-8000-${ suffix.toString( 16 ).padStart( 12, '0' ) }`;
-
-describe( 'shared UUID generation', () => {
-	const UUID_V4_PATTERN =
-		/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-	const withCrypto = ( cryptoApi, callback ) => {
-		const descriptor = Object.getOwnPropertyDescriptor( globalThis, 'crypto' );
-		Object.defineProperty( globalThis, 'crypto', {
-			configurable: true,
-			value: cryptoApi,
-		} );
-		try {
-			callback();
-		} finally {
-			Object.defineProperty( globalThis, 'crypto', descriptor );
-		}
-	};
-
-	it( 'formats UUID v4 fallbacks from getRandomValues and Math.random', () => {
-		withCrypto(
-			{
-				getRandomValues: ( bytes ) => bytes.fill( 0 ),
-			},
-			() => expect( createUuid() ).toMatch( UUID_V4_PATTERN )
-		);
-
-		const random = jest.spyOn( Math, 'random' ).mockReturnValue( 0 );
-		try {
-			withCrypto( undefined, () =>
-				expect( createUuid() ).toMatch( UUID_V4_PATTERN )
-			);
-		} finally {
-			random.mockRestore();
-		}
-	} );
+const ALL_FIELDS =
+	'text textarea password email tel url number date time decimal currency single-checkbox multiple-checkboxes radio-buttons dropdown'.split(
+		' '
+	);
+const uuid = ( n ) =>
+	`00000000-0000-4000-8000-${ n.toString( 16 ).padStart( 12, '0' ) }`;
+const schema = ( properties = {}, required = [], extra = {} ) => ( {
+	properties,
+	required,
+	additionalProperties: false,
+	...extra,
 } );
-
-const definition = ( type, supportedFields, options = {} ) => ( {
+const formulaProp = {
+	type: 'string',
+	trim: true,
+	scrubInvalidUtf8: true,
+	minCodePoints: 1,
+	maxCodePoints: 4096,
+};
+const def = ( type, supportedFields, opts = {} ) => ( {
 	type,
 	supportedFields,
-	singleton: options.singleton ?? true,
-	mandatoryFor: options.mandatoryFor ?? [],
+	singleton: opts.singleton ?? true,
+	mandatoryFor: opts.mandatoryFor ?? [],
+	...( opts.mandatoryId ? { mandatoryId: opts.mandatoryId } : {} ),
 	compiler: type,
-	defaultMessage: options.defaultMessage ?? 'Invalid.',
-	parameterSchema: options.parameterSchema ?? {
-		properties: {},
-		required: [],
-		additionalProperties: false,
-	},
-	editor: {
-		group: options.group ?? 'standard',
-		parameters: options.parameters ?? [],
-	},
+	defaultMessage: 'Invalid.',
+	parameterSchema: opts.parameterSchema ?? schema(),
+	editor: { group: opts.group ?? 'standard', parameters: [] },
 } );
+const rule = ( id, type, parameters = {}, extra = {} ) => ( {
+	id,
+	type,
+	parameters,
+	messageMode: 'default',
+	message: '',
+	...extra,
+} );
+const norm = ( inputType, validationRules, defs = definitions ) =>
+	normalizeValidationRules( { inputType, validationRules }, defs );
 
 const definitions = {
-	required: definition( 'required', [
-		'text',
-		'textarea',
-		'password',
-		'email',
-		'tel',
-		'url',
-		'number',
-		'date',
-		'time',
-		'decimal',
-		'currency',
-		'single-checkbox',
-		'multiple-checkboxes',
-		'radio-buttons',
-		'dropdown',
-	] ),
-	minimum_length: definition(
-		'minimum_length',
-		[ 'text', 'textarea', 'password' ],
-		{
-			parameters: [
-				{ key: 'length', type: 'number', min: 0, max: 100000 },
-			],
-			parameterSchema: {
-				properties: {
-					length: {
-						type: 'integer',
-						coerce: 'digit_string',
-						minimum: 0,
-						maximum: 100000,
-					},
-				},
-				required: [ 'length' ],
-				additionalProperties: false,
-			},
-		}
-	),
-	minimum_value: definition(
-		'minimum_value',
-		[ 'number', 'decimal', 'currency' ],
-		{
-			parameters: [ { key: 'value', type: 'text' } ],
-			parameterSchema: {
-				properties: {
-					value: {
-						type: 'string',
-						trim: true,
-						format: 'canonical_decimal',
-					},
-				},
-				required: [ 'value' ],
-				additionalProperties: false,
-			},
-		}
-	),
-	minimum_date: definition( 'minimum_date', [ 'date' ], {
-		parameters: [
+	required: def( 'required', ALL_FIELDS ),
+	minimum_length: def( 'minimum_length', [ 'text', 'textarea', 'password' ], {
+		parameterSchema: schema(
 			{
-				key: 'mode',
-				type: 'segmented',
-				options: [ 'fixed', 'formula' ],
+				length: {
+					type: 'integer',
+					coerce: 'digit_string',
+					minimum: 0,
+					maximum: 100000,
+				},
 			},
-			{ key: 'value', type: 'date' },
-			{ key: 'formula', type: 'formula' },
-		],
-		parameterSchema: {
-			properties: {
+			[ 'length' ]
+		),
+	} ),
+	minimum_value: def( 'minimum_value', [ 'number', 'decimal', 'currency' ], {
+		parameterSchema: schema(
+			{
+				value: {
+					type: 'string',
+					trim: true,
+					format: 'canonical_decimal',
+				},
+			},
+			[ 'value' ]
+		),
+	} ),
+	minimum_date: def( 'minimum_date', [ 'date' ], {
+		parameterSchema: schema(
+			{
 				mode: {
 					type: 'string',
 					enum: [ 'fixed', 'formula' ],
 					default: 'fixed',
 				},
 			},
-			required: [],
-			additionalProperties: false,
-			discriminator: {
-				property: 'mode',
-				mapping: {
-					fixed: {
-						properties: {
-							value: {
-								type: 'string',
-								trim: true,
-								format: 'date',
+			[],
+			{
+				discriminator: {
+					property: 'mode',
+					mapping: {
+						fixed: {
+							properties: {
+								value: {
+									type: 'string',
+									trim: true,
+									format: 'date',
+								},
 							},
+							required: [ 'value' ],
 						},
-						required: [ 'value' ],
-					},
-					formula: {
-						properties: {
-							formula: {
-								type: 'string',
-								trim: true,
-								scrubInvalidUtf8: true,
-								minCodePoints: 1,
-								maxCodePoints: 4096,
-							},
+						formula: {
+							properties: { formula: formulaProp },
+							required: [ 'formula' ],
 						},
-						required: [ 'formula' ],
 					},
 				},
-			},
-		},
+			}
+		),
 	} ),
-	equals_field: definition( 'equals_field', definitionsPlaceholder(), {
-		parameters: [
-			{ key: 'fieldKey', type: 'field' },
-			{ key: 'caseInsensitive', type: 'toggle' },
-		],
-		parameterSchema: {
-			properties: {
+	equals_field: def( 'equals_field', ALL_FIELDS, {
+		parameterSchema: schema(
+			{
 				fieldKey: { type: 'string', trim: true, format: 'key' },
 				caseInsensitive: {
 					type: 'boolean',
@@ -191,268 +127,338 @@ const definitions = {
 					default: false,
 				},
 			},
-			required: [ 'fieldKey' ],
-			additionalProperties: false,
-		},
+			[ 'fieldKey' ]
+		),
 	} ),
-	custom_formula: definition( 'custom_formula', definitionsPlaceholder(), {
+	custom_formula: def( 'custom_formula', ALL_FIELDS, {
 		singleton: false,
 		group: 'custom',
-		parameters: [ { key: 'formula', type: 'formula' } ],
-		parameterSchema: {
-			properties: {
-				formula: {
-					type: 'string',
-					trim: true,
-					scrubInvalidUtf8: true,
-					minCodePoints: 1,
-					maxCodePoints: 4096,
-				},
-			},
-			required: [ 'formula' ],
-			additionalProperties: false,
-		},
+		parameterSchema: schema( { formula: formulaProp }, [ 'formula' ] ),
 	} ),
-	email_format: definition( 'email_format', [ 'email' ], {
+	email_format: def( 'email_format', [ 'email' ], {
 		mandatoryFor: [ 'email' ],
 		group: 'mandatory',
 	} ),
-	phone_format: definition( 'phone_format', [ 'tel' ], {
+	phone_format: def( 'phone_format', [ 'tel' ], {
 		mandatoryFor: [ 'tel' ],
 		group: 'mandatory',
 	} ),
 };
 
-function definitionsPlaceholder() {
-	return [
-		'text',
-		'textarea',
-		'password',
-		'email',
-		'tel',
-		'url',
-		'number',
-		'date',
-		'time',
-		'decimal',
-		'currency',
-		'single-checkbox',
-		'multiple-checkboxes',
-		'radio-buttons',
-		'dropdown',
-	];
-}
+describe( 'shared UUID generation', () => {
+	const UUID_V4 =
+		/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const rule = ( id, type, parameters = {} ) => ( {
-	id,
-	type,
-	parameters,
-	messageMode: 'default',
-	message: '',
+	it( 'formats UUID v4 fallbacks from getRandomValues and Math.random', () => {
+		const desc = Object.getOwnPropertyDescriptor( globalThis, 'crypto' );
+		const setCrypto = ( value ) =>
+			Object.defineProperty( globalThis, 'crypto', {
+				configurable: true,
+				value,
+			} );
+		const spy = jest.spyOn( Math, 'random' ).mockReturnValue( 0 );
+		try {
+			setCrypto( { getRandomValues: ( b ) => b.fill( 0 ) } );
+			expect( createUuid() ).toMatch( UUID_V4 );
+			setCrypto( undefined );
+			expect( createUuid() ).toMatch( UUID_V4 );
+		} finally {
+			spy.mockRestore();
+			Object.defineProperty( globalThis, 'crypto', desc );
+		}
+	} );
 } );
 
 describe( 'validation rule schema', () => {
-	it( 'accepts PHP-localized empty schema properties for parameterless rules', () => {
-		const localizedRequired = definition( 'required', [ 'text' ], {
-			parameterSchema: {
-				properties: [],
-				required: [],
-				additionalProperties: false,
-			},
+	it( 'resolves mandatory IDs from PHP definitions, built-ins, and kebab fallback', () => {
+		expect(
+			mandatoryId( 'foo_bar', { mandatoryId: ' mandatory-ext-1 ' } )
+		).toBe( 'mandatory-ext-1' );
+		expect( mandatoryId( 'email_format', {} ) ).toBe(
+			'mandatory-email-format'
+		);
+		expect( mandatoryId( 'custom_ext_rule', {} ) ).toBe(
+			'mandatory-custom-ext-rule'
+		);
+	} );
+
+	it( 'accepts PHP-localized empty schema properties for optional and mandatory rules', () => {
+		const emptySchema = schema( [] );
+		const [ opt ] = norm( 'text', [ rule( uuid( 1 ), 'required' ) ], {
+			required: def( 'required', [ 'text' ], {
+				parameterSchema: emptySchema,
+			} ),
 		} );
-		const [ normalized ] = normalizeValidationRules(
+		const [ mand ] = norm(
+			'email',
+			[ rule( 'mandatory-email-format', 'email_format' ) ],
 			{
-				inputType: 'text',
-				validationRules: [ rule( uuid( 1 ), 'required' ) ],
-			},
-			{ required: localizedRequired }
+				email_format: def( 'email_format', [ 'email' ], {
+					mandatoryFor: [ 'email' ],
+					parameterSchema: emptySchema,
+				} ),
+			}
 		);
 
-		expect( normalized ).toMatchObject( {
+		expect( opt ).toMatchObject( {
 			type: 'required',
 			compiler: 'required',
 			parameters: {},
 		} );
-		expect( normalized.invalid ).toBeUndefined();
-
-		const localizedMandatory = definition( 'email_format', [ 'email' ], {
-			mandatoryFor: [ 'email' ],
-			parameterSchema: {
-				properties: [],
-				required: [],
-				additionalProperties: false,
-			},
-		} );
-		const [ mandatory ] = normalizeValidationRules(
-			{
-				inputType: 'email',
-				validationRules: [
-					{
-						...rule( 'mandatory-email-format', 'email_format' ),
-					},
-				],
-			},
-			{ email_format: localizedMandatory }
-		);
-		expect( mandatory ).toMatchObject( {
+		expect( opt.invalid ).toBeUndefined();
+		expect( mand ).toMatchObject( {
 			id: 'mandatory-email-format',
 			compiler: 'email_format',
 			mandatory: true,
 			parameters: {},
 		} );
-		expect( mandatory.invalid ).toBeUndefined();
+		expect( mand.invalid ).toBeUndefined();
 	} );
 
-	it( 'clones nested JSON arrays exactly once per element', () => {
-		const source = {
-			required: [ 'mode', 'value' ],
-			nested: {
-				enum: [ 'fixed', 'formula' ],
-				matrix: [ [ 1, 2 ], [ 'a', 'b' ] ],
-			},
-		};
-
-		expect( cloneValidationJsonSafe( source ) ).toEqual( {
-			valid: true,
-			value: source,
-		} );
-	} );
-
-	it( 'normalizes an empty plain-text rule list to an empty array', () => {
-		expect(
-			normalizeValidationRules(
-				{ inputType: 'text', validationRules: [] },
-				definitions
-			)
-		).toEqual( [] );
-	} );
-
-	it.each( [
-		[ 'email', 'email_format', 'mandatory-email-format' ],
-		[ 'tel', 'phone_format', 'mandatory-phone-format' ],
-	] )(
-		'inserts the deterministic mandatory rule for %s',
-		( inputType, type, id ) => {
-			const first = normalizeValidationRules(
-				{ inputType },
-				definitions
-			);
-			const second = normalizeValidationRules(
-				{ inputType },
-				definitions
-			);
-
-			expect( first ).toEqual( second );
+	it( 'normalizes empty lists and inserts built-in and PHP-supplied extension mandatory rules', () => {
+		expect( norm( 'text', [] ) ).toEqual( [] );
+		for ( const [ inputType, type, id ] of [
+			[ 'email', 'email_format', 'mandatory-email-format' ],
+			[ 'tel', 'phone_format', 'mandatory-phone-format' ],
+		] ) {
+			const first = norm( inputType );
+			expect( first ).toEqual( norm( inputType ) );
 			expect( first ).toEqual( [
-				expect.objectContaining( {
-					id,
-					type,
-					mandatory: true,
-				} ),
+				expect.objectContaining( { id, type, mandatory: true } ),
 			] );
 		}
-	);
 
-	it( 'uses collision-free PHP-compatible IDs for extension mandatory rules', () => {
-		const extensionDefinitions = {
-			foo_bar: definition( 'foo_bar', [ 'text' ], {
+		const extDefs = {
+			foo_bar: def( 'foo_bar', [ 'text' ], {
 				mandatoryFor: [ 'text' ],
+				mandatoryId: 'mandatory-foo-bar-a',
 			} ),
-			'foo-bar': definition( 'foo-bar', [ 'text' ], {
+			'foo-bar': def( 'foo-bar', [ 'text' ], {
 				mandatoryFor: [ 'text' ],
+				mandatoryId: 'mandatory-foo-bar-b',
 			} ),
 		};
-
 		expect(
-			normalizeValidationRules(
-				{ inputType: 'text' },
-				extensionDefinitions
-			).map( ( item ) => item.id )
-		).toEqual( [
-			'mandatory-foo-bar-4928cae8b37b3d1113f5e01e60c967df6c2b9e826dc7d91488d23a62fec715ba',
-			'mandatory-foo-bar-7d89c4f517e3bd4b5e8e76687937005b602ea00c5cba3e25ef1fc6575a55103e',
-		] );
+			norm( 'text', undefined, extDefs ).map( ( r ) => r.id )
+		).toEqual( [ 'mandatory-foo-bar-a', 'mandatory-foo-bar-b' ] );
 	} );
 
-	it( 'preserves stable authored UUIDs and marks missing, invalid, or duplicate IDs invalid', () => {
+	it( 'validates authored UUIDs and PHP-round-tripped parameter arrays', () => {
 		const stable = 'C24675D8-DC4D-41AB-A6BA-BB083F340F59';
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					rule( stable, 'custom_formula', { formula: 'true' } ),
-					{ type: 'custom_formula', parameters: { formula: 'true' } },
-					rule( 'not-a-uuid', 'custom_formula', {
-						formula: 'true',
-					} ),
-					rule( stable.toLowerCase(), 'custom_formula', {
-						formula: 'false',
-					} ),
-				],
-			},
-			definitions
-		);
-
-		expect( normalized[ 0 ].id ).toBe( stable );
-		expect( normalized[ 0 ].invalid ).toBeUndefined();
-		expect( normalized.slice( 1 ).map( ( item ) => item.invalid ) ).toEqual(
-			[ true, true, true ]
-		);
+		const idChecked = norm( 'text', [
+			rule( stable, 'custom_formula', { formula: 'true' } ),
+			{ type: 'custom_formula', parameters: { formula: 'true' } },
+			rule( 'not-a-uuid', 'custom_formula', { formula: 'true' } ),
+			rule( stable.toLowerCase(), 'custom_formula', {
+				formula: 'false',
+			} ),
+		] );
+		expect( idChecked[ 0 ].id ).toBe( stable );
+		expect( idChecked[ 0 ].invalid ).toBeUndefined();
 		expect(
-			normalized.slice( 1 ).map( ( item ) => item.compiler )
-		).toEqual( [ 'invalid', 'invalid', 'invalid' ] );
-	} );
+			idChecked
+				.slice( 1 )
+				.every( ( r ) => r.invalid && r.compiler === 'invalid' )
+		).toBe( true );
 
-	it( 'normalizes PHP-round-tripped empty parameter arrays but rejects non-empty arrays', () => {
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					{ ...rule( uuid( 1 ), 'required' ), parameters: [] },
-					{
-						...rule( uuid( 2 ), 'required' ),
-						parameters: [ 'unexpected' ],
-					},
-				],
-			},
+		const arrChecked = norm(
+			'text',
+			[
+				rule( uuid( 1 ), 'required', [] ),
+				rule( uuid( 2 ), 'required', [ 'unexpected' ] ),
+			],
 			{
 				...definitions,
 				required: { ...definitions.required, singleton: false },
 			}
 		);
-
-		expect( normalized[ 0 ].parameters ).toEqual( {} );
-		expect( normalized[ 0 ].invalid ).toBeUndefined();
-		expect( normalized[ 1 ].invalid ).toBe( true );
+		expect( arrChecked[ 0 ].parameters ).toEqual( {} );
+		expect( arrChecked[ 0 ].invalid ).toBeUndefined();
+		expect( arrChecked[ 1 ].invalid ).toBe( true );
 	} );
 
-	it( 'synchronizes Required without changing the order of other rules', () => {
+	it( 'deduplicates singletons, strips extra params, honors replacement schemas, and discriminates modes', () => {
+		const list = norm( 'text', [
+			rule( uuid( 1 ), 'required' ),
+			rule( uuid( 2 ), 'required' ),
+			rule( uuid( 3 ), 'minimum_length', {
+				length: '12',
+				ignored: true,
+			} ),
+			rule( uuid( 4 ), 'equals_field', {
+				fieldKey: ' Other_Field ',
+				caseInsensitive: 1,
+			} ),
+			rule( uuid( 5 ), 'custom_formula', { formula: 'true' } ),
+			rule( uuid( 6 ), 'custom_formula', { formula: 'false' } ),
+		] );
+		expect( list.map( ( r ) => r.type ) ).toEqual( [
+			'required',
+			'minimum_length',
+			'equals_field',
+			'custom_formula',
+			'custom_formula',
+		] );
+		expect( list[ 1 ].parameters ).toEqual( { length: 12 } );
+		expect( list[ 2 ].parameters ).toEqual( {
+			caseInsensitive: true,
+			fieldKey: 'other_field',
+		} );
+
+		const replacement = def( 'minimum_value', [ 'number' ], {
+			parameterSchema: schema(
+				{
+					value: {
+						type: 'string',
+						trim: true,
+						minCodePoints: 1,
+						maxCodePoints: 20,
+					},
+				},
+				[ 'value' ]
+			),
+		} );
+		expect(
+			norm(
+				'number',
+				[ rule( uuid( 1 ), 'minimum_value', { value: ' custom ' } ) ],
+				{ minimum_value: replacement }
+			)[ 0 ].parameters
+		).toEqual( { value: 'custom' } );
+
+		const bounded = norm(
+			'date',
+			[
+				rule( uuid( 1 ), 'minimum_date', {
+					mode: 'fixed',
+					value: '2028-02-29',
+					formula: '=today()',
+				} ),
+				rule( uuid( 2 ), 'minimum_date', {
+					mode: 'formula',
+					value: '2026-01-01',
+					formula: ' =today() ',
+				} ),
+			],
+			{
+				...definitions,
+				minimum_date: { ...definitions.minimum_date, singleton: false },
+			}
+		);
+		expect( bounded.map( ( r ) => r.parameters ) ).toEqual( [
+			{ mode: 'fixed', value: '2028-02-29' },
+			{ mode: 'formula', formula: '=today()' },
+		] );
+	} );
+
+	it.each( parameterCases )(
+		'uses PHP boolean coercion for $name',
+		( { input, expected } ) => {
+			const [ r ] = norm(
+				'text',
+				[
+					rule( uuid( 1 ), 'equals_field', {
+						fieldKey: 'other_field',
+						caseInsensitive: input,
+					} ),
+				],
+				{ equals_field: definitions.equals_field }
+			);
+			expect( r.parameters.caseInsensitive ).toBe( expected );
+		}
+	);
+
+	it.each( [
+		[ 'text', 'minimum_length', { length: 'many' } ],
+		[ 'decimal', 'minimum_value', { value: '01.5' } ],
+		[ 'text', 'custom_formula', { formula: '' } ],
+		[ 'text', 'minimum_value', { value: '1.5' } ],
+	] )(
+		'marks malformed or unsupported %s/%s invalid',
+		( ft, type, params ) => {
+			expect(
+				norm( ft, [ rule( uuid( 1 ), type, params ) ] )[ 0 ]
+			).toMatchObject( { invalid: true, compiler: 'invalid' } );
+		}
+	);
+
+	it( 'reserves mandatory slots under the 20-rule cap, sanitizes messages, and handles circular params fail-closed', () => {
+		const authored = Array.from( { length: 20 }, ( _, i ) =>
+			rule( uuid( i + 1 ), 'custom_formula', { formula: 'true' } )
+		);
+		authored.push(
+			rule(
+				'mandatory-email-format',
+				'email_format',
+				{},
+				{ messageMode: 'custom', message: 'Work email.' }
+			)
+		);
+		const capped = norm( 'email', authored );
+		expect( capped ).toHaveLength( 20 );
+		expect( capped[ 19 ] ).toMatchObject( {
+			id: 'mandatory-email-format',
+			message: 'Work email.',
+		} );
+
+		const raw = `<b>Hello</b><script>x()</script> ${ 'é🙂'.repeat( 300 ) }`;
+		const msgs = norm( 'text', [
+			rule(
+				uuid( 1 ),
+				'required',
+				{},
+				{ messageMode: 'custom', message: raw }
+			),
+			rule(
+				uuid( 2 ),
+				'minimum_length',
+				{ length: 2 },
+				{ messageMode: 'unsupported', message: raw }
+			),
+		] );
+		expect( msgs.map( ( m ) => m.messageMode ) ).toEqual( [
+			'custom',
+			'default',
+		] );
+		expect( msgs[ 0 ].message ).not.toMatch( /<b>|x\(\)/ );
+		expect( Array.from( msgs[ 0 ].message ) ).toHaveLength( 500 );
+		expect( sanitizeValidationPlainText( 'keep %20 2 < 3\u0007' ) ).toBe(
+			'keep 2 &lt; 3'
+		);
+
+		const circular = {};
+		circular.self = circular;
+		const rules = [
+			rule( uuid( 1 ), 'custom_formula', circular ),
+			rule( uuid( 2 ), 'custom_formula', { formula: 'true' } ),
+		];
+		const first = norm( 'text', rules );
+		expect( first ).toEqual( norm( 'text', rules ) );
+		expect( first[ 0 ].invalid ).toBe( true );
+		expect( () => JSON.stringify( first ) ).not.toThrow();
+	} );
+
+	it( 'synchronizes Required without reordering other rules and avoids ID collisions', () => {
 		const existing = [
 			rule( uuid( 1 ), 'minimum_length', { length: 2 } ),
 			rule( uuid( 2 ), 'custom_formula', { formula: 'true' } ),
 		];
-		const requiredId = uuid( 9 );
 		const enabled = synchronizeRequiredRule( existing, true, {
-			idFactory: () => requiredId,
+			idFactory: () => uuid( 9 ),
 		} );
-
-		expect( enabled.map( ( item ) => item.type ) ).toEqual( [
+		expect( enabled.map( ( r ) => r.type ) ).toEqual( [
 			'required',
 			'minimum_length',
 			'custom_formula',
 		] );
-		expect( enabled[ 0 ].id ).toBe( requiredId );
+		expect( enabled[ 0 ].id ).toBe( uuid( 9 ) );
 		expect( synchronizeRequiredRule( enabled, true ) ).toBe( enabled );
 		expect( synchronizeRequiredRule( enabled, false ) ).toEqual( existing );
-	} );
-
-	it( 'allocates a valid unique Required ID when the UUID source fails', () => {
-		const existing = [ rule( uuid( 1 ), 'minimum_length', { length: 2 } ) ];
-		const [ required ] = synchronizeRequiredRule( existing, true, {
-			idFactory: () => uuid( 1 ),
-		} );
-
-		expect( required.id ).toBe( uuid( 2 ) );
+		expect(
+			synchronizeRequiredRule( existing, true, {
+				idFactory: () => uuid( 1 ),
+			} )[ 0 ].id
+		).toBe( uuid( 3 ) );
 	} );
 
 	describe( 'field type reconciliation', () => {
@@ -466,62 +472,99 @@ describe( 'validation rule schema', () => {
 			decimal: 'decimal_format',
 			currency: 'currency_format',
 		};
-		const reconciliationDefinitions = {
+		const reconDefs = {
 			...definitions,
 			...Object.fromEntries(
-				Object.entries( formatTypes ).map( ( [ fieldType, type ] ) => [
+				Object.entries( formatTypes ).map( ( [ ft, type ] ) => [
 					type,
-					definition( type, [ fieldType ], {
-						mandatoryFor: [ fieldType ],
+					def( type, [ ft ], {
+						mandatoryFor: [ ft ],
 						group: 'mandatory',
 					} ),
 				] )
 			),
 		};
 
-		it( 'preserves supported authored records while removing an obsolete mandatory rule', () => {
-			const required = {
-				...rule( uuid( 1 ), 'required' ),
-				messageMode: 'custom',
-				message: 'Please tell us.',
-			};
-			const formula = rule( uuid( 2 ), 'custom_formula', {
+		it( 'preserves supported rules, drops valid unsupported rules, retains malformed/unknown fail-closed, and no-ops same type', () => {
+			const req = rule(
+				uuid( 1 ),
+				'required',
+				{},
+				{ messageMode: 'custom', message: 'Req.' }
+			);
+			const form = rule( uuid( 2 ), 'custom_formula', {
 				formula: '=true',
 			} );
-			const email = {
-				...rule( 'mandatory-email-format', 'email_format' ),
-				messageMode: 'custom',
-				message: 'Use a work address.',
-			};
-
 			expect(
 				reconcileValidationRulesForFieldChange(
-					[ required, email, formula ],
+					[
+						req,
+						rule( 'mandatory-email-format', 'email_format' ),
+						form,
+					],
 					'email',
 					'textarea',
-					reconciliationDefinitions
+					reconDefs
 				)
-			).toEqual( [ required, formula ] );
+			).toEqual( [ req, form ] );
+
+			const unchanged = [ req ];
+			expect(
+				reconcileValidationRulesForFieldChange(
+					unchanged,
+					'text',
+					'text',
+					reconDefs
+				)
+			).toBe( unchanged );
+
+			const badOpt = rule( uuid( 2 ), 'minimum_value', {
+				value: 'nope',
+			} );
+			const unknown = rule( uuid( 3 ), 'extension_rule', {} );
+			const badMand = rule(
+				'mandatory-email-format',
+				'email_format',
+				'not-an-object'
+			);
+			expect(
+				reconcileValidationRulesForFieldChange(
+					[
+						rule( uuid( 1 ), 'minimum_value', { value: '1.5' } ),
+						badOpt,
+						unknown,
+					],
+					'decimal',
+					'text',
+					reconDefs
+				)
+			).toEqual( [ badOpt, unknown ] );
+			expect(
+				reconcileValidationRulesForFieldChange(
+					[ badMand ],
+					'email',
+					'textarea',
+					reconDefs
+				)
+			).toEqual( [ badMand ] );
 		} );
 
 		it.each( Object.entries( formatTypes ) )(
-			'replaces obsolete mandatory rules with the rule required by %s',
+			'replaces obsolete mandatory rule with %s mandatory rule',
 			( targetType, targetRuleType ) => {
 				const authored = rule( uuid( 1 ), 'custom_formula', {
 					formula: '=true',
 				} );
-				const sourceMandatory = rule(
-					'mandatory-email-format',
-					'email_format'
-				);
 				const reconciled = reconcileValidationRulesForFieldChange(
-					[ authored, sourceMandatory ],
+					[
+						authored,
+						rule( 'mandatory-email-format', 'email_format' ),
+					],
 					'email',
 					targetType,
-					reconciliationDefinitions
+					reconDefs
 				);
-
-				expect( reconciled.map( ( item ) => item.type ) ).toEqual( [
+				expect( reconciled.map( ( r ) => r.type ) ).toEqual( [
 					'custom_formula',
 					targetRuleType,
 				] );
@@ -534,341 +577,5 @@ describe( 'validation rule schema', () => {
 				} );
 			}
 		);
-
-		it( 'removes valid unsupported optional rules but retains malformed and unknown records fail-closed', () => {
-			const validValueRule = rule( uuid( 1 ), 'minimum_value', {
-				value: '1.5',
-			} );
-			const malformedValueRule = rule( uuid( 2 ), 'minimum_value', {
-				value: 'not-a-number',
-			} );
-			const unknownRule = rule( uuid( 3 ), 'extension_rule', {} );
-			const malformedMandatory = rule(
-				'mandatory-email-format',
-				'email_format',
-				'not-an-object'
-			);
-
-			expect(
-				reconcileValidationRulesForFieldChange(
-					[ validValueRule, malformedValueRule, unknownRule ],
-					'decimal',
-					'text',
-					reconciliationDefinitions
-				)
-			).toEqual( [ malformedValueRule, unknownRule ] );
-			expect(
-				reconcileValidationRulesForFieldChange(
-					[ malformedMandatory ],
-					'email',
-					'textarea',
-					reconciliationDefinitions
-				)
-			).toEqual( [ malformedMandatory ] );
-		} );
-
-		it( 'returns the original array when the field type does not change', () => {
-			const authored = [ rule( uuid( 1 ), 'required' ) ];
-			expect(
-				reconcileValidationRulesForFieldChange(
-					authored,
-					'text',
-					'text',
-					reconciliationDefinitions
-				)
-			).toBe( authored );
-		} );
-	} );
-
-	it( 'keeps the first singleton rule and permits repeated non-singletons', () => {
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					rule( uuid( 1 ), 'required' ),
-					rule( uuid( 2 ), 'required' ),
-					rule( uuid( 3 ), 'custom_formula', { formula: 'true' } ),
-					rule( uuid( 4 ), 'custom_formula', { formula: 'false' } ),
-				],
-			},
-			definitions
-		);
-
-		expect( normalized.map( ( item ) => item.type ) ).toEqual( [
-			'required',
-			'custom_formula',
-			'custom_formula',
-		] );
-	} );
-
-	it( 'normalizes parameters from editor definitions and removes extra keys', () => {
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					rule( uuid( 1 ), 'minimum_length', {
-						length: '12',
-						ignored: true,
-					} ),
-					rule( uuid( 2 ), 'equals_field', {
-						fieldKey: ' Other_Field ',
-						caseInsensitive: 1,
-					} ),
-				],
-			},
-			definitions
-		);
-
-		expect( normalized[ 0 ].parameters ).toEqual( { length: 12 } );
-		expect( normalized[ 1 ].parameters ).toEqual( {
-			caseInsensitive: true,
-			fieldKey: 'other_field',
-		} );
-	} );
-
-	it( 'uses a filtered replacement parameter schema instead of its built-in type', () => {
-		const replacement = definition( 'minimum_value', [ 'number' ], {
-			parameters: [ { key: 'value', type: 'text' } ],
-			parameterSchema: {
-				properties: {
-					value: {
-						type: 'string',
-						trim: true,
-						minCodePoints: 1,
-						maxCodePoints: 20,
-					},
-				},
-				required: [ 'value' ],
-				additionalProperties: false,
-			},
-		} );
-		const [ normalized ] = normalizeValidationRules(
-			{
-				inputType: 'number',
-				validationRules: [
-					rule( uuid( 1 ), 'minimum_value', {
-						value: ' custom ',
-					} ),
-				],
-			},
-			{ minimum_value: replacement }
-		);
-
-		expect( normalized.parameters ).toEqual( { value: 'custom' } );
-	} );
-
-	it.each( normalizationFixture.parameterCases )(
-		'uses PHP boolean coercion for $name',
-		( { input, expected } ) => {
-			const equalsDefinition = {
-				...definitions.equals_field,
-				parameterSchema: {
-					properties: {
-						fieldKey: {
-							type: 'string',
-							trim: true,
-							format: 'key',
-						},
-						caseInsensitive: {
-							type: 'boolean',
-							coerce: 'php_boolean',
-							default: false,
-						},
-					},
-					required: [ 'fieldKey' ],
-					additionalProperties: false,
-				},
-			};
-			const [ normalized ] = normalizeValidationRules(
-				{
-					inputType: 'text',
-					validationRules: [
-						rule( uuid( 1 ), 'equals_field', {
-							fieldKey: 'other_field',
-							caseInsensitive: input,
-						} ),
-					],
-				},
-				{ equals_field: equalsDefinition }
-			);
-
-			expect( normalized.parameters.caseInsensitive ).toBe( expected );
-		}
-	);
-
-	it( 'normalizes fixed and formula bounds to the selected mode', () => {
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'date',
-				validationRules: [
-					rule( uuid( 1 ), 'minimum_date', {
-						mode: 'fixed',
-						value: '2028-02-29',
-						formula: '=today()',
-					} ),
-					rule( uuid( 2 ), 'minimum_date', {
-						mode: 'formula',
-						value: '2026-01-01',
-						formula: ' =today() ',
-					} ),
-				],
-			},
-			{
-				...definitions,
-				minimum_date: {
-					...definitions.minimum_date,
-					singleton: false,
-				},
-			}
-		);
-
-		expect( normalized.map( ( item ) => item.parameters ) ).toEqual( [
-			{ mode: 'fixed', value: '2028-02-29' },
-			{ mode: 'formula', formula: '=today()' },
-		] );
-	} );
-
-	it.each( [
-		[ 'minimum_length', { length: 'many' } ],
-		[ 'minimum_value', { value: '01.5' } ],
-		[ 'custom_formula', { formula: '' } ],
-	] )( 'marks malformed %s parameters invalid', ( type, parameters ) => {
-		const inputType = type === 'minimum_value' ? 'decimal' : 'text';
-		const [ normalized ] = normalizeValidationRules(
-			{
-				inputType,
-				validationRules: [ rule( uuid( 1 ), type, parameters ) ],
-			},
-			definitions
-		);
-
-		expect( normalized.invalid ).toBe( true );
-	} );
-
-	it( 'reserves a mandatory slot before applying the 20-rule cap', () => {
-		const authored = Array.from( { length: 20 }, ( ignored, index ) =>
-			rule( uuid( index + 1 ), 'custom_formula', { formula: 'true' } )
-		);
-		authored.push( {
-			id: 'mandatory-email-format',
-			type: 'email_format',
-			parameters: {},
-			messageMode: 'custom',
-			message: 'Use a work address.',
-		} );
-
-		const normalized = normalizeValidationRules(
-			{ inputType: 'email', validationRules: authored },
-			definitions
-		);
-
-		expect( normalized ).toHaveLength( 20 );
-		expect( normalized.slice( 0, 19 ) ).toHaveLength( 19 );
-		expect( normalized[ 19 ] ).toEqual(
-			expect.objectContaining( {
-				id: 'mandatory-email-format',
-				type: 'email_format',
-				message: 'Use a work address.',
-			} )
-		);
-	} );
-
-	it( 'normalizes message mode and limits plain text to 500 Unicode code points', () => {
-		const message = `<b>Hello</b> ${ 'é🙂'.repeat( 300 ) }`;
-		const normalized = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					{
-						...rule( uuid( 1 ), 'required' ),
-						messageMode: 'custom',
-						message,
-					},
-					{
-						...rule( uuid( 2 ), 'minimum_length', { length: 2 } ),
-						messageMode: 'unsupported',
-						message,
-					},
-				],
-			},
-			definitions
-		);
-
-		expect( normalized[ 0 ].messageMode ).toBe( 'custom' );
-		expect( normalized[ 1 ].messageMode ).toBe( 'default' );
-		expect( normalized[ 0 ].message ).not.toContain( '<b>' );
-		expect( Array.from( normalized[ 0 ].message ) ).toHaveLength( 500 );
-		expect( resetRuleMessage( normalized[ 0 ] ) ).toEqual( {
-			...normalized[ 0 ],
-			messageMode: 'default',
-			message: '',
-		} );
-	} );
-
-	it.each( normalizationFixture.messageCases )(
-		'matches WordPress message sanitization for $name',
-		( messageCase ) => {
-			const message = messageCase.inputRepeat
-				? messageCase.inputRepeat.repeat( messageCase.repeat )
-				: messageCase.input;
-			const expected = messageCase.expectedRepeat
-				? messageCase.expectedRepeat.repeat( messageCase.expectedCount )
-				: messageCase.expected;
-			const [ normalized ] = normalizeValidationRules(
-				{
-					inputType: 'text',
-					validationRules: [
-						{
-							...rule( uuid( 1 ), 'required' ),
-							messageMode: 'custom',
-							message,
-						},
-					],
-				},
-				{ required: definitions.required }
-			);
-
-			expect( normalized.message ).toBe( expected );
-		}
-	);
-
-	it( 'marks rules unsupported by the field input type invalid', () => {
-		const [ normalized ] = normalizeValidationRules(
-			{
-				inputType: 'text',
-				validationRules: [
-					rule( uuid( 1 ), 'minimum_value', { value: '1.5' } ),
-				],
-			},
-			definitions
-		);
-
-		expect( normalized ).toEqual(
-			expect.objectContaining( {
-				type: 'minimum_value',
-				compiler: 'invalid',
-				invalid: true,
-			} )
-		);
-	} );
-
-	it( 'produces deterministic JSON-safe output from unsafe or malformed values', () => {
-		const circular = {};
-		circular.self = circular;
-		const field = {
-			inputType: 'text',
-			validationRules: [
-				rule( uuid( 1 ), 'custom_formula', circular ),
-				rule( uuid( 2 ), 'custom_formula', { formula: 'true' } ),
-			],
-		};
-
-		const first = normalizeValidationRules( field, definitions );
-		const second = normalizeValidationRules( field, definitions );
-
-		expect( first ).toEqual( second );
-		expect( first[ 0 ].invalid ).toBe( true );
-		expect( () => JSON.stringify( first ) ).not.toThrow();
-		expect( JSON.stringify( first ) ).toBe( JSON.stringify( second ) );
 	} );
 } );

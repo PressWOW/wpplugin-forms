@@ -16,82 +16,62 @@ use PressWOW\Forms\Services\Field_Key;
  */
 final class Field_Bag {
 
-	/**
-	 * Ordered field entries.
-	 *
-	 * @var array<int, array{key: string, label: string, value: mixed, source: array<string, string>}>
-	 */
-	private array $entries;
+	/** @var array<string, int>|null */
+	private ?array $label_index = null;
 
 	/**
-	 * Constructor.
-	 *
-	 * @param array<int, array{key: string, label: string, value: mixed, source: array<string, string>}> $entries Ordered entries.
+	 * @param array<int, array{key: string, label: string, value: mixed, source: array<string, string>}> $entries   Ordered entries.
+	 * @param array<string, int>                                                                         $key_index Key-to-position map.
+	 * @param array<string, mixed>                                                                       $payload   Ordered payload map.
+	 * @param array<string, string>                                                                      $labels    Ordered labels map.
 	 */
-	private function __construct( array $entries ) {
-		$this->entries = $entries;
-	}
+	private function __construct(
+		private array $entries,
+		private array $key_index,
+		private array $payload,
+		private array $labels
+	) {}
 
 	/**
 	 * Build a bag from the normalized submitted payload and labels.
 	 *
-	 * Payload order is authoritative. A missing label falls back to the field key.
-	 *
 	 * @param array<string, mixed>  $payload Normalized field key => typed value map.
 	 * @param array<string, string> $labels  Field key => display label map.
-	 * @return self
 	 */
 	public static function from_maps( array $payload, array $labels ): self {
-		$entries = array();
+		$entries       = array();
+		$key_index     = array();
+		$clean_payload = array();
+		$clean_labels  = array();
 
 		foreach ( $payload as $key => $value ) {
-			$key       = (string) $key;
-			$entries[] = array(
+			$key                   = (string) $key;
+			$label                 = (string) ( $labels[ $key ] ?? $key );
+			$key_index[ $key ]   ??= count( $entries );
+			$entries[]             = array(
 				'key'    => $key,
-				'label'  => (string) ( $labels[ $key ] ?? $key ),
+				'label'  => $label,
 				'value'  => $value,
 				'source' => array( 'kind' => 'submitted' ),
 			);
+			$clean_payload[ $key ] = $value;
+			$clean_labels[ $key ]  = $label;
 		}
 
-		return new self( $entries );
+		return new self( $entries, $key_index, $clean_payload, $clean_labels );
 	}
 
-	/**
-	 * Return the current typed payload in field order.
-	 *
-	 * @return array<string, mixed>
-	 */
+	/** @return array<string, mixed> */
 	public function payload(): array {
-		$payload = array();
-
-		foreach ( $this->entries as $entry ) {
-			$payload[ $entry['key'] ] = $entry['value'];
-		}
-
-		return $payload;
+		return $this->payload;
 	}
 
-	/**
-	 * Return current labels keyed by field key in field order.
-	 *
-	 * @return array<string, string>
-	 */
+	/** @return array<string, string> */
 	public function labels(): array {
-		$labels = array();
-
-		foreach ( $this->entries as $entry ) {
-			$labels[ $entry['key'] ] = $entry['label'];
-		}
-
-		return $labels;
+		return $this->labels;
 	}
 
-	/**
-	 * Return ordered field entries.
-	 *
-	 * @return array<int, array{key: string, label: string, value: mixed, source: array<string, string>}>
-	 */
+	/** @return array<int, array{key: string, label: string, value: mixed, source: array<string, string>}> */
 	public function entries(): array {
 		return $this->entries;
 	}
@@ -99,16 +79,6 @@ final class Field_Bag {
 	/**
 	 * Merge one already-validated action output by configured display name.
 	 *
-	 * Candidate keys are matched before display labels. A match is replaced in
-	 * place while retaining its key and position; otherwise the candidate key is
-	 * appended. The returned record is the exact accepted-output storage shape.
-	 *
-	 * @param string $display_name Configured output field name.
-	 * @param mixed  $value        Already-validated typed value.
-	 * @param string $type         Declared output type.
-	 * @param string $action_id    Producing action instance ID.
-	 * @param string $action_type  Producing action type.
-	 * @param string $slot         Producing output slot.
 	 * @return array{slot: string, key: string, label: string, type: string, value: mixed, source: array{actionId: string, actionType: string}}|null
 	 */
 	public function put_output(
@@ -125,50 +95,39 @@ final class Field_Bag {
 		}
 
 		$candidate_key = Field_Key::base_from_label( $label );
-		$match_index   = null;
-
-		foreach ( $this->entries as $index => $entry ) {
-			if ( $candidate_key === $entry['key'] ) {
-				if ( 'submitted' === ( $entry['source']['kind'] ?? '' ) ) {
-					return null;
-				}
-				$match_index = $index;
-				break;
-			}
+		$match_index   = $this->key_index[ $candidate_key ] ?? $this->label_index()[ self::normalize_label( $label ) ] ?? null;
+		if ( null !== $match_index && 'submitted' === ( $this->entries[ $match_index ]['source']['kind'] ?? '' ) ) {
+			return null;
 		}
 
-		if ( null === $match_index ) {
-			$normalized_label = self::normalize_label( $label );
-			foreach ( $this->entries as $index => $entry ) {
-				if ( self::normalize_label( $entry['label'] ) === $normalized_label ) {
-					if ( 'submitted' === ( $entry['source']['kind'] ?? '' ) ) {
-						return null;
-					}
-					$match_index = $index;
-					break;
-				}
-			}
-		}
-
-		$key    = null === $match_index ? $candidate_key : $this->entries[ $match_index ]['key'];
-		$source = array(
-			'kind'       => 'action',
-			'actionId'   => $action_id,
-			'actionType' => $action_type,
-			'slot'       => $slot,
-		);
-		$entry  = array(
+		$key   = null === $match_index ? $candidate_key : $this->entries[ $match_index ]['key'];
+		$entry = array(
 			'key'    => $key,
 			'label'  => $label,
 			'value'  => $value,
-			'source' => $source,
+			'source' => array(
+				'kind'       => 'action',
+				'actionId'   => $action_id,
+				'actionType' => $action_type,
+				'slot'       => $slot,
+			),
 		);
 
 		if ( null === $match_index ) {
-			$this->entries[] = $entry;
+			$index                   = count( $this->entries );
+			$this->entries[]         = $entry;
+			$this->key_index[ $key ] = $index;
+			if ( null !== $this->label_index ) {
+				$folded                         = self::normalize_label( $label );
+				$this->label_index[ $folded ] ??= $index;
+			}
 		} else {
 			$this->entries[ $match_index ] = $entry;
+			$this->label_index             = null;
 		}
+
+		$this->payload[ $key ] = $value;
+		$this->labels[ $key ]  = $label;
 
 		return array(
 			'slot'   => $slot,
@@ -183,12 +142,18 @@ final class Field_Bag {
 		);
 	}
 
-	/**
-	 * Normalize a display label for case-insensitive comparison.
-	 *
-	 * @param string $label Display label.
-	 * @return string
-	 */
+	/** @return array<string, int> */
+	private function label_index(): array {
+		if ( null === $this->label_index ) {
+			$index = array();
+			foreach ( $this->entries as $pos => $entry ) {
+				$index[ self::normalize_label( $entry['label'] ) ] ??= $pos;
+			}
+			$this->label_index = $index;
+		}
+		return $this->label_index;
+	}
+
 	private static function normalize_label( string $label ): string {
 		return mb_convert_case( trim( $label ), MB_CASE_FOLD, 'UTF-8' );
 	}

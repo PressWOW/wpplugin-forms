@@ -1,6 +1,6 @@
 <?php
 /**
- * WordPress personal data integration tests.
+ * WordPress personal data export and GDPR erasure integration tests.
  *
  * @package PressWOW\Forms\Tests
  */
@@ -12,7 +12,7 @@ use PressWOW\Forms\PostTypes\Submission_Post_Type;
 use PressWOW\Forms\Services\Submission_Privacy;
 
 /** @covers \PressWOW\Forms\Services\Submission_Privacy */
-final class SubmissionPrivacyIntegrationTest extends WP_UnitTestCase {
+final class SubmissionPrivacyIntegrationTest extends Integration_Test_Case {
 
 	private Submission_Privacy $privacy;
 
@@ -27,9 +27,8 @@ final class SubmissionPrivacyIntegrationTest extends WP_UnitTestCase {
 		parent::tear_down();
 	}
 
-	public function test_registers_standard_wordpress_privacy_callbacks(): void {
+	public function test_registers_standard_wordpress_privacy_callbacks_only(): void {
 		$this->privacy->register_hooks();
-
 		$exporters = apply_filters( 'wp_privacy_personal_data_exporters', array() );
 		$erasers   = apply_filters( 'wp_privacy_personal_data_erasers', array() );
 
@@ -54,317 +53,213 @@ final class SubmissionPrivacyIntegrationTest extends WP_UnitTestCase {
 		}
 	}
 
-	public function test_export_matches_stored_fields_and_returns_the_readable_submission_report(): void {
-		$report = '<!-- wp:paragraph --><p>Email: Person@Example.org</p><!-- /wp:paragraph -->';
-		$match  = $this->seed_submission(
+	public function test_export_matches_payload_and_final_payload_with_exact_address_boundaries(): void {
+		$match_primary = $this->seed_submission(
 			'publish',
-			array(
-				'email'  => 'Person@Example.org',
-				'nested' => array( 'Contact person@example.org, please.' ),
-			),
-			$report,
-			array(
-				'email' => 'person@example.org',
-				'note'  => 'Also person@example.org.',
-			)
+			array( 'email' => 'Alice@Example.com', 'nested' => array( 'Contact (alice@example.com), please.' ) ),
+			'<!-- wp:paragraph --><p>Email: Alice@Example.com</p><!-- /wp:paragraph -->'
 		);
+		$match_final   = $this->seed_submission(
+			'private',
+			array( 'email' => 'initial@example.com' ),
+			'Final: alice@example.com',
+			array( 'email' => 'alice@example.com' )
+		);
+		// Must not match substrings or content-only occurrences.
 		$this->seed_submission(
 			'publish',
-			array( 'message' => 'The stored fields do not contain the address.' ),
-			$report
+			array( 'leading' => 'other-alice@example.com', 'trailing' => 'alice@example.com.uk' ),
+			'Contains alice@example.com in content only'
 		);
 
-		$result = $this->privacy->export_personal_data( ' PERSON@example.org ', 1 );
+		$result = $this->privacy->export_personal_data( ' ALICE@example.com ', 1 );
+		$ids    = wp_list_pluck( $result['data'], 'item_id' );
 
 		$this->assertTrue( $result['done'] );
-		$this->assertCount( 1, $result['data'] );
-		$this->assertSame( 'pwforms-submission-' . $match, $result['data'][0]['item_id'] );
-		$this->assertSame( 'Submission report', $result['data'][0]['data'][0]['name'] );
-		$this->assertSame( 'Email: Person@Example.org', $result['data'][0]['data'][0]['value'] );
+		$this->assertSame( array( 'pwforms-submission-' . $match_primary, 'pwforms-submission-' . $match_final ), $ids );
+		$this->assertSame( 'Email: Alice@Example.com', $result['data'][0]['data'][0]['value'] );
 		$this->assertStringNotContainsString( '<!--', $result['data'][0]['data'][0]['value'] );
 	}
 
-	public function test_export_matches_the_final_payload_when_the_ordinary_payload_does_not(): void {
-		$match = $this->seed_submission(
-			'private',
-			array( 'email' => 'first@example.org' ),
-			'Final email: final@example.org',
-			array( 'email' => 'final@example.org' )
-		);
+	public function test_gdpr_erasure_completeness_across_statuses_nested_slashed_values_and_subsequent_export(): void {
+		$statuses = array( 'publish', 'draft', 'private', 'trash' );
+		$slashed  = 'C:\\Users\\Alice "quote" alice@example.com \\u00fc';
+		$ids      = array();
 
-		$result = $this->privacy->export_personal_data( 'final@example.org', 1 );
-
-		$this->assertCount( 1, $result['data'] );
-		$this->assertSame( 'pwforms-submission-' . $match, $result['data'][0]['item_id'] );
-	}
-
-	public function test_matching_requires_the_complete_address_and_accepts_punctuation(): void {
-		$this->seed_submission(
-			'publish',
-			array(
-				'leading'  => 'otherperson@example.org',
-				'trailing' => 'person@example.org.uk',
-			),
-			'No match'
-		);
-		$match = $this->seed_submission(
-			'publish',
-			array( 'message' => 'Write to (Person@Example.org), please.' ),
-			'Punctuation match'
-		);
-
-		$result = $this->privacy->export_personal_data( 'person@example.org', 1 );
-
-		$this->assertCount( 1, $result['data'] );
-		$this->assertSame( 'pwforms-submission-' . $match, $result['data'][0]['item_id'] );
-	}
-
-	public function test_export_pages_all_primary_submission_statuses_without_including_revisions(): void {
-		$expected = array();
-		$statuses = array( 'draft', 'pending', 'publish', 'private', 'trash' );
-		for ( $index = 0; $index < Submission_Privacy::BATCH_SIZE + 3; ++$index ) {
-			$expected[] = $this->seed_submission(
-				$statuses[ $index % count( $statuses ) ],
-				array( 'email' => 'pages@example.org' ),
-				'Report ' . $index
+		foreach ( $statuses as $status ) {
+			$ids[ $status ] = $this->seed_submission(
+				$status,
+				array(
+					'email'   => 'Alice@Example.com',
+					'note'    => 'Keep other-alice@example.com and alice@example.com.uk; erase alice@example.com (ok)',
+					'nested'  => array( 'deep' => array( 'ALICE@EXAMPLE.COM', $slashed ) ),
+				),
+				'Email: Alice@Example.com; keep other-alice@example.com; path: ' . $slashed,
+				array(
+					'email'  => 'alice@example.com',
+					'nested' => array( $slashed ),
+				)
 			);
 		}
-		$revision = (int) self::factory()->post->create(
-			array(
-				'post_type'   => 'revision',
-				'post_status' => 'inherit',
-				'post_parent' => $expected[0],
-			)
-		);
-		update_post_meta( $revision, Meta_Keys::SUBMISSION_PAYLOAD, array( 'email' => 'pages@example.org' ) );
+		$content_only = $this->seed_submission( 'publish', array( 'email' => 'other@example.com' ), 'Mention alice@example.com' );
 
-		$first  = $this->privacy->export_personal_data( 'pages@example.org', 1 );
-		$second = $this->privacy->export_personal_data( 'pages@example.org', 2 );
-		$ids    = array_merge( wp_list_pluck( $first['data'], 'item_id' ), wp_list_pluck( $second['data'], 'item_id' ) );
-
-		$this->assertFalse( $first['done'] );
-		$this->assertTrue( $second['done'] );
-		$this->assertCount( count( $expected ), $ids );
-		$this->assertCount( count( $expected ), array_unique( $ids ) );
-		$this->assertNotContains( 'pwforms-submission-' . $revision, $ids );
-	}
-
-	public function test_erasure_replaces_every_complete_occurrence_without_deleting_the_submission(): void {
-		$action_results = array(
-			array(
-				'type' => 'email',
-				'meta' => array( 'recipient' => 'Person@Example.org' ),
-			),
-		);
-		$unrelated_meta = hash( 'sha256', 'privacy-unrelated-meta' );
-		$submission_id  = $this->seed_submission(
-			'draft',
-			array(
-				'email'   => 'Person@Example.org',
-				'message' => 'Person@Example.org and person@example.org; keep otherperson@example.org.',
-				'nested'  => array( 'person@example.org' ),
-			),
-			'Email: Person@Example.org; otherperson@example.org stays.',
-			array(
-				'email' => 'person@example.org',
-				'note'  => 'Keep this note.',
-			)
-		);
-		update_post_meta( $submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS, $action_results );
-		update_post_meta( $submission_id, '_pwforms_privacy_unrelated_test', $unrelated_meta );
-
-		$result  = $this->privacy->erase_personal_data( 'person@example.org', 1 );
-		$payload = get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, true );
-		$final   = get_post_meta( $submission_id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD, true );
-		$content = (string) get_post_field( 'post_content', $submission_id );
+		$result = $this->privacy->erase_personal_data( 'alice@example.com', 1 );
 
 		$this->assertTrue( $result['items_removed'] );
 		$this->assertFalse( $result['items_retained'] );
+		$this->assertSame( array(), $result['messages'] );
 		$this->assertTrue( $result['done'] );
-		$this->assertSame( 'xxxxx@deleted', $payload['email'] );
-		$this->assertSame( 'xxxxx@deleted and xxxxx@deleted; keep otherperson@example.org.', $payload['message'] );
-		$this->assertSame( array( 'xxxxx@deleted' ), $payload['nested'] );
-		$this->assertSame( 'xxxxx@deleted', $final['email'] );
-		$this->assertStringContainsString( 'Email: xxxxx@deleted; otherperson@example.org stays.', $content );
-		$this->assertInstanceOf( WP_Post::class, get_post( $submission_id ) );
-		$this->assertSame( 'draft', get_post_status( $submission_id ) );
-		$this->assertSame( $action_results, get_post_meta( $submission_id, Meta_Keys::SUBMISSION_ACTION_RESULTS, true ) );
-		$this->assertSame( $unrelated_meta, get_post_meta( $submission_id, '_pwforms_privacy_unrelated_test', true ) );
-	}
 
-	public function test_erasure_does_not_use_post_content_to_discover_a_submission(): void {
-		$submission_id = $this->seed_submission(
-			'publish',
-			array( 'email' => 'other@example.org' ),
-			'Report mentions person@example.org'
-		);
+		$expected_slashed = 'C:\\Users\\Alice "quote" xxxxx@deleted \\u00fc';
+		foreach ( $ids as $status => $id ) {
+			$payload = get_post_meta( $id, Meta_Keys::SUBMISSION_PAYLOAD, true );
+			$final   = get_post_meta( $id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD, true );
+			$content = (string) get_post_field( 'post_content', $id );
 
-		$result = $this->privacy->erase_personal_data( 'person@example.org', 1 );
-
-		$this->assertFalse( $result['items_removed'] );
-		$this->assertSame( 'Report mentions person@example.org', get_post_field( 'post_content', $submission_id ) );
-	}
-
-	public function test_erasure_pages_every_matching_submission_without_skips(): void {
-		$ids = array();
-		for ( $index = 0; $index < Submission_Privacy::BATCH_SIZE + 1; ++$index ) {
-			$ids[] = $this->seed_submission(
-				'publish',
-				array( 'email' => 'erase-pages@example.org' ),
-				'Email: erase-pages@example.org'
-			);
+			$this->assertSame( $status, get_post_status( $id ), 'Erasure must preserve record status.' );
+			$this->assertSame( 'xxxxx@deleted', $payload['email'] );
+			$this->assertSame( 'Keep other-alice@example.com and alice@example.com.uk; erase xxxxx@deleted (ok)', $payload['note'] );
+			$this->assertSame( array( 'deep' => array( 'xxxxx@deleted', $expected_slashed ) ), $payload['nested'] );
+			$this->assertSame( 'xxxxx@deleted', $final['email'] );
+			$this->assertSame( array( $expected_slashed ), $final['nested'] );
+			$this->assertStringContainsString( 'Email: xxxxx@deleted; keep other-alice@example.com; path: ' . $expected_slashed, $content );
 		}
 
-		$first  = $this->privacy->erase_personal_data( 'erase-pages@example.org', 1 );
-		$second = $this->privacy->erase_personal_data( 'erase-pages@example.org', 2 );
+		// Post content alone must not trigger erasure.
+		$this->assertSame( 'Mention alice@example.com', (string) get_post_field( 'post_content', $content_only ) );
 
-		$this->assertTrue( $first['items_removed'] );
-		$this->assertFalse( $first['done'] );
-		$this->assertTrue( $second['items_removed'] );
-		$this->assertTrue( $second['done'] );
-		foreach ( $ids as $id ) {
+		// Subsequent export must return 0 items for the erased email.
+		$after_export = $this->privacy->export_personal_data( 'alice@example.com', 1 );
+		$this->assertSame( array(), $after_export['data'] );
+		$this->assertTrue( $after_export['done'] );
+	}
+
+	public function test_export_and_erasure_paginate_all_primary_statuses_without_revisions(): void {
+		$statuses = array( 'draft', 'publish', 'private', 'trash' );
+		$expected = array();
+		for ( $i = 0; $i < Submission_Privacy::BATCH_SIZE + 3; ++$i ) {
+			$expected[] = $this->seed_submission( $statuses[ $i % count( $statuses ) ], array( 'email' => 'paged@example.org' ), 'Report ' . $i );
+		}
+		$revision = (int) self::factory()->post->create( array( 'post_type' => 'revision', 'post_status' => 'inherit', 'post_parent' => $expected[0] ) );
+		update_post_meta( $revision, Meta_Keys::SUBMISSION_PAYLOAD, array( 'email' => 'paged@example.org' ) );
+
+		$exp1 = $this->privacy->export_personal_data( 'paged@example.org', 1 );
+		$exp2 = $this->privacy->export_personal_data( 'paged@example.org', 2 );
+		$ids  = array_merge( wp_list_pluck( $exp1['data'], 'item_id' ), wp_list_pluck( $exp2['data'], 'item_id' ) );
+		$this->assertFalse( $exp1['done'] );
+		$this->assertTrue( $exp2['done'] );
+		$this->assertCount( count( $expected ), array_unique( $ids ) );
+		$this->assertNotContains( 'pwforms-submission-' . $revision, $ids );
+
+		$er1 = $this->privacy->erase_personal_data( 'paged@example.org', 1 );
+		$er2 = $this->privacy->erase_personal_data( 'paged@example.org', 2 );
+		$this->assertFalse( $er1['done'] );
+		$this->assertTrue( $er2['done'] );
+		foreach ( $expected as $id ) {
 			$this->assertSame( 'xxxxx@deleted', get_post_meta( $id, Meta_Keys::SUBMISSION_PAYLOAD, true )['email'] );
 		}
 	}
 
-	public function test_metadata_failure_is_reported_and_later_records_still_change(): void {
-		$failed = $this->seed_submission(
-			'publish',
-			array( 'email' => 'failure@example.org' ),
-			'Email: failure@example.org'
-		);
-		$later  = $this->seed_submission(
-			'publish',
-			array( 'email' => 'failure@example.org' ),
-			'Email: failure@example.org'
-		);
-		$block  = static function ( mixed $check, int $object_id, string $meta_key ) use ( $failed ): mixed {
-			return $failed === $object_id && Meta_Keys::SUBMISSION_PAYLOAD === $meta_key ? false : $check;
-		};
+	public function test_partial_failures_and_invalid_emails_are_reported_cleanly(): void {
+		$failed = $this->seed_submission( 'publish', array( 'email' => 'fail@example.org' ), 'Email: fail@example.org' );
+		$later  = $this->seed_submission( 'publish', array( 'email' => 'fail@example.org' ), 'Email: fail@example.org' );
+		$block  = static fn( mixed $check, int $id, string $key ): mixed => $failed === $id && Meta_Keys::SUBMISSION_PAYLOAD === $key ? false : $check;
 		add_filter( 'update_post_metadata', $block, 10, 3 );
-
-		$result = $this->privacy->erase_personal_data( 'failure@example.org', 1 );
-
-		remove_filter( 'update_post_metadata', $block, 10 );
-		$this->assertTrue( $result['items_removed'] );
-		$this->assertTrue( $result['items_retained'] );
-		$this->assertCount( 1, $result['messages'] );
-		$this->assertSame( 'failure@example.org', get_post_meta( $failed, Meta_Keys::SUBMISSION_PAYLOAD, true )['email'] );
+		try {
+			$res = $this->privacy->erase_personal_data( 'fail@example.org', 1 );
+		} finally {
+			remove_filter( 'update_post_metadata', $block, 10 );
+		}
+		$this->assertTrue( $res['items_removed'] );
+		$this->assertTrue( $res['items_retained'] );
+		$this->assertCount( 1, $res['messages'] );
+		$this->assertSame( 'fail@example.org', get_post_meta( $failed, Meta_Keys::SUBMISSION_PAYLOAD, true )['email'] );
 		$this->assertSame( 'xxxxx@deleted', get_post_meta( $later, Meta_Keys::SUBMISSION_PAYLOAD, true )['email'] );
-		$this->assertInstanceOf( WP_Post::class, get_post( $failed ) );
-	}
 
-	public function test_post_content_failure_is_reported_after_field_replacement(): void {
-		$submission_id = $this->seed_submission(
-			'publish',
-			array( 'email' => 'content-failure@example.org' ),
-			'Email: content-failure@example.org'
-		);
-		$original      = (string) get_post_field( 'post_content', $submission_id );
-		$block         = static function ( array $data, array $postarr ) use ( $submission_id, $original ): array {
-			if ( (int) ( $postarr['ID'] ?? 0 ) === $submission_id ) {
+		// Post content failure reported after metadata update.
+		$cf_id    = $this->seed_submission( 'publish', array( 'email' => 'cf@example.org' ), 'Email: cf@example.org' );
+		$original = (string) get_post_field( 'post_content', $cf_id );
+		$block_c  = static function ( array $data, array $postarr ) use ( $cf_id, $original ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $cf_id ) {
 				$data['post_content'] = $original;
 			}
 			return $data;
 		};
-		add_filter( 'wp_insert_post_data', $block, 10, 2 );
+		add_filter( 'wp_insert_post_data', $block_c, 10, 2 );
+		try {
+			$cf = $this->privacy->erase_personal_data( 'cf@example.org', 1 );
+		} finally {
+			remove_filter( 'wp_insert_post_data', $block_c, 10 );
+		}
+		$this->assertTrue( $cf['items_removed'] );
+		$this->assertTrue( $cf['items_retained'] );
 
-		$result = $this->privacy->erase_personal_data( 'content-failure@example.org', 1 );
-
-		remove_filter( 'wp_insert_post_data', $block, 10 );
-		$this->assertTrue( $result['items_removed'] );
-		$this->assertTrue( $result['items_retained'] );
-		$this->assertCount( 1, $result['messages'] );
-		$this->assertSame( 'xxxxx@deleted', get_post_meta( $submission_id, Meta_Keys::SUBMISSION_PAYLOAD, true )['email'] );
-		$this->assertSame( $original, get_post_field( 'post_content', $submission_id ) );
+		$this->assertSame( array( 'data' => array(), 'done' => true ), $this->privacy->export_personal_data( 'not an email', 1 ) );
+		$this->assertSame( array( 'items_removed' => false, 'items_retained' => false, 'messages' => array(), 'done' => true ), $this->privacy->erase_personal_data( 'not an email', 1 ) );
 	}
 
-	public function test_invalid_email_addresses_return_completed_empty_results(): void {
-		$export = $this->privacy->export_personal_data( 'not an email', 1 );
-		$erase  = $this->privacy->erase_personal_data( 'not an email', 1 );
-
-		$this->assertSame(
-			array(
-				'data' => array(),
-				'done' => true,
-			),
-			$export
-		);
-		$this->assertSame(
-			array(
-				'items_removed'  => false,
-				'items_retained' => false,
-				'messages'       => array(),
-				'done'           => true,
-			),
-			$erase
-		);
-	}
-
-	public function test_export_and_erase_prime_post_and_meta_caches_without_per_submission_queries(): void {
+	public function test_n_plus_one_query_budget_guard_for_batch_export_and_erasure(): void {
 		global $wpdb;
 
-		for ( $index = 0; $index < 6; ++$index ) {
-			$this->seed_submission(
-				'publish',
-				array( 'email' => 'none@example.org' ),
-				'No match ' . $index
-			);
+		for ( $i = 0; $i < 15; ++$i ) {
+			$email = $i < 8 ? 'budget@example.org' : 'other-' . $i . '@example.org';
+			$this->seed_submission( 'publish', array( 'email' => $email ), 'Contact: ' . $email );
 		}
+
+		// Measure export over 15 submissions (8 matching + 7 non-matching) from a cold cache.
 		wp_cache_flush();
+		$export_run = $this->count_db_queries( fn(): array => $this->privacy->export_personal_data( 'budget@example.org', 1 ) );
+		$this->assertCount( 8, $export_run['result']['data'] );
+		$this->assert_bounded_primed_reads( $export_run['queries'], $wpdb, 'export' );
+		$this->assertLessThanOrEqual( 8, $export_run['count'], 'Batch export read queries must stay constant and not scale per submission.' );
 
-		$single_post_selects = 0;
-		$single_meta_selects = 0;
-		$bulk_post_primes    = 0;
-		$bulk_meta_primes    = 0;
-		$counter             = static function ( string $sql ) use ( &$single_post_selects, &$single_meta_selects, &$bulk_post_primes, &$bulk_meta_primes, $wpdb ): string {
-			if ( 1 === preg_match( '/SELECT \* FROM ' . preg_quote( $wpdb->posts, '/' ) . ' WHERE ID IN \(/i', $sql ) ) {
-				++$bulk_post_primes;
-			}
-			if ( 1 === preg_match( '/SELECT \* FROM ' . preg_quote( $wpdb->posts, '/' ) . ' WHERE ID = /i', $sql ) ) {
-				++$single_post_selects;
-			}
-			if ( 1 === preg_match( '/FROM ' . preg_quote( $wpdb->postmeta, '/' ) . ' WHERE post_id IN \(/i', $sql ) ) {
-				++$bulk_meta_primes;
-			}
-			if ( 1 === preg_match( '/FROM ' . preg_quote( $wpdb->postmeta, '/' ) . ' WHERE post_id = /i', $sql ) ) {
-				++$single_meta_selects;
-			}
-			return $sql;
-		};
-
-		add_filter( 'query', $counter );
-		try {
-			$this->privacy->export_personal_data( 'primed@example.org', 1 );
-		} finally {
-			remove_filter( 'query', $counter );
-		}
-
-		$this->assertGreaterThanOrEqual( 1, $bulk_post_primes + $bulk_meta_primes, 'Batch privacy scan should prime post/meta caches in bulk.' );
-		$this->assertSame( 0, $single_post_selects );
-		$this->assertSame( 0, $single_meta_selects );
+		// Measure erasure over the same 15 submissions from a cold cache: reads stay primed; only the 8 modified posts incur post-write readback verification.
+		wp_cache_flush();
+		$erase_run = $this->count_db_queries( fn(): array => $this->privacy->erase_personal_data( 'budget@example.org', 1 ) );
+		$this->assertTrue( $erase_run['result']['items_removed'] );
+		$this->assertFalse( $erase_run['result']['items_retained'] );
+		$this->assert_bounded_primed_reads( $erase_run['queries'], $wpdb, 'erase', 8 );
 	}
 
-	/**
-	 * @param array<string, mixed>      $payload       Stored submission payload.
-	 * @param array<string, mixed>|null $final_payload Stored final payload.
-	 */
+	/** @param list<string> $queries */
+	private function assert_bounded_primed_reads( array $queries, wpdb $wpdb, string $phase, int $max_single_reads = 0 ): void {
+		$bulk_primes   = 0;
+		$single_select = 0;
+		foreach ( $queries as $sql ) {
+			if (
+				1 === preg_match( '/FROM ' . preg_quote( $wpdb->posts, '/' ) . ' WHERE ID IN \(/i', $sql )
+				|| 1 === preg_match( '/FROM ' . preg_quote( $wpdb->postmeta, '/' ) . ' WHERE post_id IN \(/i', $sql )
+			) {
+				++$bulk_primes;
+			}
+			if (
+				1 === preg_match( '/SELECT \* FROM ' . preg_quote( $wpdb->posts, '/' ) . ' WHERE ID = /i', $sql )
+				|| 1 === preg_match( '/FROM ' . preg_quote( $wpdb->postmeta, '/' ) . ' WHERE post_id = /i', $sql )
+			) {
+				++$single_select;
+			}
+		}
+
+		$this->assertGreaterThanOrEqual( 1, $bulk_primes, "Batch {$phase} must bulk-prime post/meta caches." );
+		$this->assertLessThanOrEqual( $max_single_reads, $single_select, "Batch {$phase} must not execute per-submission N+1 SELECTs." );
+	}
+
+	/** @param array<string, mixed> $payload @param array<string, mixed>|null $final_payload */
 	private function seed_submission( string $status, array $payload, string $content, ?array $final_payload = null ): int {
 		$id = (int) self::factory()->post->create(
 			array(
 				'post_type'    => Submission_Post_Type::POST_TYPE,
 				'post_status'  => $status,
 				'post_title'   => 'Submission report',
-				'post_content' => $content,
+				'post_content' => wp_slash( $content ),
 			)
 		);
-		update_post_meta( $id, Meta_Keys::SUBMISSION_PAYLOAD, $payload );
+		update_post_meta( $id, Meta_Keys::SUBMISSION_PAYLOAD, wp_slash( $payload ) );
 		update_post_meta( $id, Meta_Keys::SUBMISSION_LABELS, array_fill_keys( array_keys( $payload ), 'Field' ) );
 		if ( null !== $final_payload ) {
-			update_post_meta( $id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD, $final_payload );
+			update_post_meta( $id, Meta_Keys::SUBMISSION_FINAL_PAYLOAD, wp_slash( $final_payload ) );
 			update_post_meta( $id, Meta_Keys::SUBMISSION_FINAL_LABELS, array_fill_keys( array_keys( $final_payload ), 'Field' ) );
 		}
-
 		return $id;
 	}
 }

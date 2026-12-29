@@ -9,83 +9,49 @@ import {
 	normalizeLabelPosition,
 } from '../settings/label-position';
 
+const FORM_COLUMNS_CLASS = 'pwforms-form-columns';
 const columnsLabelPositionOptions = [
 	{ label: __( 'Inherit from form', 'presswow-forms' ), value: 'inherit' },
 	...labelPositionOptions,
 ];
 
-const classList = ( className = '' ) =>
+const splitClasses = ( className = '' ) =>
 	className.split( /\s+/ ).filter( Boolean );
 
-export const getFormColumnsLabelPosition = ( attributes = {} ) => {
-	const classes = classList( attributes.className || '' );
-	if (
-		attributes.pwformsRole !== 'form-columns' &&
-		! classes.includes( 'pwforms-form-columns' )
-	) {
-		return null;
-	}
+export const getFormColumnsLabelPosition = ( attributes = {} ) =>
+	attributes.pwformsRole === 'form-columns' ||
+	splitClasses( attributes.className ).includes( FORM_COLUMNS_CLASS )
+		? normalizeLabelPosition(
+				attributes.pwformsLabelPosition || 'inherit',
+				true
+			)
+		: null;
 
-	const classPosition = classes
-		.find( ( className ) =>
-			className.startsWith( 'pwforms-label-position-' )
-		)
-		?.replace( 'pwforms-label-position-', '' );
-	const attributePosition = attributes.pwformsLabelPosition;
-
-	// A non-inherited attribute is the current source of truth. Core supplies
-	// the registered `inherit` default to older class-only blocks, so let their
-	// authored class win over that default to preserve the legacy preview.
-	if ( attributePosition && attributePosition !== 'inherit' ) {
-		return normalizeLabelPosition( attributePosition, true );
-	}
-	if ( classPosition ) {
-		return normalizeLabelPosition( classPosition, true );
-	}
-	return 'inherit';
-};
-
-const getFormColumnsClassName = (
-	className = '',
-	labelPosition = 'inherit'
-) => {
-	const clean = classList( className ).filter(
-		( item ) =>
-			item !== 'pwforms-form-columns' &&
-			! item.startsWith( 'pwforms-label-position-' )
-	);
-
-	return [
-		...clean,
-		'pwforms-form-columns',
-		`pwforms-label-position-${ normalizeLabelPosition(
-			labelPosition,
-			true
-		) }`,
+const ensureFormColumnsClass = ( className = '' ) =>
+	[
+		...splitClasses( className ).filter(
+			( item ) => item !== FORM_COLUMNS_CLASS
+		),
+		FORM_COLUMNS_CLASS,
 	].join( ' ' );
-};
+
 addFilter(
 	'blocks.registerBlockType',
 	'presswow-forms/form-columns-attributes',
-	( settings, name ) => {
-		if ( name !== 'core/columns' ) {
-			return settings;
-		}
-
-		return {
-			...settings,
-			attributes: {
-				...settings.attributes,
-				pwformsRole: {
-					type: 'string',
-				},
-				pwformsLabelPosition: {
-					type: 'string',
-					default: 'inherit',
-				},
-			},
-		};
-	}
+	( settings, name ) =>
+		name === 'core/columns'
+			? {
+					...settings,
+					attributes: {
+						...settings.attributes,
+						pwformsRole: { type: 'string' },
+						pwformsLabelPosition: {
+							type: 'string',
+							default: 'inherit',
+						},
+					},
+				}
+			: settings
 );
 
 registerBlockVariation( 'core/columns', {
@@ -100,50 +66,53 @@ registerBlockVariation( 'core/columns', {
 	attributes: {
 		pwformsRole: 'form-columns',
 		pwformsLabelPosition: 'inherit',
-		className: getFormColumnsClassName( '', 'inherit' ),
+		className: FORM_COLUMNS_CLASS,
 	},
 	innerBlocks: [ [ 'core/column' ], [ 'core/column' ] ],
 	isActive: ( blockAttributes ) =>
-		!! getFormColumnsLabelPosition( blockAttributes ),
+		Boolean( getFormColumnsLabelPosition( blockAttributes ) ),
 } );
-
-const withFormColumnsControls = createHigherOrderComponent(
-	( BlockEdit ) => ( props ) => {
-		const labelPosition = getFormColumnsLabelPosition( props.attributes );
-
-		if ( props.name !== 'core/columns' || ! labelPosition ) {
-			return <BlockEdit { ...props } />;
-		}
-
-		return (
-			<>
-				<BlockEdit { ...props } />
-				<InspectorControls group="styles">
-					<PanelBody title={ __( 'Form styles', 'presswow-forms' ) }>
-						<RadioControl
-							label={ __( 'Label position', 'presswow-forms' ) }
-							selected={ labelPosition }
-							options={ columnsLabelPositionOptions }
-							onChange={ ( pwformsLabelPosition ) =>
-								props.setAttributes( {
-									pwformsLabelPosition,
-									className: getFormColumnsClassName(
-										props.attributes?.className || '',
-										pwformsLabelPosition
-									),
-								} )
-							}
-						/>
-					</PanelBody>
-				</InspectorControls>
-			</>
-		);
-	},
-	'withFormColumnsControls'
-);
 
 addFilter(
 	'editor.BlockEdit',
 	'presswow-forms/form-columns-controls',
-	withFormColumnsControls
+	createHigherOrderComponent(
+		( BlockEdit ) => ( props ) => {
+			const labelPosition = getFormColumnsLabelPosition(
+				props.attributes
+			);
+			if ( props.name !== 'core/columns' || ! labelPosition ) {
+				return <BlockEdit { ...props } />;
+			}
+
+			return (
+				<>
+					<BlockEdit { ...props } />
+					<InspectorControls group="styles">
+						<PanelBody
+							title={ __( 'Form styles', 'presswow-forms' ) }
+						>
+							<RadioControl
+								label={ __(
+									'Label position',
+									'presswow-forms'
+								) }
+								selected={ labelPosition }
+								options={ columnsLabelPositionOptions }
+								onChange={ ( pwformsLabelPosition ) =>
+									props.setAttributes( {
+										pwformsLabelPosition,
+										className: ensureFormColumnsClass(
+											props.attributes?.className
+										),
+									} )
+								}
+							/>
+						</PanelBody>
+					</InspectorControls>
+				</>
+			);
+		},
+		'withFormColumnsControls'
+	)
 );

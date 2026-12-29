@@ -12,62 +12,40 @@ namespace PressWOW\Forms\Services;
 /** Rejects ambiguous submitted values before a form document is persisted. */
 final class Choice_Option_Persistence_Validator {
 
-	/**
-	 * Validate one Forms REST create/update request.
-	 *
-	 * @param mixed $prepared_post Prepared post or prior WP_Error.
-	 * @param mixed $request       REST request.
-	 * @return mixed
-	 */
+	private const CHOICE_BLOCKS = array(
+		'pwforms/dropdown'            => true,
+		'pwforms/multiple-checkboxes' => true,
+		'pwforms/radio-buttons'       => true,
+	);
+
+	/** Validate one Forms REST create/update request. */
 	public function validate_request( mixed $prepared_post, mixed $request ): mixed {
 		if ( is_wp_error( $prepared_post ) || ! $request instanceof \WP_REST_Request ) {
 			return $prepared_post;
 		}
 
-		$content = $request->get_param( 'content' );
-		if ( is_array( $content ) ) {
-			$content = $content['raw'] ?? '';
-		}
-		if ( ! is_string( $content ) || '' === $content ) {
+		$content = Form_Document_Structure_Validator::extract_rest_content( $request );
+		if ( null === $content || '' === $content ) {
 			return $prepared_post;
 		}
 
-		return $this->validate_blocks( parse_blocks( $content ) ) ?? $prepared_post;
+		return $this->validate_blocks( Form_Document_Structure_Validator::parse_blocks_cached( $content ) ) ?? $prepared_post;
 	}
 
-	/**
-	 * Reject invalid choice rows before the core autosave controller mutates a revision.
-	 *
-	 * Core autosaves do not propagate a WP_Error returned by their parent post
-	 * controller's preparation method. This mirrors the document-structure
-	 * preflight at the dispatch boundary, after permissions and before mutation.
-	 *
-	 * @param mixed $dispatch_result Existing dispatch override.
-	 * @param mixed $request         Matched request.
-	 * @return mixed
-	 */
+	/** Reject invalid choice rows before the core autosave controller mutates a revision. */
 	public function validate_autosave_dispatch( mixed $dispatch_result, mixed $request ): mixed {
-		if ( null !== $dispatch_result || ! $request instanceof \WP_REST_Request || 'POST' !== $request->get_method() ) {
-			return $dispatch_result;
-		}
-
-		if ( 1 !== preg_match( '#^/wp/v2/pwforms_form/\d+/autosaves/?$#', $request->get_route() ) ) {
-			return $dispatch_result;
-		}
-
-		$result = $this->validate_request( (object) array(), $request );
-		return is_wp_error( $result ) ? $result : $dispatch_result;
+		return Form_Document_Structure_Validator::autosave_dispatch_preflight( $dispatch_result, $request, array( $this, 'validate_request' ) );
 	}
 
 	/** @param array<int, mixed> $blocks Parsed blocks. */
 	private function validate_blocks( array $blocks ): ?\WP_Error {
-		$choice_blocks = array( 'pwforms/dropdown', 'pwforms/multiple-checkboxes', 'pwforms/radio-buttons' );
 		foreach ( $blocks as $block ) {
 			if ( ! is_array( $block ) ) {
 				continue;
 			}
 
-			if ( in_array( $block['blockName'] ?? '', $choice_blocks, true ) ) {
+			$name = (string) ( $block['blockName'] ?? '' );
+			if ( isset( self::CHOICE_BLOCKS[ $name ] ) ) {
 				$error = $this->validate_options(
 					is_array( $block['attrs']['options'] ?? null ) ? $block['attrs']['options'] : array(),
 					(string) ( $block['attrs']['label'] ?? __( 'Untitled choice field', 'presswow-forms' ) )
@@ -77,9 +55,12 @@ final class Choice_Option_Persistence_Validator {
 				}
 			}
 
-			$error = $this->validate_blocks( is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array() );
-			if ( null !== $error ) {
-				return $error;
+			$inner = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
+			if ( array() !== $inner ) {
+				$error = $this->validate_blocks( $inner );
+				if ( null !== $error ) {
+					return $error;
+				}
 			}
 		}
 
@@ -95,11 +76,8 @@ final class Choice_Option_Persistence_Validator {
 			}
 			$label = Choice_Option_Normalizer::normalize_text( $option['label'] ?? '' );
 			$value = Choice_Option_Normalizer::normalize_text( $option['value'] ?? '' );
-			if ( '' === $label ) {
-				return $this->incomplete_option_error( $field_label, $index, 'label' );
-			}
-			if ( '' === $value ) {
-				return $this->incomplete_option_error( $field_label, $index, 'value' );
+			if ( '' === $label || '' === $value ) {
+				return $this->incomplete_option_error( $field_label, $index, '' === $label ? 'label' : 'value' );
 			}
 			$positions[ $value ][] = $index + 1;
 		}
@@ -124,7 +102,6 @@ final class Choice_Option_Persistence_Validator {
 		return null;
 	}
 
-	/** Build the stable REST error for an incomplete authored option row. */
 	private function incomplete_option_error( string $field_label, int $index, string $field ): \WP_Error {
 		$requirement = match ( $field ) {
 			'label' => __( 'a visible label', 'presswow-forms' ),

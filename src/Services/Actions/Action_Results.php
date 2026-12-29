@@ -14,87 +14,33 @@ namespace PressWOW\Forms\Services\Actions;
  */
 final class Action_Results {
 
-	/**
-	 * Ordered entries.
-	 *
-	 * @var array<int, array{type: string, label: string, id: string, result: Action_Result}>
-	 */
+	/** @var array<int, array{type: string, label: string, id: string, result: Action_Result}> */
 	private array $entries = array();
 
-	/**
-	 * Final accumulated fields.
-	 */
 	private Field_Bag $final_fields;
-
 	private ?\WP_Error $blocking_error = null;
 
-	/**
-	 * Constructor.
-	 *
-	 * The empty default keeps legacy runners safe until they provide a bag.
-	 *
-	 * @param Field_Bag|null $final_fields Final accumulated fields.
-	 */
 	public function __construct( ?Field_Bag $final_fields = null ) {
 		$this->final_fields = $final_fields ?? Field_Bag::from_maps( array(), array() );
 	}
 
-	/**
-	 * Append a result for an action of the given type.
-	 *
-	 * @param string        $type   Action type.
-	 * @param Action_Result $result Run result.
-	 * @param string        $id     Stable action instance ID.
-	 * @param string        $label  Registered action label or type fallback.
-	 * @return void
-	 */
+	/** Append a result for an action of the given type. */
 	public function add( string $type, Action_Result $result, string $id = '', string $label = '' ): void {
-		$label = sanitize_text_field( $label );
-		if ( '' === $label ) {
-			$label = sanitize_text_field( $type );
-		}
-
+		$label           = sanitize_text_field( $label );
 		$this->entries[] = array(
 			'type'   => $type,
-			'label'  => $label,
+			'label'  => '' !== $label ? $label : sanitize_text_field( $type ),
 			'id'     => $id,
 			'result' => $result,
 		);
 	}
 
-	/**
-	 * All entries in run order.
-	 *
-	 * @return array<int, array{type: string, label: string, id: string, result: Action_Result}>
-	 */
+	/** @return array<int, array{type: string, label: string, id: string, result: Action_Result}> */
 	public function all(): array {
 		return $this->entries;
 	}
 
-	/**
-	 * The first entry of the given type, or null.
-	 *
-	 * Used to mirror the first email action's outcome into the legacy
-	 * `_pwforms_email_sent` / `_pwforms_email_error` meta for back-compat.
-	 *
-	 * @param string $type Action type.
-	 * @return Action_Result|null
-	 */
-	public function first_of( string $type ): ?Action_Result {
-		foreach ( $this->entries as $entry ) {
-			if ( $entry['type'] === $type ) {
-				return $entry['result'];
-			}
-		}
-
-		return null;
-	}
-
-	/**
-	 * Return the final accumulated field bag.
-	 *
-	 * @return Field_Bag
-	 */
+	/** Return the final accumulated field bag. */
 	public function final_fields(): Field_Bag {
 		return $this->final_fields;
 	}
@@ -115,15 +61,13 @@ final class Action_Results {
 	 * @return array<int, array<string, mixed>>
 	 */
 	public function to_storage(): array {
-		$out = array();
-		foreach ( $this->entries as $entry ) {
-			$out[] = array(
+		return array_map(
+			static fn( array $entry ): array => array(
 				'type'  => $entry['type'],
 				'label' => $entry['label'],
 				'id'    => $entry['id'],
-			) + $entry['result']->to_storage();
-		}
-
-		return $out;
+			) + $entry['result']->to_storage(),
+			$this->entries
+		);
 	}
 }

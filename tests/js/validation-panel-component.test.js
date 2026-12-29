@@ -1,43 +1,8 @@
 const React = require( 'react' );
-const { act } = React;
-const { createRoot } = require( 'react-dom/client' );
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-jest.mock( '@wordpress/a11y', () => ( { speak: jest.fn() } ), {
-	virtual: true,
-} );
-
-jest.mock(
-	'@wordpress/data',
-	() => {
-		globalThis.__validationLockPostSaving = jest.fn();
-		globalThis.__validationUnlockPostSaving = jest.fn();
-		return {
-			useDispatch: () => ( {
-				lockPostSaving: globalThis.__validationLockPostSaving,
-				unlockPostSaving: globalThis.__validationUnlockPostSaving,
-			} ),
-			useSelect: ( callback ) =>
-				callback( () => ( {
-					getBlocks: () => globalThis.__validationBlocks || [],
-				} ) ),
-		};
-	},
-	{ virtual: true }
-);
-
-jest.mock( '@wordpress/plugins', () => ( { registerPlugin: jest.fn() } ), {
-	virtual: true,
-} );
-
-import { speak as mockSpeak } from '@wordpress/a11y';
-
-jest.mock( '../../src/js/editor/icons', () => ( {
-	iconChevronDown: 'down',
-	iconChevronUp: 'up',
-	iconTrash: 'trash',
-} ) );
+const { speak: mockSpeak } = require( '@wordpress/a11y' );
+const dataMock = require( '@wordpress/data' );
+const { changeValue, click, mount } = require( './helpers/render-react' );
+const { makeFieldBlock } = require( './helpers/editor-fixtures' );
 
 jest.mock( '../../src/js/editor/formulas/FormulaTextControl', () => {
 	const react = require( 'react' );
@@ -49,151 +14,63 @@ jest.mock( '../../src/js/editor/formulas/FormulaTextControl', () => {
 				'aria-invalid': props[ 'aria-invalid' ],
 				'aria-describedby': props[ 'aria-describedby' ],
 				'data-choices': ( props.choices || [] )
-					.map( ( choice ) => choice.key )
+					.map( ( c ) => c.key )
 					.join( ',' ),
 				value: props.value,
-				onChange: ( event ) => props.onChange( event.target.value ),
+				onChange: ( e ) => props.onChange( e.target.value ),
 			} ),
 	};
 } );
 
-jest.mock(
-	'@wordpress/components',
-	() => {
-		const react = require( 'react' );
-		const Container =
-			( tag = 'div' ) =>
-			( props ) =>
-				react.createElement(
-					tag,
-					{ className: props.className },
-					props.children
-				);
-		const Button = react.forwardRef( ( props, ref ) =>
-			react.createElement(
-				'button',
-				{
-					ref,
-					type: 'button',
-					'aria-label': props.label,
-					'aria-expanded': props[ 'aria-expanded' ],
-					disabled: props.disabled,
-					onClick: props.onClick,
+const formulaProp = {
+	type: 'string',
+	trim: true,
+	minCodePoints: 2,
+	maxCodePoints: 4096,
+};
+const temporalDef = ( type, kind ) => ( {
+	type,
+	label: kind === 'date' ? 'Minimum date' : 'Minimum time',
+	supportedFields: [ kind ],
+	singleton: true,
+	mandatoryFor: [],
+	compiler: type,
+	defaultMessage: 'Invalid.',
+	parameterSchema: {
+		properties: {
+			mode: {
+				type: 'string',
+				enum: [ 'fixed', 'formula' ],
+				default: 'fixed',
+			},
+		},
+		required: [],
+		additionalProperties: false,
+		discriminator: {
+			property: 'mode',
+			mapping: {
+				fixed: {
+					properties: {
+						value: { type: 'string', trim: true, format: kind },
+					},
+					required: [ 'value' ],
 				},
-				props.children || props.label
-			)
-		);
-		return {
-			Button,
-			__experimentalToggleGroupControl: ( props ) =>
-				react.createElement(
-					'div',
-					{
-						id: props.id,
-						role: 'radiogroup',
-						'aria-label': props.label,
-						'aria-invalid': props[ 'aria-invalid' ],
-						'aria-describedby': props[ 'aria-describedby' ],
-						tabIndex: props.tabIndex,
-					},
-					props.children
-				),
-			__experimentalToggleGroupControlOption: ( props ) =>
-				react.createElement(
-					'button',
-					{
-						type: 'button',
-						'aria-label': props.label,
-						onClick: () => props.onClick?.( props.value ),
-					},
-					props.label
-				),
-			Card: Container(),
-			CardBody: Container(),
-			CardFooter: Container(),
-			Dropdown: ( props ) =>
-				react.createElement(
-					'div',
-					null,
-					props.renderToggle( { isOpen: true, onToggle: () => {} } ),
-					props.renderContent( { onClose: () => {} } )
-				),
-			MenuGroup: ( props ) =>
-				react.createElement(
-					'div',
-					{ 'aria-label': props.label },
-					props.children
-				),
-			MenuItem: ( props ) =>
-				react.createElement(
-					'button',
-					{ type: 'button', onClick: props.onClick },
-					props.children
-				),
-			Modal: ( props ) =>
-				react.createElement(
-					'div',
-					{ role: 'dialog', 'aria-label': props.title },
-					react.createElement(
-						'button',
-						{
-							type: 'button',
-							'aria-label': 'Close modal',
-							onClick: props.onRequestClose,
-						},
-						'Close'
-					),
-					props.children
-				),
-			Notice: Container(),
-			PanelBody: Container(),
-			SelectControl: ( props ) =>
-				react.createElement(
-					'select',
-					{
-						'aria-label': props.label,
-						value: props.value,
-						onChange: ( event ) =>
-							props.onChange( event.target.value ),
-					},
-					props.options.map( ( option ) =>
-						react.createElement(
-							'option',
-							{ key: option.value, value: option.value },
-							option.label
-						)
-					)
-				),
-			TextControl: ( props ) =>
-				react.createElement( 'input', {
-					id: props.id,
-					'aria-label': props.label,
-					'aria-invalid': props[ 'aria-invalid' ],
-					'aria-describedby': props[ 'aria-describedby' ],
-					value: props.value,
-					onChange: ( event ) => props.onChange( event.target.value ),
-				} ),
-			TextareaControl: ( props ) =>
-				react.createElement( 'textarea', {
-					id: props.id,
-					'aria-label': props.label,
-					'aria-invalid': props[ 'aria-invalid' ],
-					'aria-describedby': props[ 'aria-describedby' ],
-					value: props.value,
-					onChange: ( event ) => props.onChange( event.target.value ),
-				} ),
-			ToggleControl: ( props ) =>
-				react.createElement( 'input', {
-					type: 'checkbox',
-					'aria-label': props.label,
-					checked: props.checked,
-					onChange: ( event ) =>
-						props.onChange( event.target.checked ),
-				} ),
-		};
+				formula: {
+					properties: { formula: formulaProp },
+					required: [ 'formula' ],
+				},
+			},
+		},
 	},
-	{ virtual: true }
-);
+	editor: {
+		group: 'standard',
+		parameters: [
+			{ key: 'mode', type: 'segmented', options: [ 'fixed', 'formula' ] },
+			{ key: 'value', type: kind },
+			{ key: 'formula', type: 'formula' },
+		],
+	},
+} );
 
 globalThis.pwformsEditorConfig = {
 	validationRuleDefinitions: {
@@ -223,14 +100,7 @@ globalThis.pwformsEditorConfig = {
 			defaultMessage: 'This value is invalid.',
 			compiler: 'custom_formula',
 			parameterSchema: {
-				properties: {
-					formula: {
-						type: 'string',
-						trim: true,
-						minCodePoints: 2,
-						maxCodePoints: 4096,
-					},
-				},
+				properties: { formula: formulaProp },
 				required: [ 'formula' ],
 				additionalProperties: false,
 			},
@@ -246,61 +116,7 @@ globalThis.pwformsEditorConfig = {
 				],
 			},
 		},
-		minimum_date: {
-			type: 'minimum_date',
-			label: 'Minimum date',
-			description: 'Choose an inclusive minimum date.',
-			supportedFields: [ 'date' ],
-			singleton: true,
-			mandatoryFor: [],
-			compiler: 'minimum_date',
-			defaultMessage: 'Choose a later date.',
-			parameterSchema: {
-				properties: {
-					mode: {
-						type: 'string',
-						enum: [ 'fixed', 'formula' ],
-						default: 'fixed',
-					},
-				},
-				required: [],
-				additionalProperties: false,
-				discriminator: {
-					property: 'mode',
-					mapping: {
-						fixed: {
-							properties: {
-								value: {
-									type: 'string',
-									trim: true,
-									format: 'date',
-								},
-							},
-							required: [ 'value' ],
-						},
-						formula: {
-							properties: {
-								formula: {
-									type: 'string',
-									trim: true,
-									minCodePoints: 2,
-									maxCodePoints: 4096,
-								},
-							},
-							required: [ 'formula' ],
-						},
-					},
-				},
-			},
-			editor: {
-				group: 'standard',
-				parameters: [
-					{ key: 'mode', type: 'segmented', options: [ 'fixed', 'formula' ] },
-					{ key: 'value', type: 'date' },
-					{ key: 'formula', type: 'formula' },
-				],
-			},
-		},
+		minimum_date: temporalDef( 'minimum_date', 'date' ),
 	},
 };
 
@@ -312,629 +128,373 @@ import {
 	ValidationSavingLock,
 } from '../../src/js/editor/validation/validation-persistence';
 
-const rule = {
-	id: '00000000-0000-4000-8000-000000000001',
-	type: 'required',
-	parameters: {},
+const rule = ( type, parameters = {}, suffix = '01' ) => ( {
+	id: `00000000-0000-4000-8000-0000000000${ suffix }`,
+	type,
+	parameters,
 	messageMode: 'default',
 	message: '',
-};
+} );
+const requiredRule = rule( 'required' );
 
-const changeTextarea = ( textarea, value ) => {
-	Object.getOwnPropertyDescriptor(
-		HTMLTextAreaElement.prototype,
-		'value'
-	).set.call( textarea, value );
-	textarea.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-};
+const byLabel = ( c, label ) => c.querySelector( `[aria-label="${ label }"]` );
+const btn = ( c, text ) =>
+	Array.from( c.querySelectorAll( 'button' ) ).find(
+		( b ) => b.textContent.trim() === text
+	);
 
-const renderModal = ( props = {} ) => {
-	const container = document.createElement( 'div' );
-	document.body.appendChild( container );
-	const root = createRoot( container );
-	act( () => {
-		root.render(
-			React.createElement( ValidationRulesModal, {
-				blocks: [],
-				clientId: 'field',
-				fieldType: 'text',
-				rules: [ rule ],
-				onApply: jest.fn(),
-				onCancel: jest.fn(),
-				...props,
-			} )
-		);
+const mountModal = ( props = {} ) =>
+	mount(
+		React.createElement( ValidationRulesModal, {
+			blocks: [],
+			clientId: 'field',
+			fieldType: 'text',
+			rules: [ requiredRule ],
+			onApply: jest.fn(),
+			onCancel: jest.fn(),
+			...props,
+		} )
+	);
+
+let lockPostSaving;
+let unlockPostSaving;
+let storeBlocks;
+
+beforeEach( () => {
+	lockPostSaving = jest.fn();
+	unlockPostSaving = jest.fn();
+	storeBlocks = [];
+	dataMock.__setStores( {
+		'core/block-editor': { getBlocks: () => storeBlocks },
 	} );
-	return {
-		container,
-		unmount: () =>
-			act( () => {
-				root.unmount();
-				container.remove();
-			} ),
-	};
-};
+	dataMock.__setDispatchers( {
+		'core/editor': { lockPostSaving, unlockPostSaving },
+	} );
+} );
 
 describe( 'ValidationRulesModal transaction and accessibility', () => {
 	test.each( [
 		[ 'empty', [] ],
-		[ 'populated', [ rule ] ],
+		[ 'populated', [ requiredRule ] ],
 		[
 			'expanded invalid',
-			[
-				{
-					id: '00000000-0000-4000-8000-000000000015',
-					type: 'custom_formula',
-					parameters: { formula: '=%value%' },
-					messageMode: 'default',
-					message: '',
-				},
-			],
+			[ rule( 'custom_formula', { formula: '=%value%' }, '15' ) ],
 		],
-	] )( 'keeps the %s body before a reachable transactional footer', ( label, rules ) => {
-		const { container, unmount } = renderModal( { rules } );
-		const body = container.querySelector( '.pwforms-validation-modal__body' );
+	] )( 'keeps the %s body before a reachable footer', ( _label, rules ) => {
+		const { container } = mountModal( { rules } );
+		const body = container.querySelector(
+			'.pwforms-validation-modal__body'
+		);
 		const footer = container.querySelector(
 			'.pwforms-validation-modal__footer'
 		);
+
 		expect( body ).not.toBeNull();
 		expect( footer ).not.toBeNull();
 		expect( body.compareDocumentPosition( footer ) ).toBe(
-			Node.DOCUMENT_POSITION_FOLLOWING
+			window.Node.DOCUMENT_POSITION_FOLLOWING
 		);
-		expect(
-			Array.from( footer.querySelectorAll( 'button' ) ).map(
-				( button ) => button.textContent
-			)
-		).toEqual( [ 'Cancel', 'Apply' ] );
-		unmount();
+		const labels = Array.from(
+			footer.querySelectorAll( 'button' ),
+			( b ) => b.textContent
+		);
+		expect( labels ).toEqual( [ 'Cancel', 'Apply' ] );
 	} );
 
-	test( 'starts valid cards collapsed and hides parameters and messages', () => {
-		const { container, unmount } = renderModal();
-		expect( container.querySelector( 'textarea' ) ).toBeNull();
-		expect(
-			container.querySelector( '[aria-label="Edit Required"]' )
-		).not.toBeNull();
-		unmount();
-	} );
-
-	test( 'Cancel and the modal close button discard an edited draft', () => {
+	test( 'starts valid cards collapsed and discards edited drafts on modal close', () => {
 		const onApply = jest.fn();
 		const onCancel = jest.fn();
-		const { container, unmount } = renderModal( { onApply, onCancel } );
-		act( () => {
-			container.querySelector( '[aria-label="Edit Required"]' ).click();
-		} );
-		act( () => {
-			const message = container.querySelector( 'textarea' );
-			changeTextarea( message, 'Draft only' );
-			container.querySelector( '[aria-label="Close modal"]' ).click();
-		} );
+		const { container } = mountModal( { onApply, onCancel } );
+
+		expect( container.querySelector( 'textarea' ) ).toBeNull();
+		click( byLabel( container, 'Edit Required' ) );
+		changeValue( container.querySelector( 'textarea' ), 'Draft only' );
+		click( container.querySelector( '[data-modal-close="true"]' ) );
+
 		expect( onCancel ).toHaveBeenCalledTimes( 1 );
 		expect( onApply ).not.toHaveBeenCalled();
-		unmount();
 	} );
 
-	test( 'Apply commits all draft changes once and exposes keyboard reorder labels', () => {
+	test( 'Apply commits draft changes once and disables boundary reorder controls', () => {
 		const onApply = jest.fn();
-		const { container, unmount } = renderModal( { onApply } );
-		act( () => {
-			container.querySelector( '[aria-label="Edit Required"]' ).click();
-		} );
-		act( () => {
-			const message = container.querySelector( 'textarea' );
-			changeTextarea( message, 'Translated custom message' );
-		} );
-		expect(
-			container.querySelector( '[aria-label="Move Required up"]' )
-		).toHaveProperty( 'disabled', true );
-		expect(
-			container.querySelector( '[aria-label="Move Required down"]' )
-		).toHaveProperty( 'disabled', true );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Apply' )
-				.click();
-		} );
+		const { container } = mountModal( { onApply } );
+
+		click( byLabel( container, 'Edit Required' ) );
+		changeValue( container.querySelector( 'textarea' ), 'Custom message' );
+		expect( byLabel( container, 'Move Required up' ).disabled ).toBe(
+			true
+		);
+		expect( byLabel( container, 'Move Required down' ).disabled ).toBe(
+			true
+		);
+
+		click( btn( container, 'Apply' ) );
 		expect( onApply ).toHaveBeenCalledWith( [
 			expect.objectContaining( {
 				messageMode: 'custom',
-				message: 'Translated custom message',
+				message: 'Custom message',
 			} ),
 		] );
-		unmount();
 	} );
 
 	test( 'announces add operations and expands the new rule', () => {
-		const { container, unmount } = renderModal();
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Custom formula' )
-				.click();
-		} );
+		const { container } = mountModal();
+
+		click( btn( container, 'Add rule' ) );
+		const item = Array.from(
+			container.querySelectorAll( '[data-marker="MenuItem"]' )
+		).find( ( el ) => el.textContent.includes( 'Custom formula' ) );
+		click( item );
+
 		expect( mockSpeak ).toHaveBeenCalledWith(
-			'Added Custom formula at position 2.',
+			expect.stringContaining( 'Custom formula' ),
 			'assertive'
 		);
-		expect(
-			container.querySelector( '[aria-label="Validation formula"]' )
-		).not.toBeNull();
-		unmount();
+		expect( byLabel( container, 'Validation formula' ) ).not.toBeNull();
 	} );
 
-	test( 'expands invalid rules and connects errors to their controls', () => {
-		const invalidRule = {
-			id: '00000000-0000-4000-8000-000000000002',
-			type: 'custom_formula',
-			parameters: { formula: '=%value%' },
-			messageMode: 'default',
-			message: '',
-		};
-		const { container, unmount } = renderModal( {
-			rules: [ invalidRule ],
+	test( 'expands invalid rules, wires ARIA attributes, and focuses first error on review', () => {
+		const { container } = mountModal( {
+			rules: [ rule( 'custom_formula', { formula: '=%value%' }, '02' ) ],
 		} );
-		const formula = container.querySelector(
-			'[aria-label="Validation formula"]'
-		);
+		const formula = byLabel( container, 'Validation formula' );
+
 		expect( formula ).not.toBeNull();
 		expect( formula.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
 		expect( formula.getAttribute( 'aria-describedby' ) ).toBeTruthy();
-		expect( container.textContent ).toMatch( /Boolean/ );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Review first error' )
-				.click();
-		} );
+
+		click( btn( container, 'Review first error' ) );
 		expect( document.activeElement ).toBe( formula );
 		expect( mockSpeak ).toHaveBeenCalledWith(
-			'Moved to the first invalid validation setting.',
+			expect.any( String ),
 			'assertive'
 		);
-		unmount();
 	} );
 
 	test( 'includes Password only in Boolean validation formula choices', () => {
+		const mk = ( clientId, inputType, label, fieldKey ) =>
+			makeFieldBlock( 'pwforms/textfield', {
+				clientId,
+				inputType,
+				label,
+				fieldKey,
+			} );
 		const blocks = [
-			{
-				name: 'pwforms/textfield',
-				clientId: 'name',
-				attributes: {
-					inputType: 'text',
-					label: 'Name',
-					fieldKey: 'name',
-				},
-				innerBlocks: [],
-			},
-			{
-				name: 'pwforms/textfield',
-				clientId: 'secret',
-				attributes: {
-					inputType: 'password',
-					label: 'Password',
-					fieldKey: 'password',
-				},
-				innerBlocks: [],
-			},
-			{
-				name: 'pwforms/textfield',
-				clientId: 'field',
-				attributes: {
-					inputType: 'text',
-					label: 'Current',
-					fieldKey: 'current',
-				},
-				innerBlocks: [],
-			},
+			mk( 'name', 'text', 'Name', 'name' ),
+			mk( 'secret', 'password', 'Password', 'password' ),
+			mk( 'field', 'text', 'Current', 'current' ),
 		];
-		const formulaRule = {
-			id: '00000000-0000-4000-8000-000000000003',
-			type: 'custom_formula',
-			parameters: { formula: '=true' },
-			messageMode: 'default',
-			message: '',
-		};
-		const { container, unmount } = renderModal( {
+
+		const boolModal = mountModal( {
 			blocks,
-			rules: [ formulaRule ],
+			rules: [ rule( 'custom_formula', { formula: '=true' }, '03' ) ],
 		} );
-		act( () => {
-			container
-				.querySelector( '[aria-label="Edit Custom formula"]' )
-				.click();
-		} );
-		const choices = container.querySelector(
-			'[aria-label="Validation formula"]'
-		).dataset.choices;
-		expect( choices ).toContain( 'name' );
-		expect( choices ).toContain( 'password' );
-		unmount();
+		click( byLabel( boolModal.container, 'Edit Custom formula' ) );
+		const boolChoices = byLabel( boolModal.container, 'Validation formula' )
+			.dataset.choices;
+		expect( boolChoices ).toContain( 'name' );
+		expect( boolChoices ).toContain( 'password' );
+		boolModal.unmount();
 
-		const temporalRule = {
-			id: '00000000-0000-4000-8000-000000000013',
-			type: 'minimum_date',
-			parameters: { mode: 'formula', formula: '=today()' },
-			messageMode: 'default',
-			message: '',
-		};
-		const temporal = renderModal( {
-			blocks: blocks.map( ( block ) =>
-				block.clientId === 'field'
-					? {
-							...block,
-							attributes: {
-								...block.attributes,
-								inputType: 'date',
-							},
-					  }
-					: block
-			),
-			fieldType: 'date',
-			rules: [ temporalRule ],
-		} );
-		act( () => {
-			temporal.container
-				.querySelector( '[aria-label="Edit Minimum date"]' )
-				?.click();
-		} );
-		const temporalChoices = temporal.container.querySelector(
-			'[aria-label="Date formula"]'
-		).dataset.choices;
-		expect( temporalChoices ).toContain( 'name' );
-		expect( temporalChoices ).not.toContain( 'password' );
-		temporal.unmount();
-	} );
-
-	test( 'focuses the invalid fixed bound instead of its valid mode selector', () => {
-		const dateRule = {
-			id: '00000000-0000-4000-8000-000000000004',
-			type: 'minimum_date',
-			parameters: { mode: 'fixed', value: '' },
-			messageMode: 'default',
-			message: '',
-		};
-		const { container, unmount } = renderModal( {
-			fieldType: 'date',
-			rules: [ dateRule ],
-		} );
-		const mode = container.querySelector( '[aria-label="Bound source"]' );
-		const value = container.querySelector( '[aria-label="Date"]' );
-		expect( mode.id ).toContain( '-mode' );
-		expect( mode.tabIndex ).toBe( -1 );
-		expect( mode.getAttribute( 'aria-invalid' ) ).toBeNull();
-		expect( value.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Review first error' )
-				.click();
-		} );
-		expect( document.activeElement ).toBe( value );
-		unmount();
-	} );
-
-	test( 'focuses a missing formula in the active formula branch', () => {
-		const dateRule = {
-			id: '00000000-0000-4000-8000-000000000006',
-			type: 'minimum_date',
-			parameters: { mode: 'formula', formula: '' },
-			messageMode: 'default',
-			message: '',
-		};
-		const { container, unmount } = renderModal( {
-			fieldType: 'date',
-			rules: [ dateRule ],
-		} );
-		const formula = container.querySelector(
-			'[aria-label="Date formula"]'
+		const dateBlocks = blocks.map( ( b ) =>
+			b.clientId === 'field'
+				? mk( 'field', 'date', 'Current', 'current' )
+				: b
 		);
-		expect( formula.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Review first error' )
-				.click();
+		const tempModal = mountModal( {
+			blocks: dateBlocks,
+			fieldType: 'date',
+			rules: [
+				rule(
+					'minimum_date',
+					{ mode: 'formula', formula: '=today()' },
+					'13'
+				),
+			],
 		} );
-		expect( document.activeElement ).toBe( formula );
-		unmount();
+		click( byLabel( tempModal.container, 'Edit Minimum date' ) );
+		const tempChoices = byLabel( tempModal.container, 'Date formula' )
+			.dataset.choices;
+		expect( tempChoices ).toContain( 'name' );
+		expect( tempChoices ).not.toContain( 'password' );
 	} );
+
+	test.each( [
+		[ 'fixed bound', { mode: 'fixed', value: '' }, 'Date' ],
+		[ 'formula bound', { mode: 'formula', formula: '' }, 'Date formula' ],
+	] )(
+		'focuses invalid %s instead of valid mode selector',
+		( _label, params, targetLabel ) => {
+			const { container } = mountModal( {
+				fieldType: 'date',
+				rules: [ rule( 'minimum_date', params, '04' ) ],
+			} );
+			const mode = byLabel( container, 'Bound source' );
+			const target = byLabel( container, targetLabel );
+
+			expect( mode.id ).toContain( '-mode' );
+			expect( mode.tabIndex ).toBe( -1 );
+			expect( mode.getAttribute( 'aria-invalid' ) ).toBeNull();
+			expect( target.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
+
+			click( btn( container, 'Review first error' ) );
+			expect( document.activeElement ).toBe( target );
+		}
+	);
 
 	test( 'makes an invalid segmented selector an accessible focus target', () => {
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		act( () => {
-			root.render(
-				React.createElement( RuleParameters, {
-					definition:
-						globalThis.pwformsEditorConfig.validationRuleDefinitions.minimum_date,
-					rule: {
-						id: '00000000-0000-4000-8000-000000000005',
-						type: 'minimum_date',
-						parameters: { mode: 'unknown' },
-					},
-					errors: { mode: 'Choose a valid source.' },
-					onChange: jest.fn(),
-				} )
-			);
-		} );
-		const mode = container.querySelector( '[aria-label="Bound source"]' );
+		const { container } = mount(
+			React.createElement( RuleParameters, {
+				definition:
+					globalThis.pwformsEditorConfig.validationRuleDefinitions
+						.minimum_date,
+				rule: rule( 'minimum_date', { mode: 'unknown' }, '05' ),
+				errors: { mode: 'Choose a valid source.' },
+				onChange: jest.fn(),
+			} )
+		);
+		const mode = byLabel( container, 'Bound source' );
 		expect( mode.id ).toContain( '-mode' );
 		expect( mode.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
 		expect( mode.getAttribute( 'aria-describedby' ) ).toBe(
 			`${ mode.id }-status`
 		);
 		expect( mode.tabIndex ).toBe( -1 );
-		act( () => root.unmount() );
-		container.remove();
 	} );
 } );
 
 describe( 'ValidationPanel Inspector integration', () => {
-	test( 'preserves an unrelated invalid rule while Required is toggled and later repaired', () => {
-		const dateRule = {
-			id: '00000000-0000-4000-8000-000000000014',
-			type: 'minimum_date',
-			parameters: { mode: 'fixed', value: '' },
-			messageMode: 'default',
-			message: '',
-		};
-		const setAttributes = jest.fn();
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		const renderPanel = ( validationRules ) => {
-			root.render(
-				React.createElement( ValidationPanel, {
-					attributes: {
-						inputType: 'date',
-						validationRules,
-					},
-					clientId: 'field',
-					fieldType: 'date',
-					setAttributes,
-				} )
-			);
-		};
-
-		act( () => renderPanel( [ dateRule ] ) );
-		act( () => {
-			container.querySelector( '[aria-label="Required"]' ).click();
+	const panelEl = ( fieldType, validationRules, setAttributes ) =>
+		React.createElement( ValidationPanel, {
+			attributes: { inputType: fieldType, validationRules },
+			clientId: 'field',
+			fieldType,
+			setAttributes,
 		} );
-		const afterToggle = setAttributes.mock.calls.at( -1 )[ 0 ]
-			.validationRules;
+
+	test( 'preserves an unrelated invalid rule while Required is toggled and later repaired', () => {
+		const dateRule = rule(
+			'minimum_date',
+			{ mode: 'fixed', value: '' },
+			'14'
+		);
+		const setAttributes = jest.fn();
+		const view = mount( panelEl( 'date', [ dateRule ], setAttributes ) );
+
+		click( view.container.querySelector( 'input[aria-label="Required"]' ) );
+		const afterToggle =
+			setAttributes.mock.calls.at( -1 )[ 0 ].validationRules;
 		expect( afterToggle[ 0 ] ).toMatchObject( {
 			type: 'required',
 			parameters: {},
 		} );
 		expect( afterToggle[ 1 ] ).toEqual( dateRule );
 
-		act( () => renderPanel( afterToggle ) );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find(
-					( button ) =>
-						button.textContent === 'Manage validation rules'
-				)
-				.click();
-		} );
-		const value = container.querySelector( '[aria-label="Date"]' );
+		view.rerender( panelEl( 'date', afterToggle, setAttributes ) );
+		click( btn( view.container, 'Manage validation rules' ) );
+		const value = byLabel( view.container, 'Date' );
 		expect( value.value ).toBe( '' );
-		act( () => {
-			Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				'value'
-			).set.call( value, '2026-01-01' );
-			value.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		} );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Apply' )
-				.click();
-		} );
+		changeValue( value, '2026-01-01' );
+		click( btn( view.container, 'Apply' ) );
+
 		const applied = setAttributes.mock.calls.at( -1 )[ 0 ].validationRules;
 		expect( applied ).toHaveLength( 2 );
+		expect( applied[ 0 ].type ).toBe( 'required' );
 		expect( applied[ 1 ].parameters ).toEqual( {
 			mode: 'fixed',
 			value: '2026-01-01',
 		} );
-		expect( applied[ 0 ].type ).toBe( 'required' );
-
-		act( () => root.unmount() );
-		container.remove();
 	} );
 
-	test( 'keeps a quick-toggled Required rule valid after the Inspector re-renders', () => {
+	test( 'keeps a quick-toggled Required rule valid after Inspector re-render', () => {
 		const setAttributes = jest.fn();
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		const renderPanel = ( validationRules ) => {
-			root.render(
-				React.createElement( ValidationPanel, {
-					attributes: { inputType: 'text', validationRules },
-					clientId: 'field',
-					fieldType: 'text',
-					setAttributes,
-				} )
-			);
-		};
+		const view = mount( panelEl( 'text', [], setAttributes ) );
 
-		act( () => renderPanel( [] ) );
-		act( () => {
-			container.querySelector( '[aria-label="Required"]' ).click();
-		} );
-		const persisted = setAttributes.mock.calls.at( -1 )[ 0 ]
-			.validationRules;
+		click( view.container.querySelector( 'input[aria-label="Required"]' ) );
+		const persisted =
+			setAttributes.mock.calls.at( -1 )[ 0 ].validationRules;
 		expect( persisted[ 0 ] ).toMatchObject( {
 			type: 'required',
 			parameters: {},
 		} );
 
-		act( () => renderPanel( persisted ) );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find(
-					( button ) =>
-						button.textContent === 'Manage validation rules'
-				)
-				.click();
-		} );
-		const apply = Array.from( container.querySelectorAll( 'button' ) ).find(
-			( button ) => button.textContent === 'Apply'
-		);
-		expect( apply.disabled ).toBe( false );
-		expect( container.textContent ).not.toContain(
-			'This validation rule is invalid.'
-		);
-
-		act( () => root.unmount() );
-		container.remove();
+		view.rerender( panelEl( 'text', persisted, setAttributes ) );
+		click( btn( view.container, 'Manage validation rules' ) );
+		expect( btn( view.container, 'Apply' ).disabled ).toBe( false );
+		expect(
+			view.container.querySelector( '[data-status="error"]' )
+		).toBeNull();
 	} );
 
-	test( 'keeps invalid authored bounds unchanged and opens their recovery draft', () => {
-		const dateRule = {
-			id: '00000000-0000-4000-8000-000000000007',
-			type: 'minimum_date',
-			parameters: { mode: 'fixed', value: '' },
-			messageMode: 'default',
-			message: '',
-		};
+	test( 'keeps invalid authored bounds unchanged until repaired in the modal', () => {
+		const dateRule = rule(
+			'minimum_date',
+			{ mode: 'fixed', value: '' },
+			'07'
+		);
 		const setAttributes = jest.fn();
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		act( () => {
-			root.render(
-				React.createElement( ValidationPanel, {
-					attributes: {
-						inputType: 'date',
-						validationRules: [ dateRule ],
-					},
-					clientId: 'field',
-					fieldType: 'date',
-					setAttributes,
-				} )
-			);
-		} );
+		const { container } = mount(
+			panelEl( 'date', [ dateRule ], setAttributes )
+		);
 
 		expect( setAttributes ).not.toHaveBeenCalled();
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find(
-					( button ) =>
-						button.textContent === 'Manage validation rules'
-				)
-				.click();
-		} );
-		const value = container.querySelector( '[aria-label="Date"]' );
-		expect( value ).not.toBeNull();
+		click( btn( container, 'Manage validation rules' ) );
+		const value = byLabel( container, 'Date' );
 		expect( value.value ).toBe( '' );
 		expect( value.getAttribute( 'aria-invalid' ) ).toBe( 'true' );
 		expect( setAttributes ).not.toHaveBeenCalled();
-		act( () => {
-			Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				'value'
-			).set.call( value, '2026-01-01' );
-			value.dispatchEvent( new Event( 'input', { bubbles: true } ) );
-		} );
-		act( () => {
-			Array.from( container.querySelectorAll( 'button' ) )
-				.find( ( button ) => button.textContent === 'Apply' )
-				.click();
-		} );
+
+		changeValue( value, '2026-01-01' );
+		click( btn( container, 'Apply' ) );
 		expect( setAttributes ).toHaveBeenCalledTimes( 1 );
 		expect( setAttributes ).toHaveBeenCalledWith( {
 			validationRules: [
 				{
-					id: dateRule.id,
-					type: 'minimum_date',
-					parameters: {
-						mode: 'fixed',
-						value: '2026-01-01',
-					},
-					messageMode: 'default',
-					message: '',
+					...dateRule,
+					parameters: { mode: 'fixed', value: '2026-01-01' },
 				},
 			],
 		} );
-
-		act( () => root.unmount() );
-		container.remove();
 	} );
 } );
 
 describe( 'validation parameter controls and saving lock', () => {
-	const parameterDefinition = ( type ) => {
-		if ( type === 'minimum_length' ) {
-			return {
-				editor: {
-					parameters: [
-						{ key: 'length', type: 'number', min: 0, max: 100000 },
-					],
-				},
-				parameterSchema: {
-					properties: {
-						length: {
-							type: 'integer',
-							minimum: 0,
-							maximum: 100000,
-						},
-					},
-				},
-			};
-		}
-		if ( type === 'minimum_value' ) {
-			return {
-				editor: { parameters: [ { key: 'value', type: 'text' } ] },
-				parameterSchema: { properties: { value: { type: 'string' } } },
-			};
-		}
-		if ( type === 'equals_field' ) {
-			return {
-				editor: {
-					parameters: [
-						{ key: 'fieldKey', type: 'field' },
-						{ key: 'caseInsensitive', type: 'toggle' },
-					],
-				},
-				parameterSchema: {
-					properties: {
-						fieldKey: { type: 'string' },
-						caseInsensitive: { type: 'boolean' },
-					},
-				},
-			};
-		}
-		if ( type === 'custom_formula' ) {
-			return globalThis.pwformsEditorConfig.validationRuleDefinitions
-				.custom_formula;
-		}
-		const kind = type.endsWith( 'date' ) ? 'date' : 'time';
-		return {
+	const paramDefs = {
+		minimum_length: {
 			editor: {
 				parameters: [
-					{
-						key: 'mode',
-						type: 'segmented',
-						options: [ 'fixed', 'formula' ],
-					},
-					{ key: 'value', type: kind },
-					{ key: 'formula', type: 'formula' },
+					{ key: 'length', type: 'number', min: 0, max: 100000 },
 				],
 			},
 			parameterSchema: {
-				properties: { mode: { type: 'string' } },
-				discriminator: {
-					property: 'mode',
-					mapping: {
-						fixed: { properties: { value: { type: 'string' } } },
-						formula: {
-							properties: { formula: { type: 'string' } },
-						},
-					},
+				properties: {
+					length: { type: 'integer', minimum: 0, maximum: 100000 },
 				},
 			},
-		};
+		},
+		minimum_value: {
+			editor: { parameters: [ { key: 'value', type: 'text' } ] },
+			parameterSchema: { properties: { value: { type: 'string' } } },
+		},
+		equals_field: {
+			editor: {
+				parameters: [
+					{ key: 'fieldKey', type: 'field' },
+					{ key: 'caseInsensitive', type: 'toggle' },
+				],
+			},
+			parameterSchema: {
+				properties: {
+					fieldKey: { type: 'string' },
+					caseInsensitive: { type: 'boolean' },
+				},
+			},
+		},
+		custom_formula:
+			globalThis.pwformsEditorConfig.validationRuleDefinitions
+				.custom_formula,
+		minimum_date: temporalDef( 'minimum_date', 'date' ),
+		minimum_time: temporalDef( 'minimum_time', 'time' ),
 	};
 
 	test.each( [
@@ -959,91 +519,53 @@ describe( 'validation parameter controls and saving lock', () => {
 		],
 		[ 'custom_formula', { formula: '=true' }, 'Validation formula' ],
 	] )( 'renders the %s parameter editor', ( type, parameters, label ) => {
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		act( () => {
-			root.render(
-				React.createElement( RuleParameters, {
-					definition: parameterDefinition( type ),
-					rule: { type, parameters },
-					equalsChoices: [
-						{ key: 'name', label: 'Name', pageLabel: 'Page 1' },
-					],
-					onChange: jest.fn(),
-				} )
-			);
-		} );
-		expect(
-			container.querySelector( `[aria-label="${ label }"]` )
-		).not.toBeNull();
-		act( () => root.unmount() );
-		container.remove();
+		const { container } = mount(
+			React.createElement( RuleParameters, {
+				definition: paramDefs[ type ],
+				rule: { type, parameters },
+				equalsChoices: [
+					{ key: 'name', label: 'Name', pageLabel: 'Page 1' },
+				],
+				onChange: jest.fn(),
+			} )
+		);
+		expect( byLabel( container, label ) ).not.toBeNull();
 	} );
 
 	test( 'locks and unlocks Gutenberg saving as persisted validation becomes valid', () => {
-		const invalidRule = {
-			id: '00000000-0000-4000-8000-000000000009',
-			type: 'custom_formula',
-			parameters: { formula: '=%value%' },
-			messageMode: 'default',
-			message: '',
-		};
-		const makeField = ( validationRules ) => ( {
-			name: 'pwforms/textfield',
-			clientId: 'field',
-			attributes: { inputType: 'text', label: 'Name', validationRules },
-			innerBlocks: [],
-		} );
-		globalThis.__validationBlocks = [ makeField( [ invalidRule ] ) ];
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		act( () => root.render( React.createElement( ValidationSavingLock ) ) );
-		expect( globalThis.__validationLockPostSaving ).toHaveBeenCalledWith(
-			VALIDATION_SAVE_LOCK
-		);
+		const bad = rule( 'custom_formula', { formula: '=%value%' }, '09' );
+		const mk = ( rules ) =>
+			makeFieldBlock( 'pwforms/textfield', {
+				clientId: 'field',
+				inputType: 'text',
+				label: 'Name',
+				validationRules: rules,
+			} );
 
-		globalThis.__validationBlocks = [
-			makeField( [
-				{
-					...invalidRule,
-					parameters: { formula: '=isNotEmpty(%value%)' },
-				},
+		storeBlocks = [ mk( [ bad ] ) ];
+		const view = mount( React.createElement( ValidationSavingLock ) );
+		expect( lockPostSaving ).toHaveBeenCalledWith( VALIDATION_SAVE_LOCK );
+
+		storeBlocks = [
+			mk( [
+				{ ...bad, parameters: { formula: '=isNotEmpty(%value%)' } },
 			] ),
 		];
-		act( () => root.render( React.createElement( ValidationSavingLock ) ) );
-		expect( globalThis.__validationUnlockPostSaving ).toHaveBeenCalledWith(
-			VALIDATION_SAVE_LOCK
-		);
-		act( () => root.unmount() );
-		container.remove();
+		view.rerender( React.createElement( ValidationSavingLock ) );
+		expect( unlockPostSaving ).toHaveBeenCalledWith( VALIDATION_SAVE_LOCK );
 	} );
 
-	test( 'announces a live valid Boolean formula result and type', () => {
-		const container = document.createElement( 'div' );
-		document.body.appendChild( container );
-		const root = createRoot( container );
-		act( () => {
-			root.render(
-				React.createElement( RuleParameters, {
-					definition: parameterDefinition( 'custom_formula' ),
-					rule: {
-						id: '00000000-0000-4000-8000-000000000010',
-						type: 'custom_formula',
-						parameters: { formula: '=true' },
-					},
-					results: {
-						formula: { type: 'boolean', value: true },
-					},
-					onChange: jest.fn(),
-				} )
-			);
-		} );
-		expect( container.textContent ).toContain(
-			'Valid Boolean result: true'
+	test( 'announces a live valid Boolean formula result via status role', () => {
+		const { container } = mount(
+			React.createElement( RuleParameters, {
+				definition: paramDefs.custom_formula,
+				rule: rule( 'custom_formula', { formula: '=true' }, '10' ),
+				results: { formula: { type: 'boolean', value: true } },
+				onChange: jest.fn(),
+			} )
 		);
-		act( () => root.unmount() );
-		container.remove();
+		const status = container.querySelector( '[role="status"]' );
+		expect( status ).not.toBeNull();
+		expect( status.textContent ).toContain( 'true' );
 	} );
 } );

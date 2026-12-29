@@ -24,16 +24,19 @@ export const BUTTON_ACTIONS = [
 	},
 ];
 
-export const normalizeButtonAction = ( value ) =>
-	BUTTON_ACTIONS.some( ( action ) => action.value === value )
-		? value
-		: 'submit';
-
-const panelOrder = [ 'previous', 'next', 'submit', 'reset' ];
-
-export const BUTTON_PANEL_ACTIONS = panelOrder.map( ( value ) =>
-	BUTTON_ACTIONS.find( ( action ) => action.value === value )
+const ACTION_BY_VALUE = new Map(
+	BUTTON_ACTIONS.map( ( action ) => [ action.value, action ] )
 );
+
+export const normalizeButtonAction = ( value ) =>
+	ACTION_BY_VALUE.has( value ) ? value : 'submit';
+
+export const BUTTON_PANEL_ACTIONS = [
+	'previous',
+	'next',
+	'submit',
+	'reset',
+].map( ( value ) => ACTION_BY_VALUE.get( value ) );
 
 export const buttonTextForControl = ( value ) =>
 	String( value ?? '' )
@@ -41,39 +44,30 @@ export const buttonTextForControl = ( value ) =>
 		.replace( /\s+/g, ' ' )
 		.trim();
 
-const actionLabel = ( action ) =>
-	BUTTON_ACTIONS.find(
-		( candidate ) => candidate.value === normalizeButtonAction( action )
-	).label;
-
 export const buttonAccessibleNames = ( buttons ) => {
 	const normalized = buttons.map( ( button ) => ( {
 		text: buttonTextForControl( button?.text ),
 		action: normalizeButtonAction( button?.action ),
 	} ) );
-	const emptyActionCounts = new Map();
+	const emptyCounts = new Map();
 	const used = new Set();
 
-	normalized.forEach( ( button ) => {
-		if ( button.text ) {
-			used.add( button.text.toLowerCase() );
-			return;
+	for ( const { text, action } of normalized ) {
+		if ( text ) {
+			used.add( text.toLowerCase() );
+		} else {
+			emptyCounts.set( action, ( emptyCounts.get( action ) || 0 ) + 1 );
 		}
-		emptyActionCounts.set(
-			button.action,
-			( emptyActionCounts.get( button.action ) || 0 ) + 1
-		);
-	} );
+	}
 
-	return normalized.map( ( button ) => {
-		if ( button.text ) {
+	return normalized.map( ( { text, action } ) => {
+		if ( text ) {
 			return undefined;
 		}
-
-		const base = actionLabel( button.action );
+		const base = ACTION_BY_VALUE.get( action ).label;
 		let candidate = base;
 		if (
-			emptyActionCounts.get( button.action ) > 1 ||
+			emptyCounts.get( action ) > 1 ||
 			used.has( candidate.toLowerCase() )
 		) {
 			let suffix = 1;

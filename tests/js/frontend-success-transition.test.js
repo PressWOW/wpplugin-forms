@@ -1,15 +1,8 @@
-/**
- * Successful submission terminal-state contracts.
- *
- * @package
- */
-
 import { completeSuccessTransition } from '../../src/js/frontend/success-transition';
 
 describe( 'successful submission transition', () => {
-	it( 'releases pending state after reset and focus complete', () => {
+	it( 'releases pending state after reset, announce, and focus complete', () => {
 		const effects = [];
-
 		const result = completeSuccessTransition( {
 			reset: () => effects.push( 'reset' ),
 			announce: () => effects.push( 'announce' ),
@@ -17,43 +10,30 @@ describe( 'successful submission transition', () => {
 			releasePending: () => effects.push( 'release' ),
 		} );
 
-		expect( effects ).toEqual( [
-			'reset',
-			'announce',
-			'focus',
-			'release',
-		] );
+		expect( effects ).toEqual( [ 'reset', 'announce', 'focus', 'release' ] );
 		expect( result.errors ).toEqual( [] );
 	} );
 
 	it.each( [ 'reset', 'announce', 'focus' ] )(
-		'releases pending state and continues bounded effects when %s throws',
+		'continues remaining effects and releases pending when %s throws',
 		( throwingEffect ) => {
 			const effects = [];
-			const effect = ( name ) => () => {
+			const step = ( name ) => () => {
 				effects.push( name );
 				if ( name === throwingEffect ) {
 					throw new Error( `${ name } failed` );
 				}
 			};
-
 			const result = completeSuccessTransition( {
-				reset: effect( 'reset' ),
-				announce: effect( 'announce' ),
-				focus: effect( 'focus' ),
-				releasePending: effect( 'release' ),
+				reset: step( 'reset' ),
+				announce: step( 'announce' ),
+				focus: step( 'focus' ),
+				releasePending: step( 'release' ),
 			} );
 
-			expect( effects ).toEqual( [
-				'reset',
-				'announce',
-				'focus',
-				'release',
-			] );
+			expect( effects ).toEqual( [ 'reset', 'announce', 'focus', 'release' ] );
 			expect( result.errors ).toHaveLength( 1 );
-			expect( result.errors[ 0 ].message ).toBe(
-				`${ throwingEffect } failed`
-			);
+			expect( result.errors[ 0 ].message ).toBe( `${ throwingEffect } failed` );
 		}
 	);
 
@@ -77,12 +57,6 @@ describe( 'successful submission transition', () => {
 			releasePending,
 		} );
 
-		expect( effects ).toEqual( [
-			'reset',
-			'nested announce',
-			'release',
-			'announce',
-			'release',
-		] );
+		expect( effects ).toEqual( [ 'reset', 'nested announce', 'release', 'announce', 'release' ] );
 	} );
 } );

@@ -4,10 +4,11 @@
  * @package
  */
 
-import { useDispatch, useSelect } from '@wordpress/data';
-import { useEffect } from '@wordpress/element';
+import { useSelect } from '@wordpress/data';
 import { registerPlugin } from '@wordpress/plugins';
+import { usePostSavingLock } from '../save-lock';
 import { hasInvalidEditorValidation } from './validation-diagnostics';
+import { ruleDefs } from './validation-model';
 
 export const VALIDATION_SAVE_LOCK = 'pwforms-validation-rules';
 
@@ -16,20 +17,11 @@ export const ValidationSavingLock = () => {
 		( select ) =>
 			hasInvalidEditorValidation(
 				select( 'core/block-editor' ).getBlocks() || [],
-				globalThis.pwformsEditorConfig?.validationRuleDefinitions || {}
+				ruleDefs()
 			),
 		[]
 	);
-	const { lockPostSaving, unlockPostSaving } = useDispatch( 'core/editor' );
-
-	useEffect( () => {
-		if ( invalid ) {
-			lockPostSaving?.( VALIDATION_SAVE_LOCK );
-		} else {
-			unlockPostSaving?.( VALIDATION_SAVE_LOCK );
-		}
-		return () => unlockPostSaving?.( VALIDATION_SAVE_LOCK );
-	}, [ invalid, lockPostSaving, unlockPostSaving ] );
+	usePostSavingLock( VALIDATION_SAVE_LOCK, invalid, { autosave: false } );
 	return null;
 };
 

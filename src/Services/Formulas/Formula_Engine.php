@@ -15,11 +15,11 @@ use DateTimeZone;
 /**
  * Evaluates the closed formula grammar without executing authored code.
  *
- * @phpstan-type FormulaString array{type: 'string', value: string, stringIntent: bool, numericScalar: bool}
- * @phpstan-type FormulaNumber array{type: 'number', value: float|int, stringIntent: false, numericScalar: false}
- * @phpstan-type FormulaBoolean array{type: 'boolean', value: bool, stringIntent: false, numericScalar: false}
+ * @phpstan-type FormulaString array{0: 'string', 1: string, 2: int}
+ * @phpstan-type FormulaNumber array{0: 'number', 1: float|int, 2: 0}
+ * @phpstan-type FormulaBoolean array{0: 'boolean', 1: bool, 2: 0}
  * @phpstan-type FormulaScalar FormulaString|FormulaNumber|FormulaBoolean
- * @phpstan-type FormulaValue FormulaScalar|array{type: 'list', value: list<FormulaScalar>, stringIntent: false, numericScalar: false}|array{type: 'invalid', value: null, stringIntent: false, numericScalar: false}
+ * @phpstan-type FormulaValue FormulaScalar|array{0: 'list', 1: list<FormulaScalar>, 2: 0}|array{0: 'invalid', 1: null, 2: 0}
  */
 final class Formula_Engine {
 	public const VALIDATION_CAPABILITIES        = array( 'temporal' => true );
@@ -28,119 +28,187 @@ final class Formula_Engine {
 		'server_validation' => true,
 	);
 
-	private const TOKEN_LIMIT         = 512;
-	private const NESTING_LIMIT       = 32;
-	private const ARGUMENT_LIMIT      = 50;
-	private const OUTPUT_LENGTH       = 100000;
-	private const ROUND_PRECISION_MIN = -12;
-	private const ROUND_PRECISION_MAX = 12;
-	private const MAX_SAFE_INTEGER    = 9007199254740991;
-	private const PARSE_CACHE_LIMIT   = 512;
+	private const TOKEN_LIMIT       = 512;
+	private const NESTING_LIMIT     = 32;
+	private const ARGUMENT_LIMIT    = 50;
+	private const OUTPUT_LENGTH     = 100000;
+	private const MAX_SAFE_INTEGER  = 9007199254740991;
+	private const PARSE_CACHE_LIMIT = 512;
 
-	/** @var array<int, array{type: string, value: mixed}> */
+	private const F_STR        = 1;
+	private const F_NUM        = 2;
+	private const V_TRUE       = array( 'boolean', true, 0 );
+	private const V_FALSE      = array( 'boolean', false, 0 );
+	private const V_INVALID    = array( 'invalid', null, 0 );
+	private const ASCII_WS     = " \t\n\r\x0B\x0C";
+	private const ASCII_DIGITS = '0123456789';
+	private const ASCII_IDENT  = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_';
+	private const MONTH_DAYS   = array( 0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 );
+	private const PRECEDENCE   = array(
+		'||' => 1,
+		'&&' => 5,
+		'==' => 10,
+		'!=' => 10,
+		'<'  => 10,
+		'<=' => 10,
+		'>'  => 10,
+		'>=' => 10,
+		'+'  => 20,
+		'-'  => 20,
+		'*'  => 30,
+		'/'  => 30,
+	);
+
+	/** @var array<string, array{0: int, 1: int, 2?: string}> */
+	private const FUNCTIONS = array(
+		'max'                          => array( 1, 50 ),
+		'min'                          => array( 1, 50 ),
+		'round'                        => array( 1, 2 ),
+		'floor'                        => array( 1, 1 ),
+		'ceil'                         => array( 1, 1 ),
+		'avg'                          => array( 1, 50 ),
+		'sum'                          => array( 1, 50 ),
+		'abs'                          => array( 1, 1 ),
+		'tolower'                      => array( 1, 1 ),
+		'toupper'                      => array( 1, 1 ),
+		'if'                           => array( 3, 3 ),
+		'contains'                     => array( 2, 2 ),
+		'notcontains'                  => array( 2, 2 ),
+		'isempty'                      => array( 1, 1 ),
+		'isnotempty'                   => array( 1, 1 ),
+		'startswith'                   => array( 2, 2 ),
+		'endswith'                     => array( 2, 2 ),
+		'length'                       => array( 1, 1 ),
+		'equals'                       => array( 3, 3 ),
+		'isemail'                      => array( 1, 1 ),
+		'isphone'                      => array( 1, 1 ),
+		'isurl'                        => array( 1, 1 ),
+		'isinteger'                    => array( 1, 1 ),
+		'isdate'                       => array( 1, 1 ),
+		'istime'                       => array( 1, 1 ),
+		'isdecimal'                    => array( 1, 1 ),
+		'comparedates'                 => array( 2, 2 ),
+		'comparetimes'                 => array( 2, 2 ),
+		'today'                        => array( 0, 0, 'temporal' ),
+		'now'                          => array( 0, 0, 'temporal' ),
+		'adddays'                      => array( 2, 2 ),
+		'addweeks'                     => array( 2, 2 ),
+		'addmonths'                    => array( 2, 2 ),
+		'addyears'                     => array( 2, 2 ),
+		'addminutes'                   => array( 2, 2 ),
+		'addhours'                     => array( 2, 2 ),
+		'iswordpressusername'          => array( 1, 1 ),
+		'iswordpressusernameavailable' => array( 1, 1, 'server_validation' ),
+		'iswordpressemailavailable'    => array( 1, 1, 'server_validation' ),
+	);
+
+	/** @var array<string, true>|null */
+	private static ?array $timezones = null;
+
+	/** @var array<string, array{date: string, time: string}> */
+	private static array $context_cache = array();
+
+	/** @var array<string, array{success: bool, ast: array<int, mixed>|null, error: string|null, dependencies: array<int, string>}> */
+	private static array $parse_cache = array();
+
+	/** @var array<int, array{0: string, 1: mixed}> */
 	private array $tokens = array();
 
-	private int $token_position = 0;
+	private int $pos = 0;
 
 	/** @var array<int, string> */
 	private array $parsed_dependencies = array();
 
-	/**
-	 * Immutable parse results for this request-scoped engine.
-	 *
-	 * @var array<string, array{success: bool, ast: array<string, mixed>|null, error: string|null, dependencies: array<int, string>}>
-	 */
-	private array $parse_cache = array();
-
-	/**
-	 * @param Formula_Source_Validator|null $source_validator Exact-source validator.
-	 */
 	public function __construct( private ?Formula_Source_Validator $source_validator = null ) {
 		$this->source_validator ??= new Formula_Source_Validator();
 	}
 
+	/** Serialize a finite number with JavaScript Number::toString thresholds. */
+	public static function format_number( float|int $value ): string {
+		if ( is_int( $value ) || ( floor( $value ) === $value && abs( $value ) < 1.0e15 ) ) {
+			return (string) (int) $value;
+		}
+		$encoded = wp_json_encode( $value, JSON_PRESERVE_ZERO_FRACTION );
+		if ( ! is_string( $encoded ) ) {
+			throw new Formula_Exception( 'formula_non_finite' );
+		}
+		$encoded = strtolower( $encoded );
+		if ( ! str_contains( $encoded, 'e' ) ) {
+			return str_ends_with( $encoded, '.0' ) ? substr( $encoded, 0, -2 ) : $encoded;
+		}
+		list( $coeff, $exp ) = explode( 'e', $encoded, 2 );
+		$sign                = '-' === $coeff[0] ? '-' : '';
+		$parts               = explode( '.', ltrim( $coeff, '+-' ), 2 );
+		$digits              = $parts[0] . rtrim( $parts[1] ?? '', '0' );
+		$dec_pos             = strlen( $parts[0] ) + (int) $exp;
+		$abs                 = abs( $value );
+		if ( $abs >= 0.000001 && $abs < 1.0e21 ) {
+			return $sign . self::expand_decimal( $digits, $dec_pos );
+		}
+		$sci_exp = $dec_pos - 1;
+		$frac    = rtrim( substr( $digits, 1 ), '0' );
+		return $sign . $digits[0] . ( '' !== $frac ? '.' . $frac : '' ) . 'e' . ( $sci_exp >= 0 ? '+' : '' ) . (string) $sci_exp;
+	}
+
 	/**
-	 * Evaluate formula source against scalar values or a prepared resolver.
-	 *
-	 * @param mixed                                  $source    Formula source.
-	 * @param array<string, mixed>|Formula_Variables $variables Variables.
-	 * @param array<string, mixed>                   $context      Injected timezone and server timestamp.
+	 * @param array<string, mixed>|Formula_Variables $variables    Variables.
+	 * @param array<string, mixed>                   $context      Timezone and server timestamp.
 	 * @param array<string, bool>                    $capabilities Explicit formula capabilities.
-	 * @return Formula_Result
 	 */
 	public function evaluate( mixed $source, array|Formula_Variables $variables = array(), array $context = array(), array $capabilities = array() ): Formula_Result {
 		$parsed = $this->parse( $source, $capabilities );
-		if ( ! $parsed['success'] ) {
-			return Formula_Result::error( $parsed['error'], $parsed['dependencies'] );
+		if ( ! $parsed['success'] || null === $parsed['ast'] ) {
+			return Formula_Result::error( (string) $parsed['error'], $parsed['dependencies'] );
 		}
 
-		$resolver     = $variables instanceof Formula_Variables ? $variables : Formula_Variables::from_values( $variables );
-		$dependencies = array();
-		foreach ( $parsed['dependencies'] as $identifier ) {
-			$resolved = $resolver->resolve( $identifier );
-			$key      = $resolved['found'] && is_string( $resolved['key'] ) ? $resolved['key'] : $identifier;
-			if ( ! in_array( $key, $dependencies, true ) ) {
-				$dependencies[] = $key;
+		$dependencies  = array();
+		$resolved_vars = array();
+		if ( array() !== $parsed['dependencies'] ) {
+			$resolver = $variables instanceof Formula_Variables ? $variables : Formula_Variables::from_values( $variables );
+			foreach ( $parsed['dependencies'] as $id ) {
+				$resolved             = $resolver->resolve( $id );
+				$resolved_vars[ $id ] = $resolved;
+				$key                  = $resolved['found'] && is_string( $resolved['key'] ) ? $resolved['key'] : $id;
+				if ( ! in_array( $key, $dependencies, true ) ) {
+					$dependencies[] = $key;
+				}
 			}
 		}
 
 		try {
-			$value = $this->evaluate_node( $parsed['ast'], $resolver, $dependencies, $context );
-			if ( 'list' === $value['type'] ) {
-				throw new Formula_Exception( 'formula_invalid_result_type' );
+			$value = $this->evaluate_node( $parsed['ast'], $resolved_vars, $context );
+			if ( 'list' === $value[0] || 'invalid' === $value[0] ) {
+				return Formula_Result::error( 'list' === $value[0] ? 'formula_invalid_result_type' : 'formula_non_numeric', $dependencies );
 			}
-			if ( 'invalid' === $value['type'] ) {
-				throw new Formula_Exception( 'formula_non_numeric' );
+			if ( 'string' === $value[0] ) {
+				$this->checked_string( $value[1] );
 			}
-			if ( 'string' === $value['type'] ) {
-				$this->checked_string( $value['value'] );
-			}
-			return Formula_Result::success( $value['value'], $value['type'], $dependencies );
+			return Formula_Result::success( $value[1], $value[0], $dependencies );
 		} catch ( Formula_Exception $exception ) {
-			return Formula_Result::error(
-				$exception->getMessage(),
-				array() !== $dependencies ? $dependencies : $parsed['dependencies']
-			);
+			return Formula_Result::error( $exception->getMessage(), array() !== $dependencies ? $dependencies : $parsed['dependencies'] );
 		} catch ( \Throwable ) {
-			return Formula_Result::error(
-				'formula_syntax_error',
-				array() !== $dependencies ? $dependencies : $parsed['dependencies']
-			);
+			return Formula_Result::error( 'formula_syntax_error', array() !== $dependencies ? $dependencies : $parsed['dependencies'] );
 		}
 	}
 
 	/**
-	 * Evaluate an authored boolean condition.
-	 *
-	 * Conditions retain the leading equals sign at the persistence boundary so
-	 * plain text cannot be mistaken for executable formula source.
-	 *
-	 * @param mixed                                  $source    Authored condition source.
-	 * @param array<string, mixed>|Formula_Variables $variables Variables.
-	 * @param array<string, mixed>                   $context      Injected timezone and server timestamp.
+	 * @param array<string, mixed>|Formula_Variables $variables    Variables.
+	 * @param array<string, mixed>                   $context      Timezone and server timestamp.
 	 * @param array<string, bool>                    $capabilities Explicit formula capabilities.
-	 * @return Formula_Result
 	 */
 	public function evaluate_condition( mixed $source, array|Formula_Variables $variables = array(), array $context = array(), array $capabilities = array() ): Formula_Result {
 		$validation = $this->source_validator->validate_expression( $source );
 		if ( ! $validation->success ) {
 			return $validation;
 		}
-		if ( ! str_starts_with( $validation->value, '=' ) ) {
+		if ( ! is_string( $validation->value ) || ! str_starts_with( $validation->value, '=' ) ) {
 			return Formula_Result::error( 'formula_syntax_error' );
 		}
-
 		$result = $this->evaluate( substr( $validation->value, 1 ), $variables, $context, $capabilities );
-		if ( $result->success && 'boolean' !== $result->type ) {
-			return Formula_Result::error( 'formula_invalid_result_type', $result->dependencies );
-		}
-		return $result;
+		return $result->success && 'boolean' !== $result->type ? Formula_Result::error( 'formula_invalid_result_type', $result->dependencies ) : $result;
 	}
 
 	/**
-	 * Inspect syntax and authored dependency order without evaluating.
-	 *
-	 * @param mixed               $source       Formula source.
 	 * @param array<string, bool> $capabilities Explicit formula capabilities.
 	 * @return array{dependencies: array<int, string>, error: string|null}
 	 */
@@ -153,774 +221,618 @@ final class Formula_Engine {
 	}
 
 	/**
-	 * @param mixed               $source       Formula source.
 	 * @param array<string, bool> $capabilities Explicit formula capabilities.
-	 * @return array{success: bool, ast: array<string, mixed>|null, error: string|null, dependencies: array<int, string>}
+	 * @return array{success: bool, ast: array<int, mixed>|null, error: string|null, dependencies: array<int, string>}
 	 */
 	private function parse( mixed $source, array $capabilities = array() ): array {
-		$cache_key = $this->parse_cache_key( $source, $capabilities );
-		if ( null !== $cache_key && array_key_exists( $cache_key, $this->parse_cache ) ) {
-			return $this->parse_cache[ $cache_key ];
+		$cache_key = null;
+		if ( is_string( $source ) ) {
+			if ( array() === $capabilities ) {
+				$cache_key = "\0" . $source;
+			} elseif ( self::VALIDATION_CAPABILITIES === $capabilities ) {
+				$cache_key = "8:temporal\0" . $source;
+			} elseif ( self::SERVER_VALIDATION_CAPABILITIES === $capabilities ) {
+				$cache_key = "17:server_validation8:temporal\0" . $source;
+			} else {
+				$enabled = array_map( 'strval', array_keys( array_filter( $capabilities, static fn( mixed $flag ): bool => true === $flag ) ) );
+				sort( $enabled, SORT_STRING );
+				$prefix = '';
+				foreach ( $enabled as $cap ) {
+					$prefix .= strlen( $cap ) . ':' . $cap;
+				}
+				$cache_key = $prefix . "\0" . $source;
+			}
+			if ( isset( self::$parse_cache[ $cache_key ] ) ) {
+				return self::$parse_cache[ $cache_key ];
+			}
 		}
+
 		$this->parsed_dependencies = array();
+		$ast                       = null;
+		$error                     = null;
 		$validation                = $this->source_validator->validate_expression( $source );
-		if ( ! $validation->success ) {
-			$result = array(
-				'success'      => false,
-				'ast'          => null,
-				'error'        => $validation->error,
-				'dependencies' => array(),
-			);
-			return $this->cache_parse_result( $cache_key, $result );
-		}
-
-		try {
-			$this->tokens         = $this->tokenize( $validation->value );
-			$this->token_position = 0;
-			if ( array() === $this->tokens ) {
-				throw new Formula_Exception( 'formula_syntax_error' );
+		if ( ! $validation->success || ! is_string( $validation->value ) ) {
+			$error = $validation->error;
+		} else {
+			try {
+				$this->tokens = $this->tokenize( $validation->value );
+				$this->pos    = 0;
+				if ( 'e' === $this->tokens[0][0] ) {
+					throw new Formula_Exception( 'formula_syntax_error' );
+				}
+				$parsed_ast = $this->parse_expression( 0, 0 );
+				if ( 'e' !== $this->tokens[ $this->pos ][0] ) {
+					throw new Formula_Exception( 'formula_syntax_error' );
+				}
+				$arity_error = false;
+				$this->validate_node_calls( $parsed_ast, $capabilities, $arity_error );
+				if ( $arity_error ) {
+					throw new Formula_Exception( 'formula_invalid_arity' );
+				}
+				$ast = $parsed_ast;
+			} catch ( Formula_Exception $exception ) {
+				$error = $exception->getMessage();
+			} catch ( \Throwable ) {
+				$error = 'formula_syntax_error';
 			}
-			$ast = $this->parse_expression( 0, 0 );
-			if ( 'end' !== $this->current()['type'] ) {
-				throw new Formula_Exception( 'formula_syntax_error' );
-			}
-			$this->validate_calls( $ast, $capabilities );
-			$result = array(
-				'success'      => true,
-				'ast'          => $ast,
-				'error'        => null,
-				'dependencies' => $this->parsed_dependencies,
-			);
-			return $this->cache_parse_result( $cache_key, $result );
-		} catch ( Formula_Exception $exception ) {
-			$result = array(
-				'success'      => false,
-				'ast'          => null,
-				'error'        => $exception->getMessage(),
-				'dependencies' => $this->parsed_dependencies,
-			);
-			return $this->cache_parse_result( $cache_key, $result );
-		} catch ( \Throwable ) {
-			$result = array(
-				'success'      => false,
-				'ast'          => null,
-				'error'        => 'formula_syntax_error',
-				'dependencies' => $this->parsed_dependencies,
-			);
-			return $this->cache_parse_result( $cache_key, $result );
-		}
-	}
-
-	/**
-	 * Key a parse by exact source and the enabled capability set.
-	 *
-	 * False capabilities are equivalent to omission. Sorting makes caller key
-	 * order irrelevant while retaining unknown enabled capabilities as part of
-	 * the explicit runtime contract.
-	 *
-	 * @param mixed               $source       Formula source.
-	 * @param array<string, bool> $capabilities Explicit formula capabilities.
-	 */
-	private function parse_cache_key( mixed $source, array $capabilities ): ?string {
-		if ( ! is_string( $source ) ) {
-			return null;
 		}
 
-		$enabled = array_keys(
-			array_filter(
-				$capabilities,
-				static fn( mixed $value ): bool => true === $value
-			)
+		$result = array(
+			'success'      => null === $error,
+			'ast'          => $ast,
+			'error'        => $error,
+			'dependencies' => $this->parsed_dependencies,
 		);
-		sort( $enabled, SORT_STRING );
-
-		$key = '';
-		foreach ( $enabled as $capability ) {
-			$capability = (string) $capability;
-			$key       .= strlen( $capability ) . ':' . $capability;
-		}
-
-		return $key . "\0" . $source;
-	}
-
-	/**
-	 * Store one parse result when the source has a stable cache key.
-	 *
-	 * @param string|null $cache_key Cache key.
-	 * @param array{success: bool, ast: array<string, mixed>|null, error: string|null, dependencies: array<int, string>} $result Parse result.
-	 * @return array{success: bool, ast: array<string, mixed>|null, error: string|null, dependencies: array<int, string>}
-	 */
-	private function cache_parse_result( ?string $cache_key, array $result ): array {
 		if ( null !== $cache_key ) {
-			if ( count( $this->parse_cache ) >= self::PARSE_CACHE_LIMIT ) {
-				$oldest = array_key_first( $this->parse_cache );
-				unset( $this->parse_cache[ $oldest ] );
+			if ( count( self::$parse_cache ) >= self::PARSE_CACHE_LIMIT ) {
+				unset( self::$parse_cache[ array_key_first( self::$parse_cache ) ] );
 			}
-			$this->parse_cache[ $cache_key ] = $result;
+			self::$parse_cache[ $cache_key ] = $result;
 		}
-
 		return $result;
 	}
 
-	/**
-	 * @return array<int, array{type: string, value: mixed}>
-	 */
+	/** @return array<int, array{0: string, 1: mixed}> */
 	private function tokenize( string $source ): array {
-		$tokens   = array();
-		$position = 0;
-		$length   = strlen( $source );
-		while ( $position < $length ) {
-			if ( preg_match( '/\G[\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]+/u', $source, $match, 0, $position ) ) {
-				$position += strlen( $match[0] );
-				continue;
+		$tokens = array();
+		$count  = 0;
+		$pos    = 0;
+		$len    = strlen( $source );
+
+		while ( $pos < $len ) {
+			$ch = $source[ $pos ];
+			if ( $ch <= ' ' ) {
+				$span = strspn( $source, self::ASCII_WS, $pos );
+				if ( $span > 0 ) {
+					$pos += $span;
+					continue;
+				}
 			}
 
-			$character = $source[ $position ];
-			if ( '%' === $character ) {
-				$end = strpos( $source, '%', $position + 1 );
+			if ( '%' === $ch ) {
+				$end = strpos( $source, '%', $pos + 1 );
 				if ( false === $end ) {
 					throw new Formula_Exception( 'formula_syntax_error' );
 				}
-				$identifier = Formula_Variables::trim_identifier( substr( $source, $position + 1, $end - $position - 1 ) );
-				if ( '' === $identifier ) {
+				$id = Formula_Variables::trim_identifier( substr( $source, $pos + 1, $end - $pos - 1 ) );
+				if ( '' === $id ) {
 					throw new Formula_Exception( 'formula_syntax_error' );
 				}
-				if ( ! in_array( $identifier, $this->parsed_dependencies, true ) ) {
-					$this->parsed_dependencies[] = $identifier;
+				if ( ! in_array( $id, $this->parsed_dependencies, true ) ) {
+					$this->parsed_dependencies[] = $id;
 				}
-				$this->add_token( $tokens, 'variable', $identifier );
-				$position = $end + 1;
-				continue;
-			}
-
-			if ( "'" === $character || '"' === $character ) {
-				$quote  = $character;
-				$value  = '';
-				$closed = false;
-				++$position;
-				while ( $position < $length ) {
-					$current = $source[ $position ];
-					if ( $quote === $current ) {
-						$closed = true;
-						++$position;
+				$token = array( 'v', $id );
+				$pos   = $end + 1;
+			} elseif ( "'" === $ch || '"' === $ch ) {
+				$value = '';
+				++$pos;
+				while ( $pos < $len ) {
+					$span   = strcspn( $source, $ch . '\\', $pos );
+					$value .= substr( $source, $pos, $span );
+					$pos   += $span;
+					if ( $pos >= $len ) {
+						throw new Formula_Exception( 'formula_syntax_error' );
+					}
+					if ( $ch === $source[ $pos ] ) {
+						++$pos;
 						break;
 					}
-					if ( '\\' === $current ) {
-						$escaped = $source[ $position + 1 ] ?? '';
-						if ( $quote !== $escaped && '\\' !== $escaped ) {
-							throw new Formula_Exception( 'formula_syntax_error' );
-						}
-						$value    .= $escaped;
-						$position += 2;
-						continue;
+					$esc = $source[ $pos + 1 ] ?? '';
+					if ( $ch !== $esc && '\\' !== $esc ) {
+						throw new Formula_Exception( 'formula_syntax_error' );
 					}
-					$value .= $current;
-					++$position;
+					$value .= $esc;
+					$pos   += 2;
+					if ( $pos >= $len ) {
+						throw new Formula_Exception( 'formula_syntax_error' );
+					}
 				}
-				if ( ! $closed ) {
+				if ( $pos > $len || $ch !== $source[ $pos - 1 ] ) {
 					throw new Formula_Exception( 'formula_syntax_error' );
 				}
-				$this->add_token( $tokens, 'string', $value );
-				continue;
+				$token = array( 's', $value );
+			} elseif ( ( $ch >= '0' && $ch <= '9' ) || '.' === $ch ) {
+				$span = '.' === $ch ? 1 + strspn( $source, self::ASCII_DIGITS, $pos + 1 ) : strspn( $source, self::ASCII_DIGITS, $pos );
+				if ( '.' === $ch && 1 === $span ) {
+					throw new Formula_Exception( 'formula_syntax_error' );
+				}
+				if ( '.' !== $ch && $pos + $span < $len && '.' === $source[ $pos + $span ] ) {
+					$span += 1 + strspn( $source, self::ASCII_DIGITS, $pos + $span + 1 );
+				}
+				$token = array( 'n', (float) substr( $source, $pos, $span ) );
+				$pos  += $span;
+			} elseif ( ( $ch >= 'a' && $ch <= 'z' ) || ( $ch >= 'A' && $ch <= 'Z' ) || '_' === $ch ) {
+				$span = strspn( $source, self::ASCII_IDENT, $pos );
+				if ( $pos + $span < $len && ord( $source[ $pos + $span ] ) >= 0x80 && 1 === preg_match( '/\G[\p{L}_][\p{L}\p{N}_]*/u', $source, $m, 0, $pos ) ) {
+					$span = strlen( $m[0] );
+				}
+				$token = array( 'i', substr( $source, $pos, $span ) );
+				$pos  += $span;
+			} elseif ( ord( $ch ) >= 0x80 ) {
+				if ( 1 === preg_match( '/\G[' . Formula_Variables::UNICODE_WHITESPACE . ']+/u', $source, $m, 0, $pos ) ) {
+					$pos += strlen( $m[0] );
+					continue;
+				}
+				if ( 1 !== preg_match( '/\G[\p{L}_][\p{L}\p{N}_]*/u', $source, $m, 0, $pos ) ) {
+					throw new Formula_Exception( 'formula_syntax_error' );
+				}
+				$token = array( 'i', $m[0] );
+				$pos  += strlen( $m[0] );
+			} elseif ( $pos + 1 < $len && isset( self::PRECEDENCE[ $ch . $source[ $pos + 1 ] ] ) ) {
+				$token = array( 'o', $ch . $source[ $pos + 1 ] );
+				$pos  += 2;
+			} elseif ( isset( self::PRECEDENCE[ $ch ] ) || '!' === $ch ) {
+				$token = array( 'o', $ch );
+				++$pos;
+			} elseif ( '(' === $ch || ')' === $ch || ',' === $ch ) {
+				$token = array( $ch, null );
+				++$pos;
+			} else {
+				throw new Formula_Exception( 'formula_syntax_error' );
 			}
 
-			if ( preg_match( '/\G(?:\d+(?:\.\d*)?|\.\d+)/u', $source, $match, 0, $position ) ) {
-				$this->add_token( $tokens, 'number', $match[0] );
-				$position += strlen( $match[0] );
-				continue;
+			$tokens[] = $token;
+			if ( ++$count > self::TOKEN_LIMIT ) {
+				throw new Formula_Exception( 'formula_too_many_tokens' );
 			}
-
-			if ( preg_match( '/\G[\p{L}_][\p{L}\p{N}_]*/u', $source, $match, 0, $position ) ) {
-				$this->add_token( $tokens, 'identifier', $match[0] );
-				$position += strlen( $match[0] );
-				continue;
-			}
-
-			$pair = substr( $source, $position, 2 );
-			if ( in_array( $pair, array( '==', '!=', '<=', '>=', '&&', '||' ), true ) ) {
-				$this->add_token( $tokens, 'operator', $pair );
-				$position += 2;
-				continue;
-			}
-			if ( str_contains( '+-*/<>!', $character ) ) {
-				$this->add_token( $tokens, 'operator', $character );
-				++$position;
-				continue;
-			}
-			$punctuation = array(
-				'(' => 'leftParen',
-				')' => 'rightParen',
-				',' => 'comma',
-			);
-			if ( array_key_exists( $character, $punctuation ) ) {
-				$this->add_token( $tokens, $punctuation[ $character ], null );
-				++$position;
-				continue;
-			}
-			throw new Formula_Exception( 'formula_syntax_error' );
 		}
+
+		$tokens[] = array( 'e', null );
 		return $tokens;
 	}
 
-	/** @param array<int, array{type: string, value: mixed}> $tokens */
-	private function add_token( array &$tokens, string $type, mixed $value ): void {
-		$tokens[] = array(
-			'type'  => $type,
-			'value' => $value,
-		);
-		if ( count( $tokens ) > self::TOKEN_LIMIT ) {
-			throw new Formula_Exception( 'formula_too_many_tokens' );
-		}
-	}
-
-	/**
-	 * @return array{type: string, value: mixed}
-	 */
-	private function current(): array {
-		return $this->tokens[ $this->token_position ] ?? array(
-			'type'  => 'end',
-			'value' => null,
-		);
-	}
-
-	/**
-	 * @phpstan-impure
-	 * @return array{type: string, value: mixed}
-	 */
-	private function take(): array {
-		$token = $this->current();
-		++$this->token_position;
-		return $token;
-	}
-
-	/** @return array{type: string, value: mixed} */
-	private function expect( string $type ): array {
-		if ( $type !== $this->current()['type'] ) {
-			throw new Formula_Exception( 'formula_syntax_error' );
-		}
-		return $this->take();
-	}
-
-	/** @return array<string, mixed> */
-	private function parse_expression( int $minimum_precedence, int $depth ): array {
+	/** @return array<int, mixed> */
+	private function parse_expression( int $min_prec, int $depth ): array {
 		if ( $depth > self::NESTING_LIMIT ) {
 			throw new Formula_Exception( 'formula_nesting_too_deep' );
 		}
 		$left = $this->parse_prefix( $depth );
-		while ( 'operator' === $this->current()['type'] ) {
-			$operator   = $this->current()['value'];
-			$precedence = match ( $operator ) {
-				'||' => 1,
-				'&&' => 5,
-				'==', '!=', '<', '<=', '>', '>=' => 10,
-				'+', '-' => 20,
-				'*', '/' => 30,
-				default => -1,
-			};
-			if ( $precedence < $minimum_precedence ) {
+		while ( 'o' === $this->tokens[ $this->pos ][0] ) {
+			$op   = (string) $this->tokens[ $this->pos ][1];
+			$prec = self::PRECEDENCE[ $op ] ?? -1;
+			if ( $prec < $min_prec ) {
 				break;
 			}
-			$this->take();
-			$left = array(
-				'type'     => $precedence < 10 ? 'logical' : ( 10 === $precedence ? 'comparison' : 'binary' ),
-				'operator' => $operator,
-				'left'     => $left,
-				'right'    => $this->parse_expression( $precedence + 1, $depth ),
-			);
+			++$this->pos;
+			$left = array( $prec < 10 ? 'log' : ( 10 === $prec ? 'cmp' : 'bin' ), $op, $left, $this->parse_expression( $prec + 1, $depth ) );
 		}
 		return $left;
 	}
 
-	/** @return array<string, mixed> */
+	/** @return array<int, mixed> */
 	private function parse_prefix( int $depth ): array {
-		$token = $this->take();
-		if ( 'number' === $token['type'] ) {
-			return array(
-				'type'        => 'literal',
-				'value'       => (float) $token['value'],
-				'literalType' => 'number',
-			);
-		}
-		if ( 'string' === $token['type'] ) {
-			return array(
-				'type'        => 'literal',
-				'value'       => $token['value'],
-				'literalType' => 'string',
-			);
-		}
-		if ( 'variable' === $token['type'] ) {
-			return array(
-				'type'       => 'variable',
-				'identifier' => $token['value'],
-			);
-		}
-		if ( 'operator' === $token['type'] && in_array( $token['value'], array( '+', '-', '!' ), true ) ) {
-			return array(
-				'type'     => 'unary',
-				'operator' => $token['value'],
-				'argument' => $this->parse_expression( 40, $depth + 1 ),
-			);
-		}
-		if ( 'leftParen' === $token['type'] ) {
-			$expression = $this->parse_expression( 0, $depth + 1 );
-			$this->expect( 'rightParen' );
-			return $expression;
-		}
-		if ( 'identifier' === $token['type'] ) {
-			$name = mb_strtolower( $token['value'], 'UTF-8' );
-			if ( in_array( $name, array( 'true', 'false' ), true ) ) {
-				return array(
-					'type'        => 'literal',
-					'value'       => 'true' === $name,
-					'literalType' => 'boolean',
-				);
-			}
-			if ( 'leftParen' !== $this->current()['type'] ) {
+		$token = $this->tokens[ $this->pos++ ];
+		if ( '(' === $token[0] ) {
+			$expr = $this->parse_expression( 0, $depth + 1 );
+			if ( ')' !== $this->tokens[ $this->pos++ ][0] ) {
 				throw new Formula_Exception( 'formula_syntax_error' );
 			}
-			$this->take();
-			$arguments = array();
-			if ( 'rightParen' !== $this->current()['type'] ) {
+			return $expr;
+		}
+		if ( 'i' === $token[0] ) {
+			$raw  = (string) $token[1];
+			$name = ctype_print( $raw ) ? strtolower( $raw ) : mb_strtolower( $raw, 'UTF-8' );
+			if ( 'true' === $name || 'false' === $name ) {
+				return array( 'bool', 'true' === $name );
+			}
+			if ( '(' !== $this->tokens[ $this->pos++ ][0] ) {
+				throw new Formula_Exception( 'formula_syntax_error' );
+			}
+			$args = array();
+			if ( ')' !== $this->tokens[ $this->pos ][0] ) {
 				do {
-					$arguments[] = $this->parse_expression( 0, $depth + 1 );
-					if ( count( $arguments ) > self::ARGUMENT_LIMIT ) {
+					$args[] = $this->parse_expression( 0, $depth + 1 );
+					if ( count( $args ) > self::ARGUMENT_LIMIT ) {
 						throw new Formula_Exception( 'formula_too_many_arguments' );
 					}
-					if ( 'comma' !== $this->current()['type'] ) {
+					if ( ',' !== $this->tokens[ $this->pos ][0] ) {
 						break;
 					}
-					$this->take();
+					++$this->pos;
 				} while ( true );
 			}
-			$this->expect( 'rightParen' );
-			return array(
-				'type'      => 'call',
-				'name'      => $name,
-				'arguments' => $arguments,
-			);
+			if ( ')' !== $this->tokens[ $this->pos++ ][0] ) {
+				throw new Formula_Exception( 'formula_syntax_error' );
+			}
+			return array( 'call', $name, $args );
 		}
-		throw new Formula_Exception( 'formula_syntax_error' );
+		return match ( $token[0] ) {
+			'n'     => array( 'num', $token[1] ),
+			's'     => array( 'str', $token[1] ),
+			'v'     => array( 'var', $token[1] ),
+			'o'     => ( '+' === $token[1] || '-' === $token[1] || '!' === $token[1] )
+				? array( 'un', $token[1], $this->parse_expression( 40, $depth + 1 ) )
+				: throw new Formula_Exception( 'formula_syntax_error' ),
+			default => throw new Formula_Exception( 'formula_syntax_error' ),
+		};
 	}
 
 	/**
-	 * @param array<string, mixed> $ast          Parsed abstract syntax tree.
-	 * @param array<string, bool>  $capabilities Explicit formula capabilities.
+	 * @param array<int, mixed>   $node         AST node.
+	 * @param array<string, bool> $capabilities Explicit formula capabilities.
 	 */
-	private function validate_calls( array $ast, array $capabilities ): void {
-		$calls = array();
-		$this->collect_calls( $ast, $calls );
-		$functions = array(
-			'max'          => array( 1, 50 ),
-			'min'          => array( 1, 50 ),
-			'round'        => array( 1, 2 ),
-			'floor'        => array( 1, 1 ),
-			'ceil'         => array( 1, 1 ),
-			'avg'          => array( 1, 50 ),
-			'sum'          => array( 1, 50 ),
-			'abs'          => array( 1, 1 ),
-			'tolower'      => array( 1, 1 ),
-			'toupper'      => array( 1, 1 ),
-			'if'           => array( 3, 3 ),
-			'contains'     => array( 2, 2 ),
-			'notcontains'  => array( 2, 2 ),
-			'isempty'      => array( 1, 1 ),
-			'isnotempty'   => array( 1, 1 ),
-			'startswith'   => array( 2, 2 ),
-			'endswith'     => array( 2, 2 ),
-			'length'       => array( 1, 1 ),
-			'equals'       => array( 3, 3 ),
-			'isemail'      => array( 1, 1 ),
-			'isphone'      => array( 1, 1 ),
-			'isurl'        => array( 1, 1 ),
-			'isinteger'    => array( 1, 1 ),
-			'isdate'       => array( 1, 1 ),
-			'istime'       => array( 1, 1 ),
-			'isdecimal'    => array( 1, 1 ),
-			'comparedates' => array( 2, 2 ),
-			'comparetimes' => array( 2, 2 ),
-			'today'        => array( 0, 0 ),
-			'now'          => array( 0, 0 ),
-			'adddays'      => array( 2, 2 ),
-			'addweeks'     => array( 2, 2 ),
-			'addmonths'    => array( 2, 2 ),
-			'addyears'     => array( 2, 2 ),
-			'addminutes'   => array( 2, 2 ),
-			'addhours'     => array( 2, 2 ),
-		);
-
-		$server_functions = array(
-			'iswordpressusername'          => array( 1, 1 ),
-			'iswordpressusernameavailable' => array( 1, 1 ),
-			'iswordpressemailavailable'    => array( 1, 1 ),
-		);
-		$functions        = array_merge( $functions, $server_functions );
-		foreach ( $calls as $call ) {
-			$server_function = in_array( $call['name'], array( 'iswordpressusernameavailable', 'iswordpressemailavailable' ), true );
-			if (
-				! array_key_exists( $call['name'], $functions )
-				|| ( in_array( $call['name'], array( 'today', 'now' ), true ) && true !== ( $capabilities['temporal'] ?? false ) )
-				|| ( $server_function && true !== ( $capabilities['server_validation'] ?? false ) )
-			) {
+	private function validate_node_calls( array $node, array $capabilities, bool &$arity_error ): void {
+		if ( 'call' === $node[0] ) {
+			$spec = self::FUNCTIONS[ $node[1] ] ?? null;
+			if ( null === $spec || ( isset( $spec[2] ) && true !== ( $capabilities[ $spec[2] ] ?? false ) ) ) {
 				throw new Formula_Exception( 'formula_unknown_function' );
 			}
-		}
-		foreach ( $calls as $call ) {
-			list( $minimum, $maximum ) = $functions[ $call['name'] ];
-			$count                     = count( $call['arguments'] );
-			if ( $count < $minimum || $count > $maximum ) {
-				throw new Formula_Exception( 'formula_invalid_arity' );
+			$count = count( $node[2] );
+			if ( $count < $spec[0] || $count > $spec[1] ) {
+				$arity_error = true;
 			}
+			foreach ( $node[2] as $arg ) {
+				$this->validate_node_calls( $arg, $capabilities, $arity_error );
+			}
+		} elseif ( 'un' === $node[0] ) {
+			$this->validate_node_calls( $node[2], $capabilities, $arity_error );
+		} elseif ( 'bin' === $node[0] || 'cmp' === $node[0] || 'log' === $node[0] ) {
+			$this->validate_node_calls( $node[2], $capabilities, $arity_error );
+			$this->validate_node_calls( $node[3], $capabilities, $arity_error );
 		}
 	}
 
 	/**
-	 * @param array<string, mixed>              $node  AST node.
-	 * @param array<int, array<string, mixed>> $calls Calls.
-	 */
-	private function collect_calls( array $node, array &$calls ): void {
-		if ( 'call' === $node['type'] ) {
-			$calls[] = $node;
-			foreach ( $node['arguments'] as $argument ) {
-				$this->collect_calls( $argument, $calls );
-			}
-			return;
-		}
-		if ( 'unary' === $node['type'] ) {
-			$this->collect_calls( $node['argument'], $calls );
-			return;
-		}
-		if ( in_array( $node['type'], array( 'binary', 'comparison', 'logical' ), true ) ) {
-			$this->collect_calls( $node['left'], $calls );
-			$this->collect_calls( $node['right'], $calls );
-		}
-	}
-
-	/**
-	 * @param array<string, mixed> $node         AST node.
-	 * @param array<int, string>   $dependencies Canonical dependencies.
-	 * @param array<string, mixed> $context      Injected timezone and server timestamp.
+	 * @param array<int, mixed>                                                                    $node          AST node.
+	 * @param array<string, array{found: bool, key: string|null, value: mixed, error: string|null}> $resolved_vars Pre-resolved variables.
+	 * @param array<string, mixed>                                                                 $context       Clock context.
 	 * @return FormulaValue
 	 */
-	private function evaluate_node( array $node, Formula_Variables $resolver, array &$dependencies, array $context ): array {
-		if ( 'literal' === $node['type'] ) {
-			return $this->scalar( $node['value'], 'string' === $node['literalType'] );
-		}
-		if ( 'variable' === $node['type'] ) {
-			$identifier = is_string( $node['identifier'] ) ? $node['identifier'] : '';
-			$resolved   = $resolver->resolve( $identifier );
-			if ( ! $resolved['found'] ) {
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Stable internal code; never rendered here.
-				throw new Formula_Exception( $resolved['error'] ?? 'formula_unknown_variable' );
-			}
-			$key = is_string( $resolved['key'] ) ? $resolved['key'] : $identifier;
-			if ( ! in_array( $key, $dependencies, true ) ) {
-				$dependencies[] = $key;
-			}
-			return $this->scalar( $resolved['value'] );
-		}
-		if ( 'unary' === $node['type'] ) {
-			$argument = $this->evaluate_node( $node['argument'], $resolver, $dependencies, $context );
-			if ( '!' === $node['operator'] ) {
-				return $this->scalar( ! $this->truthy( $argument ) );
-			}
-			$value = $this->numeric( $argument );
-			return $this->scalar( $this->checked_number( '-' === $node['operator'] ? -$value : $value ) );
-		}
-		if ( 'comparison' === $node['type'] ) {
-			return $this->scalar( $this->compare( $node['operator'], $this->evaluate_node( $node['left'], $resolver, $dependencies, $context ), $this->evaluate_node( $node['right'], $resolver, $dependencies, $context ) ) );
-		}
-		if ( 'logical' === $node['type'] ) {
-			$left        = $this->evaluate_node( $node['left'], $resolver, $dependencies, $context );
-			$left_truthy = $this->truthy( $left );
-			if ( '&&' === $node['operator'] && ! $left_truthy ) {
-				return $this->scalar( false );
-			}
-			if ( '||' === $node['operator'] && $left_truthy ) {
-				return $this->scalar( true );
-			}
-			return $this->scalar( $this->truthy( $this->evaluate_node( $node['right'], $resolver, $dependencies, $context ) ) );
-		}
-		if ( 'binary' === $node['type'] ) {
-			$left  = $this->evaluate_node( $node['left'], $resolver, $dependencies, $context );
-			$right = $this->evaluate_node( $node['right'], $resolver, $dependencies, $context );
-			if ( '+' === $node['operator'] ) {
-				if ( ! $left['stringIntent'] && ! $right['stringIntent'] && $this->can_be_numeric( $left ) && $this->can_be_numeric( $right ) ) {
-					return $this->scalar( $this->checked_number( $this->numeric( $left ) + $this->numeric( $right ) ) );
+	private function evaluate_node( array $node, array $resolved_vars, array $context ): array {
+		switch ( $node[0] ) {
+			case 'num':
+				return array( 'number', $this->checked_number( (float) $node[1] ), 0 );
+			case 'str':
+				return array( 'string', (string) $node[1], self::F_STR );
+			case 'bool':
+				return $node[1] ? self::V_TRUE : self::V_FALSE;
+			case 'var':
+				$resolved = $resolved_vars[ (string) $node[1] ] ?? null;
+				if ( null === $resolved || ! $resolved['found'] ) {
+					// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Stable internal code; never rendered here.
+					throw new Formula_Exception( null !== $resolved && is_string( $resolved['error'] ) ? $resolved['error'] : 'formula_unknown_variable' );
 				}
-				return $this->scalar( $this->checked_string( $this->canonical( $left ) . $this->canonical( $right ) ), true );
-			}
-			$left_number  = $this->numeric( $left );
-			$right_number = $this->numeric( $right );
-			if ( '/' === $node['operator'] && 0.0 === $right_number ) {
-				throw new Formula_Exception( 'formula_division_by_zero' );
-			}
-			$result = match ( $node['operator'] ) {
-				'-' => $left_number - $right_number,
-				'*' => $left_number * $right_number,
-				'/' => $left_number / $right_number,
-				default => throw new Formula_Exception( 'formula_syntax_error' ),
-			};
-			return $this->scalar( $this->checked_number( $result ) );
-		}
-
-		if ( 'if' === $node['name'] ) {
-			$condition = $this->evaluate_node( $node['arguments'][0], $resolver, $dependencies, $context );
-			return $this->evaluate_node( $node['arguments'][ $this->truthy( $condition ) ? 1 : 2 ], $resolver, $dependencies, $context );
-		}
-
-		$arguments = array();
-		foreach ( $node['arguments'] as $argument ) {
-			$arguments[] = $this->evaluate_node( $argument, $resolver, $dependencies, $context );
-		}
-		if ( 'length' === $node['name'] ) {
-			if ( 'string' === $arguments[0]['type'] && ! $arguments[0]['numericScalar'] ) {
-				return $this->scalar( mb_strlen( $arguments[0]['value'], 'UTF-8' ) );
-			}
-			if ( 'list' === $arguments[0]['type'] ) {
-				return $this->scalar( count( $arguments[0]['value'] ) );
-			}
-			throw new Formula_Exception( 'formula_invalid_type' );
-		}
-		if ( 'equals' === $node['name'] ) {
-			list( $left, $right, $insensitive ) = $arguments;
-			if ( 'boolean' !== $insensitive['type'] ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			if ( $insensitive['value'] ) {
-				if ( 'string' !== $left['type'] || $left['numericScalar'] || 'string' !== $right['type'] || $right['numericScalar'] ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
+				return $this->scalar( $resolved['value'] );
+			case 'un':
+				$arg = $this->evaluate_node( $node[2], $resolved_vars, $context );
+				if ( '!' === $node[1] ) {
+					return $this->truthy( $arg ) ? self::V_FALSE : self::V_TRUE;
 				}
-				return $this->scalar( mb_convert_case( $left['value'], MB_CASE_FOLD, 'UTF-8' ) === mb_convert_case( $right['value'], MB_CASE_FOLD, 'UTF-8' ) );
-			}
-			return $this->scalar( $this->exact_equals( $left, $right ) );
-		}
-		if ( in_array( $node['name'], array( 'isemail', 'isphone', 'isurl', 'isinteger', 'isdate', 'istime', 'isdecimal' ), true ) ) {
-			$candidate = $arguments[0];
-			if ( 'string' !== $candidate['type'] || $candidate['numericScalar'] ) {
-				return $this->scalar( false );
-			}
-			return match ( $node['name'] ) {
-				'isemail'   => $this->scalar( $this->looks_like_email( $candidate['value'] ) ),
-				'isphone'   => $this->scalar( strlen( (string) preg_replace( '/\D+/', '', $candidate['value'] ) ) >= 5 ),
-				'isurl'     => $this->scalar( $this->looks_like_url( $candidate['value'] ) ),
-				'isinteger' => $this->scalar( $this->is_canonical_integer( $candidate['value'] ) ),
-				'isdate'    => $this->scalar( null !== $this->date_parts( $candidate['value'] ) ),
-				'istime'    => $this->scalar( null !== $this->time_minutes( $candidate['value'] ) ),
-				default     => $this->scalar( $this->is_canonical_decimal( $candidate['value'] ) ),
-			};
-		}
-		if ( in_array( $node['name'], array( 'iswordpressusername', 'iswordpressusernameavailable', 'iswordpressemailavailable' ), true ) ) {
-			$candidate = $arguments[0];
-			if ( 'string' !== $candidate['type'] || $candidate['numericScalar'] ) {
-				return $this->scalar( false );
-			}
-			if ( 'iswordpressusername' === $node['name'] ) {
-				$value = $candidate['value'];
-				return $this->scalar( strlen( $value ) <= 60 && 1 === preg_match( '/^[A-Za-z0-9_.@-]+(?: [A-Za-z0-9_.@-]+)*$/D', $value ) );
-			}
-			return $this->scalar(
-				'iswordpressusernameavailable' === $node['name']
-					? false === username_exists( $candidate['value'] )
-					: false === email_exists( $candidate['value'] )
-			);
-		}
-		if ( 'comparedates' === $node['name'] || 'comparetimes' === $node['name'] ) {
-			if ( 'string' !== $arguments[0]['type'] || 'string' !== $arguments[1]['type'] ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			$left_value  = 'comparedates' === $node['name'] ? ( null !== $this->date_parts( $arguments[0]['value'] ) ? $arguments[0]['value'] : null ) : $this->time_minutes( $arguments[0]['value'] );
-			$right_value = 'comparedates' === $node['name'] ? ( null !== $this->date_parts( $arguments[1]['value'] ) ? $arguments[1]['value'] : null ) : $this->time_minutes( $arguments[1]['value'] );
-			if ( null === $left_value || null === $right_value ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			return $this->scalar( $left_value <=> $right_value );
-		}
-		if ( 'today' === $node['name'] || 'now' === $node['name'] ) {
-			$parts = $this->context_parts( $context );
-			return $this->scalar( 'today' === $node['name'] ? $parts['date'] : $parts['time'], true );
-		}
-		if ( in_array( $node['name'], array( 'adddays', 'addweeks', 'addmonths', 'addyears' ), true ) ) {
-			$date = 'string' === $arguments[0]['type'] ? $this->date_parts( $arguments[0]['value'] ) : null;
-			if ( null === $date ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			$delta = $this->integral_delta( $arguments[1] );
-			if ( 'adddays' === $node['name'] || 'addweeks' === $node['name'] ) {
-				$days = 'addweeks' === $node['name'] ? $delta * 7 : $delta;
-				if ( abs( $days ) > self::MAX_SAFE_INTEGER ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
+				$num = $this->numeric( $arg );
+				return array( 'number', $this->checked_number( '-' === $node[1] ? -$num : $num ), 0 );
+			case 'cmp':
+				return $this->compare( (string) $node[1], $this->evaluate_node( $node[2], $resolved_vars, $context ), $this->evaluate_node( $node[3], $resolved_vars, $context ) ) ? self::V_TRUE : self::V_FALSE;
+			case 'log':
+				$left = $this->truthy( $this->evaluate_node( $node[2], $resolved_vars, $context ) );
+				if ( ( '&&' === $node[1] && ! $left ) || ( '||' === $node[1] && $left ) ) {
+					return $left ? self::V_TRUE : self::V_FALSE;
 				}
-				$serial = $this->days_from_civil( $date['year'], $date['month'], $date['day'] ) + $days;
-				if ( abs( $serial ) > self::MAX_SAFE_INTEGER ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
-				}
-				$result = $this->civil_from_days( $serial );
-			} else {
-				$month_delta = 'addyears' === $node['name'] ? $delta * 12 : $delta;
-				if ( abs( $month_delta ) > self::MAX_SAFE_INTEGER ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
-				}
-				$month_index = $date['year'] * 12 + $date['month'] - 1 + $month_delta;
-				if ( abs( $month_index ) > self::MAX_SAFE_INTEGER ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
-				}
-				$year       = (int) floor( $month_index / 12 );
-				$month      = ( ( $month_index % 12 ) + 12 ) % 12 + 1;
-				$next_year  = 12 === $month ? $year + 1 : $year;
-				$next_month = 12 === $month ? 1 : $month + 1;
-				$last_day   = $this->civil_from_days( $this->days_from_civil( $next_year, $next_month, 1 ) - 1 )['day'];
-				$result     = array(
-					'year'  => $year,
-					'month' => $month,
-					'day'   => min( $date['day'], $last_day ),
-				);
-			}
-			if ( $result['year'] < 1 || $result['year'] > 9999 ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			return $this->scalar( $this->format_date( $result ), true );
-		}
-		if ( 'addminutes' === $node['name'] || 'addhours' === $node['name'] ) {
-			$minutes = 'string' === $arguments[0]['type'] ? $this->time_minutes( $arguments[0]['value'] ) : null;
-			if ( null === $minutes ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			$delta        = $this->integral_delta( $arguments[1] );
-			$minute_delta = 'addhours' === $node['name'] ? $delta * 60 : $delta;
-			if ( abs( $minute_delta ) > self::MAX_SAFE_INTEGER ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			$result = $minutes + $minute_delta;
-			if ( abs( $result ) > self::MAX_SAFE_INTEGER ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			return $this->scalar( $this->format_time( $result ), true );
-		}
-		if ( 'isempty' === $node['name'] || 'isnotempty' === $node['name'] ) {
-			if ( 'invalid' === $arguments[0]['type'] ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			$empty = 'list' === $arguments[0]['type'] ? array() === $arguments[0]['value'] : ( 'string' === $arguments[0]['type'] && '' === $arguments[0]['value'] );
-			return $this->scalar( 'isempty' === $node['name'] ? $empty : ! $empty );
-		}
-		if ( 'contains' === $node['name'] || 'notcontains' === $node['name'] ) {
-			$haystack = $arguments[0];
-			$needle   = $arguments[1];
-			if ( 'list' === $haystack['type'] ) {
-				$this->reject_list( $needle );
-				$contains = false;
-				foreach ( $haystack['value'] as $item ) {
-					if ( $this->compare( '==', $item, $needle ) ) {
-						$contains = true;
-						break;
+				return $this->truthy( $this->evaluate_node( $node[3], $resolved_vars, $context ) ) ? self::V_TRUE : self::V_FALSE;
+			case 'bin':
+				$left  = $this->evaluate_node( $node[2], $resolved_vars, $context );
+				$right = $this->evaluate_node( $node[3], $resolved_vars, $context );
+				if ( '+' === $node[1] ) {
+					$this->reject_list( $left );
+					$this->reject_list( $right );
+					if ( self::F_STR !== $left[2] && self::F_STR !== $right[2] ) {
+						$a = $this->try_numeric( $left );
+						$b = null !== $a ? $this->try_numeric( $right ) : null;
+						if ( null !== $a && null !== $b ) {
+							return array( 'number', $this->checked_number( $a + $b ), 0 );
+						}
 					}
+					return array( 'string', $this->checked_string( $this->canonical( $left ) . $this->canonical( $right ) ), self::F_STR );
 				}
-			} elseif ( 'string' === $haystack['type'] && 'string' === $needle['type'] ) {
-				$contains = str_contains( $haystack['value'], $needle['value'] );
-			} else {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			return $this->scalar( 'contains' === $node['name'] ? $contains : ! $contains );
+				$a = $this->numeric( $left );
+				$b = $this->numeric( $right );
+				if ( '/' === $node[1] && 0.0 === $b ) {
+					throw new Formula_Exception( 'formula_division_by_zero' );
+				}
+				$val = match ( $node[1] ) {
+					'-'     => $a - $b,
+					'*'     => $a * $b,
+					'/'     => $a / $b,
+					default => throw new Formula_Exception( 'formula_syntax_error' ),
+				};
+				return array( 'number', $this->checked_number( $val ), 0 );
+			default:
+				return $this->evaluate_call( (string) $node[1], $node[2], $resolved_vars, $context );
 		}
-		if ( 'startswith' === $node['name'] || 'endswith' === $node['name'] ) {
-			if ( 'string' !== $arguments[0]['type'] || 'string' !== $arguments[1]['type'] ) {
-				throw new Formula_Exception( 'formula_invalid_type' );
-			}
-			return $this->scalar( 'startswith' === $node['name'] ? str_starts_with( $arguments[0]['value'], $arguments[1]['value'] ) : str_ends_with( $arguments[0]['value'], $arguments[1]['value'] ) );
+	}
+
+	/**
+	 * @param array<int, array<int, mixed>>                                                        $raw_args      Argument AST nodes.
+	 * @param array<string, array{found: bool, key: string|null, value: mixed, error: string|null}> $resolved_vars Pre-resolved variables.
+	 * @param array<string, mixed>                                                                 $context       Clock context.
+	 * @return FormulaValue
+	 */
+	private function evaluate_call( string $name, array $raw_args, array $resolved_vars, array $context ): array {
+		if ( 'if' === $name ) {
+			return $this->evaluate_node( $raw_args[ $this->truthy( $this->evaluate_node( $raw_args[0], $resolved_vars, $context ) ) ? 1 : 2 ], $resolved_vars, $context );
 		}
-		if ( 'tolower' === $node['name'] || 'toupper' === $node['name'] ) {
-			$value = 'tolower' === $node['name'] ? mb_strtolower( $this->canonical( $arguments[0] ), 'UTF-8' ) : mb_strtoupper( $this->canonical( $arguments[0] ), 'UTF-8' );
-			return $this->scalar( $this->checked_string( $value ), true );
+		$args = array();
+		foreach ( $raw_args as $arg ) {
+			$args[] = $this->evaluate_node( $arg, $resolved_vars, $context );
 		}
-		$numbers = array_map( fn( array $item ): float => $this->numeric( $item ), $arguments );
-		if ( 'round' === $node['name'] ) {
-			$precision = $numbers[1] ?? 0.0;
-			if ( floor( $precision ) !== $precision || $precision < self::ROUND_PRECISION_MIN || $precision > self::ROUND_PRECISION_MAX ) {
-				throw new Formula_Exception( 'formula_invalid_round_precision' );
-			}
-			return $this->scalar( $this->round_half_away( $numbers[0], (int) $precision ) );
-		}
-		return match ( $node['name'] ) {
-			'floor' => $this->scalar( $this->checked_number( floor( $numbers[0] ) ) ),
-			'ceil'  => $this->scalar( $this->checked_number( ceil( $numbers[0] ) ) ),
-			'abs'   => $this->scalar( $this->checked_number( abs( $numbers[0] ) ) ),
-			'max'   => $this->scalar( $this->checked_number( max( $numbers ) ) ),
-			'min'   => $this->scalar( $this->checked_number( min( $numbers ) ) ),
-			'sum'   => $this->scalar( $this->checked_number( $this->sum( $numbers ) ) ),
-			'avg'   => $this->scalar( $this->checked_number( $this->sum( $numbers ) / count( $numbers ) ) ),
+
+		return match ( $name ) {
+			'length' => match ( true ) {
+				'string' === $args[0][0] && self::F_NUM !== $args[0][2] => array( 'number', ( '' === $args[0][1] || ctype_print( $args[0][1] ) ) ? strlen( $args[0][1] ) : mb_strlen( $args[0][1], 'UTF-8' ), 0 ),
+				'list' === $args[0][0]                                  => array( 'number', count( $args[0][1] ), 0 ),
+				default                                                 => throw new Formula_Exception( 'formula_invalid_type' ),
+			},
+			'equals' => $this->eval_equals( $args[0], $args[1], $args[2] ),
+			'isemail', 'isphone', 'isurl', 'isinteger', 'isdate', 'istime', 'isdecimal',
+			'iswordpressusername', 'iswordpressusernameavailable', 'iswordpressemailavailable'
+				=> $this->eval_string_pred( $name, $args[0] ),
+			'comparedates', 'comparetimes' => $this->eval_compare_temporal( $name, $args[0], $args[1] ),
+			'today', 'now'                 => array( 'string', $this->context_parts( $context )[ 'today' === $name ? 'date' : 'time' ], self::F_STR ),
+			'adddays', 'addweeks', 'addmonths', 'addyears' => $this->eval_add_date( $name, $args[0], $args[1] ),
+			'addminutes', 'addhours'       => $this->eval_add_time( $name, $args[0], $args[1] ),
+			'isempty', 'isnotempty'        => 'invalid' === $args[0][0]
+				? throw new Formula_Exception( 'formula_invalid_type' )
+				: ( ( ( 'isempty' === $name ) === ( 'list' === $args[0][0] ? array() === $args[0][1] : ( 'string' === $args[0][0] && '' === $args[0][1] ) ) ) ? self::V_TRUE : self::V_FALSE ),
+			'contains', 'notcontains'      => $this->eval_contains( $name, $args[0], $args[1] ),
+			'startswith', 'endswith'       => 'string' === $args[0][0] && 'string' === $args[1][0]
+				? ( ( 'startswith' === $name ? str_starts_with( $args[0][1], $args[1][1] ) : str_ends_with( $args[0][1], $args[1][1] ) ) ? self::V_TRUE : self::V_FALSE )
+				: throw new Formula_Exception( 'formula_invalid_type' ),
+			'tolower', 'toupper'           => $this->eval_case( $name, $args[0] ),
+			'round', 'floor', 'ceil', 'abs', 'max', 'min', 'sum', 'avg' => $this->eval_math( $name, $args ),
 			default => throw new Formula_Exception( 'formula_unknown_function' ),
 		};
 	}
 
+	/**
+	 * @param FormulaValue $a Left.
+	 * @param FormulaValue $b Right.
+	 * @param FormulaValue $i Insensitive flag.
+	 * @return FormulaBoolean
+	 */
+	private function eval_equals( array $a, array $b, array $i ): array {
+		if ( 'boolean' !== $i[0] ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		if ( ! $i[1] ) {
+			return $this->exact_equals( $a, $b ) ? self::V_TRUE : self::V_FALSE;
+		}
+		if ( 'string' !== $a[0] || self::F_NUM === $a[2] || 'string' !== $b[0] || self::F_NUM === $b[2] ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		$eq = ( '' === $a[1] || ctype_print( $a[1] ) ) && ( '' === $b[1] || ctype_print( $b[1] ) )
+			? 0 === strcasecmp( $a[1], $b[1] )
+			: mb_convert_case( $a[1], MB_CASE_FOLD, 'UTF-8' ) === mb_convert_case( $b[1], MB_CASE_FOLD, 'UTF-8' );
+		return $eq ? self::V_TRUE : self::V_FALSE;
+	}
+
+	/**
+	 * @param FormulaValue $candidate Candidate string.
+	 * @return FormulaBoolean
+	 */
+	private function eval_string_pred( string $name, array $candidate ): array {
+		if ( 'string' !== $candidate[0] || self::F_NUM === $candidate[2] ) {
+			return self::V_FALSE;
+		}
+		$v  = $candidate[1];
+		$ok = match ( $name ) {
+			'isemail'                      => 1 === preg_match( '/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u', $v ),
+			'isphone'                      => strlen( (string) preg_replace( '/\D+/', '', $v ) ) >= 5,
+			'isurl'                        => $this->looks_like_url( $v ),
+			'isinteger'                    => 1 === preg_match( '/^(?:0|-?[1-9]\d*)$/D', $v ) && strlen( ltrim( $v, '-' ) ) <= 15,
+			'isdate'                       => null !== $this->date_parts( $v ),
+			'istime'                       => null !== $this->time_minutes( $v ),
+			'isdecimal'                    => 1 === preg_match( '/^(?:0|-?[1-9]\d*(?:\.\d*[1-9])?|0\.\d*[1-9])$/D', $v ) && strlen( ltrim( str_replace( array( '-', '.' ), '', $v ), '0' ) ) <= 15 && strlen( explode( '.', $v, 2 )[1] ?? '' ) <= 15,
+			'iswordpressusername'          => strlen( $v ) <= 60 && 1 === preg_match( '/^[A-Za-z0-9_.@-]+(?: [A-Za-z0-9_.@-]+)*$/D', $v ),
+			'iswordpressusernameavailable' => false === username_exists( $v ),
+			default                        => false === email_exists( $v ),
+		};
+		return $ok ? self::V_TRUE : self::V_FALSE;
+	}
+
+	/**
+	 * @param FormulaValue $left  Left date/time.
+	 * @param FormulaValue $right Right date/time.
+	 * @return FormulaNumber
+	 */
+	private function eval_compare_temporal( string $name, array $left, array $right ): array {
+		if ( 'string' !== $left[0] || 'string' !== $right[0] ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		$a = 'comparedates' === $name ? ( null !== $this->date_parts( $left[1] ) ? $left[1] : null ) : $this->time_minutes( $left[1] );
+		$b = 'comparedates' === $name ? ( null !== $this->date_parts( $right[1] ) ? $right[1] : null ) : $this->time_minutes( $right[1] );
+		if ( null === $a || null === $b ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		return array( 'number', $a <=> $b, 0 );
+	}
+
+	/**
+	 * @param FormulaValue $source Date string.
+	 * @param FormulaValue $delta  Integral delta.
+	 * @return FormulaString
+	 */
+	private function eval_add_date( string $name, array $source, array $delta ): array {
+		$date = 'string' === $source[0] ? $this->date_parts( $source[1] ) : null;
+		if ( null === $date ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		$step = $this->integral_delta( $delta );
+		if ( 'adddays' === $name || 'addweeks' === $name ) {
+			$days = 'addweeks' === $name ? $step * 7 : $step;
+			$y    = $date[0] - ( $date[1] <= 2 ? 1 : 0 );
+			$era  = (int) floor( $y / 400 );
+			$yoe  = $y - $era * 400;
+			$doy  = intdiv( 153 * ( $date[1] + ( $date[1] > 2 ? -3 : 9 ) ) + 2, 5 ) + $date[2] - 1;
+			$ser  = $era * 146097 + $yoe * 365 + intdiv( $yoe, 4 ) - intdiv( $yoe, 100 ) + $doy + $days;
+			if ( abs( $days ) > self::MAX_SAFE_INTEGER || abs( $ser ) > self::MAX_SAFE_INTEGER ) {
+				throw new Formula_Exception( 'formula_invalid_type' );
+			}
+			$era   = (int) floor( $ser / 146097 );
+			$doe   = $ser - $era * 146097;
+			$yoe   = intdiv( $doe - intdiv( $doe, 1460 ) + intdiv( $doe, 36524 ) - intdiv( $doe, 146096 ), 365 );
+			$doy   = $doe - ( 365 * $yoe + intdiv( $yoe, 4 ) - intdiv( $yoe, 100 ) );
+			$mp    = intdiv( 5 * $doy + 2, 153 );
+			$day   = $doy - intdiv( 153 * $mp + 2, 5 ) + 1;
+			$month = $mp + ( $mp < 10 ? 3 : -9 );
+			$year  = $yoe + $era * 400 + ( $month <= 2 ? 1 : 0 );
+		} else {
+			$md = 'addyears' === $name ? $step * 12 : $step;
+			$mi = $date[0] * 12 + $date[1] - 1 + $md;
+			if ( abs( $md ) > self::MAX_SAFE_INTEGER || abs( $mi ) > self::MAX_SAFE_INTEGER ) {
+				throw new Formula_Exception( 'formula_invalid_type' );
+			}
+			$year  = (int) floor( $mi / 12 );
+			$month = ( ( $mi % 12 ) + 12 ) % 12 + 1;
+			$leap  = 2 === $month && 0 === $year % 4 && ( 0 !== $year % 100 || 0 === $year % 400 );
+			$day   = min( $date[2], self::MONTH_DAYS[ $month ] + ( $leap ? 1 : 0 ) );
+		}
+		if ( $year < 1 || $year > 9999 ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		return array( 'string', sprintf( '%04d-%02d-%02d', $year, $month, $day ), self::F_STR );
+	}
+
+	/**
+	 * @param FormulaValue $source Time string.
+	 * @param FormulaValue $delta  Integral delta.
+	 * @return FormulaString
+	 */
+	private function eval_add_time( string $name, array $source, array $delta ): array {
+		$minutes = 'string' === $source[0] ? $this->time_minutes( $source[1] ) : null;
+		if ( null === $minutes ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		$delta_min = $this->integral_delta( $delta ) * ( 'addhours' === $name ? 60 : 1 );
+		if ( abs( $delta_min ) > self::MAX_SAFE_INTEGER || abs( $minutes + $delta_min ) > self::MAX_SAFE_INTEGER ) {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		$wrapped = ( ( ( $minutes + $delta_min ) % 1440 ) + 1440 ) % 1440;
+		return array( 'string', sprintf( '%02d:%02d', intdiv( $wrapped, 60 ), $wrapped % 60 ), self::F_STR );
+	}
+
+	/**
+	 * @param FormulaValue $haystack List or string.
+	 * @param FormulaValue $needle   Search value.
+	 * @return FormulaBoolean
+	 */
+	private function eval_contains( string $name, array $haystack, array $needle ): array {
+		if ( 'list' === $haystack[0] ) {
+			$this->reject_list( $needle );
+			$found = false;
+			foreach ( $haystack[1] as $item ) {
+				if ( $this->compare( '==', $item, $needle ) ) {
+					$found = true;
+					break;
+				}
+			}
+		} elseif ( 'string' === $haystack[0] && 'string' === $needle[0] ) {
+			$found = str_contains( $haystack[1], $needle[1] );
+		} else {
+			throw new Formula_Exception( 'formula_invalid_type' );
+		}
+		return ( 'contains' === $name ? $found : ! $found ) ? self::V_TRUE : self::V_FALSE;
+	}
+
+	/**
+	 * @param FormulaValue $arg Input value.
+	 * @return FormulaString
+	 */
+	private function eval_case( string $name, array $arg ): array {
+		$text = $this->canonical( $arg );
+		$out  = ( '' === $text || ctype_print( $text ) )
+			? ( 'tolower' === $name ? strtolower( $text ) : strtoupper( $text ) )
+			: ( 'tolower' === $name ? mb_strtolower( $text, 'UTF-8' ) : mb_strtoupper( $text, 'UTF-8' ) );
+		return array( 'string', $this->checked_string( $out ), self::F_STR );
+	}
+
+	/**
+	 * @param array<int, FormulaValue> $args Arguments.
+	 * @return FormulaNumber
+	 */
+	private function eval_math( string $name, array $args ): array {
+		$nums = array();
+		foreach ( $args as $item ) {
+			$nums[] = $this->numeric( $item );
+		}
+		if ( array() === $nums ) {
+			throw new Formula_Exception( 'formula_invalid_arity' );
+		}
+		if ( 'round' === $name ) {
+			$prec = $nums[1] ?? 0.0;
+			if ( floor( $prec ) !== $prec || $prec < -12 || $prec > 12 ) {
+				throw new Formula_Exception( 'formula_invalid_round_precision' );
+			}
+			return array( 'number', $this->round_half_away( $nums[0], (int) $prec ), 0 );
+		}
+		if ( 'sum' === $name || 'avg' === $name ) {
+			$total = 0.0;
+			foreach ( $nums as $n ) {
+				$total = (float) $this->checked_number( $total + $n );
+			}
+			return array( 'number', $this->checked_number( 'sum' === $name ? $total : $total / count( $nums ) ), 0 );
+		}
+		$val = match ( $name ) {
+			'floor' => floor( $nums[0] ),
+			'ceil'  => ceil( $nums[0] ),
+			'abs'   => abs( $nums[0] ),
+			'max'   => max( $nums ),
+			default => min( $nums ),
+		};
+		return array( 'number', $this->checked_number( $val ), 0 );
+	}
+
 	/** @return FormulaValue */
-	private function scalar( mixed $value, bool $string_intent = false ): array {
-		if ( null === $value ) {
-			return array(
-				'type'          => 'string',
-				'value'         => '',
-				'stringIntent'  => false,
-				'numericScalar' => false,
-			);
+	private function scalar( mixed $value ): array {
+		if ( is_string( $value ) || null === $value ) {
+			return array( 'string', (string) $value, 0 );
 		}
 		if ( is_bool( $value ) ) {
-			return array(
-				'type'          => 'boolean',
-				'value'         => $value,
-				'stringIntent'  => false,
-				'numericScalar' => false,
-			);
+			return $value ? self::V_TRUE : self::V_FALSE;
 		}
 		if ( is_int( $value ) || is_float( $value ) ) {
-			return array(
-				'type'          => 'number',
-				'value'         => $this->checked_number( (float) $value ),
-				'stringIntent'  => false,
-				'numericScalar' => false,
-			);
+			return array( 'number', $this->checked_number( (float) $value ), 0 );
 		}
-		if ( is_string( $value ) ) {
-			return array(
-				'type'          => 'string',
-				'value'         => $value,
-				'stringIntent'  => $string_intent,
-				'numericScalar' => false,
-			);
-		}
-		if ( is_array( $value ) && array_is_list( $value ) ) {
-			$items = array();
-			foreach ( $value as $item ) {
-				if ( ! is_string( $item ) && ! is_int( $item ) && ! is_float( $item ) && ! is_bool( $item ) ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
+		if ( is_array( $value ) ) {
+			if ( array_is_list( $value ) ) {
+				$items = array();
+				foreach ( $value as $item ) {
+					if ( is_string( $item ) ) {
+						$items[] = array( 'string', $item, 0 );
+					} elseif ( is_bool( $item ) ) {
+						$items[] = $item ? self::V_TRUE : self::V_FALSE;
+					} elseif ( is_int( $item ) || ( is_float( $item ) && is_finite( $item ) ) ) {
+						$items[] = array( 'number', $this->checked_number( (float) $item ), 0 );
+					} else {
+						throw new Formula_Exception( 'formula_invalid_type' );
+					}
 				}
-				if ( is_float( $item ) && ! is_finite( $item ) ) {
-					throw new Formula_Exception( 'formula_invalid_type' );
-				}
-				$items[] = $this->scalar( $item );
+				return array( 'list', $items, 0 );
 			}
-			return array(
-				'type'          => 'list',
-				'value'         => $items,
-				'stringIntent'  => false,
-				'numericScalar' => false,
-			);
+			if ( 2 === count( $value ) && 'numeric' === ( $value['type'] ?? null ) && is_string( $value['value'] ?? null ) && null !== $this->parse_numeric_string( $value['value'] ) ) {
+				return array( 'string', $value['value'], self::F_NUM );
+			}
+			return self::V_INVALID;
 		}
-		if ( is_array( $value ) && 2 === count( $value ) && 'numeric' === ( $value['type'] ?? null ) && is_string( $value['value'] ?? null ) && $this->numeric_string( $value['value'] ) ) {
-			return array(
-				'type'          => 'string',
-				'value'         => $value['value'],
-				'stringIntent'  => false,
-				'numericScalar' => true,
-			);
-		}
-		if ( is_array( $value ) || is_object( $value ) ) {
-			return array(
-				'type'          => 'invalid',
-				'value'         => null,
-				'stringIntent'  => false,
-				'numericScalar' => false,
-			);
-		}
-		throw new Formula_Exception( 'formula_non_numeric' );
+		return is_object( $value ) ? self::V_INVALID : throw new Formula_Exception( 'formula_non_numeric' );
 	}
 
 	/**
@@ -928,7 +840,7 @@ final class Formula_Engine {
 	 * @phpstan-assert FormulaScalar $item
 	 */
 	private function reject_list( array $item ): void {
-		if ( 'list' === $item['type'] || 'invalid' === $item['type'] ) {
+		if ( 'list' === $item[0] || 'invalid' === $item[0] ) {
 			throw new Formula_Exception( 'formula_invalid_type' );
 		}
 	}
@@ -940,105 +852,88 @@ final class Formula_Engine {
 		if ( 0.0 === $value ) {
 			return 0;
 		}
-		if ( floor( $value ) === $value && abs( $value ) > self::MAX_SAFE_INTEGER ) {
-			throw new Formula_Exception( 'formula_unsafe_integer' );
+		if ( floor( $value ) === $value ) {
+			if ( abs( $value ) > self::MAX_SAFE_INTEGER ) {
+				throw new Formula_Exception( 'formula_unsafe_integer' );
+			}
+			return (int) $value;
 		}
-		return floor( $value ) === $value ? (int) $value : $value;
+		return $value;
 	}
 
-	/**
-	 * Round the shortest decimal representation instead of a scaled binary float.
-	 *
-	 * This mirrors the JavaScript engine's digit algorithm and avoids moving a
-	 * representable value that is immediately below a decimal half boundary.
-	 */
 	private function round_half_away( float $value, int $precision ): float|int {
+		if ( 0 === $precision && floor( $value ) === $value ) {
+			return $this->checked_number( $value );
+		}
 		$serialized = wp_json_encode( abs( $value ), JSON_PRESERVE_ZERO_FRACTION );
 		if ( ! is_string( $serialized ) ) {
 			throw new Formula_Exception( 'formula_non_finite' );
 		}
-		$parts           = explode( 'e', strtolower( $serialized ) );
-		$coefficient     = $parts[0];
-		$source_exponent = isset( $parts[1] ) ? (int) $parts[1] : 0;
-		$decimal_parts   = explode( '.', $coefficient, 2 );
-		$whole           = $decimal_parts[0];
-		$fraction        = $decimal_parts[1] ?? '';
-		$digits          = ltrim( $whole . $fraction, '0' );
-		$digits          = '' === $digits ? '0' : $digits;
-		$decimal_index   = strlen( $whole ) + $source_exponent;
-		$scaled_exponent = $decimal_index - strlen( $whole . $fraction ) + $precision;
+		$parts  = explode( 'e', strtolower( $serialized ) );
+		$dec    = explode( '.', $parts[0], 2 );
+		$whole  = $dec[0];
+		$frac   = $dec[1] ?? '';
+		$digits = ltrim( $whole . $frac, '0' );
+		$digits = '' === $digits ? '0' : $digits;
+		$exp    = strlen( $whole ) + ( isset( $parts[1] ) ? (int) $parts[1] : 0 ) - strlen( $whole . $frac ) + $precision;
 
-		if ( $scaled_exponent >= 0 ) {
-			$rounded = $digits . str_repeat( '0', $scaled_exponent );
+		if ( $exp >= 0 ) {
+			$rounded = $digits . str_repeat( '0', $exp );
 		} else {
-			$discarded = -$scaled_exponent;
-			$cut       = strlen( $digits ) - $discarded;
-			$rounded   = $cut > 0 ? substr( $digits, 0, $cut ) : '0';
-			$next      = $cut >= 0 ? ( $digits[ $cut ] ?? '0' ) : '0';
-			if ( $next >= '5' ) {
-				$rounded = $this->increment_decimal_digits( $rounded );
+			$cut     = strlen( $digits ) + $exp;
+			$rounded = $cut > 0 ? substr( $digits, 0, $cut ) : '0';
+			if ( ( $cut >= 0 ? ( $digits[ $cut ] ?? '0' ) : '0' ) >= '5' ) {
+				$pos = strlen( $rounded ) - 1;
+				while ( $pos >= 0 && '9' === $rounded[ $pos ] ) {
+					$rounded[ $pos ] = '0';
+					--$pos;
+				}
+				$rounded = $pos < 0 ? '1' . $rounded : substr_replace( $rounded, (string) ( (int) $rounded[ $pos ] + 1 ), $pos, 1 );
 			}
 		}
-
 		$result = (float) ( $rounded . 'e' . (string) -$precision );
 		return $this->checked_number( $value < 0 ? -$result : $result );
 	}
 
-	private function increment_decimal_digits( string $digits ): string {
-		$position = strlen( $digits ) - 1;
-		while ( $position >= 0 && '9' === $digits[ $position ] ) {
-			$digits[ $position ] = '0';
-			--$position;
+	/** @param FormulaValue $item Evaluated value. */
+	private function try_numeric( array $item ): ?float {
+		if ( 'number' === $item[0] ) {
+			return (float) $item[1];
 		}
-		if ( $position < 0 ) {
-			return '1' . $digits;
+		if ( 'string' !== $item[0] ) {
+			return null;
 		}
-		$digits[ $position ] = (string) ( (int) $digits[ $position ] + 1 );
-		return $digits;
+		if ( '' === $item[1] ) {
+			return 0.0;
+		}
+		$trimmed = $this->parse_numeric_string( $item[1] );
+		return null === $trimmed ? null : (float) $this->checked_number( (float) $trimmed );
 	}
 
 	/** @param FormulaValue $item Evaluated value. */
 	private function numeric( array $item ): float {
 		$this->reject_list( $item );
-		if ( 'boolean' === $item['type'] ) {
-			throw new Formula_Exception( 'formula_non_numeric' );
-		}
-		if ( 'number' === $item['type'] ) {
-			return (float) $this->checked_number( (float) $item['value'] );
-		}
-		if ( '' === $item['value'] ) {
-			return 0.0;
-		}
-		if ( ! $this->numeric_string( $item['value'] ) ) {
-			throw new Formula_Exception( 'formula_non_numeric' );
-		}
-		return (float) $this->checked_number( (float) Formula_Variables::trim_identifier( $item['value'] ) );
+		$num = $this->try_numeric( $item );
+		return null !== $num ? $num : throw new Formula_Exception( 'formula_non_numeric' );
 	}
 
-	private function numeric_string( string $value ): bool {
-		return 1 === preg_match( '/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u', Formula_Variables::trim_identifier( $value ) );
-	}
-
-	/** @param FormulaValue $item Evaluated value. */
-	private function can_be_numeric( array $item ): bool {
-		$this->reject_list( $item );
-		return 'boolean' !== $item['type'] && ( 'number' === $item['type'] || '' === $item['value'] || $this->numeric_string( $item['value'] ) );
+	private function parse_numeric_string( string $value ): ?string {
+		$trimmed = Formula_Variables::trim_identifier( $value );
+		return '' !== $trimmed && ( ctype_digit( $trimmed ) || 1 === preg_match( '/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/D', $trimmed ) ) ? $trimmed : null;
 	}
 
 	/** @param FormulaValue $item Evaluated value. */
 	private function canonical( array $item ): string {
 		$this->reject_list( $item );
-		if ( 'boolean' === $item['type'] ) {
-			return $item['value'] ? 'true' : 'false';
-		}
-		if ( 'number' === $item['type'] ) {
-			return $this->number_to_string( $item['value'] );
-		}
-		return $item['value'];
+		return match ( $item[0] ) {
+			'boolean' => $item[1] ? 'true' : 'false',
+			'number'  => self::format_number( $item[1] ),
+			default   => $item[1],
+		};
 	}
 
 	private function checked_string( string $value ): string {
-		if ( mb_strlen( $value, 'UTF-8' ) > self::OUTPUT_LENGTH ) {
+		if ( strlen( $value ) > self::OUTPUT_LENGTH && mb_strlen( $value, 'UTF-8' ) > self::OUTPUT_LENGTH ) {
 			throw new Formula_Exception( 'formula_output_too_long' );
 		}
 		return $value;
@@ -1047,16 +942,14 @@ final class Formula_Engine {
 	/** @param FormulaValue $item Evaluated value. */
 	private function truthy( array $item ): bool {
 		$this->reject_list( $item );
-		if ( 'boolean' === $item['type'] ) {
-			return $item['value'];
+		if ( 'boolean' === $item[0] ) {
+			return $item[1];
 		}
-		if ( 'number' === $item['type'] ) {
-			return 0.0 !== (float) $item['value'];
+		if ( 'number' === $item[0] ) {
+			return 0.0 !== (float) $item[1];
 		}
-		if ( '' === $item['value'] ) {
-			return false;
-		}
-		return $this->numeric_string( $item['value'] ) ? 0.0 !== (float) Formula_Variables::trim_identifier( $item['value'] ) : true;
+		$trimmed = '' !== $item[1] ? $this->parse_numeric_string( $item[1] ) : null;
+		return '' !== $item[1] && ( null === $trimmed || 0.0 !== (float) $trimmed );
 	}
 
 	/**
@@ -1066,223 +959,133 @@ final class Formula_Engine {
 	private function compare( string $operator, array $left, array $right ): bool {
 		$this->reject_list( $left );
 		$this->reject_list( $right );
-		if ( $this->can_be_numeric( $left ) && $this->can_be_numeric( $right ) ) {
-			$comparison = $this->compare_canonical_decimals( $left, $right );
-			return match ( $operator ) {
-				'==' => 0 === $comparison,
-				'!=' => 0 !== $comparison,
-				'<'  => $comparison < 0,
-				'<=' => $comparison <= 0,
-				'>'  => $comparison > 0,
-				'>=' => $comparison >= 0,
-				default => throw new Formula_Exception( 'formula_syntax_error' ),
-			};
-		} elseif ( 'boolean' === $left['type'] && 'boolean' === $right['type'] ) {
-			$left_value  = $left['value'];
-			$right_value = $right['value'];
+		if ( ( 'number' === $left[0] && 'number' === $right[0] ) || ( 'boolean' === $left[0] && 'boolean' === $right[0] ) ) {
+			$cmp = $left[1] <=> $right[1];
+		} elseif (
+			( 'number' === $left[0] || ( 'string' === $left[0] && ( '' === $left[1] || null !== $this->parse_numeric_string( $left[1] ) ) ) )
+			&& ( 'number' === $right[0] || ( 'string' === $right[0] && ( '' === $right[1] || null !== $this->parse_numeric_string( $right[1] ) ) ) )
+		) {
+			$cmp = $this->compare_canonical_decimals( $left, $right );
 		} else {
-			$left_value  = $this->canonical( $left );
-			$right_value = $this->canonical( $right );
-			if ( ! in_array( $operator, array( '==', '!=' ), true ) ) {
-				$comparison = $this->compare_utf16( $left_value, $right_value );
-				return match ( $operator ) {
-					'<'  => $comparison < 0,
-					'<=' => $comparison <= 0,
-					'>'  => $comparison > 0,
-					'>=' => $comparison >= 0,
-					default => throw new Formula_Exception( 'formula_syntax_error' ),
-				};
+			$a = $this->canonical( $left );
+			$b = $this->canonical( $right );
+			if ( '==' === $operator || '!=' === $operator ) {
+				return '==' === $operator ? $a === $b : $a !== $b;
 			}
+			$cmp = $this->compare_utf16( $a, $b );
 		}
 		return match ( $operator ) {
-			'==' => $left_value === $right_value,
-			'!=' => $left_value !== $right_value,
-			'<'  => $left_value < $right_value,
-			'<=' => $left_value <= $right_value,
-			'>'  => $left_value > $right_value,
-			'>=' => $left_value >= $right_value,
+			'=='    => 0 === $cmp,
+			'!='    => 0 !== $cmp,
+			'<'     => $cmp < 0,
+			'<='    => $cmp <= 0,
+			'>'     => $cmp > 0,
+			'>='    => $cmp >= 0,
 			default => throw new Formula_Exception( 'formula_syntax_error' ),
 		};
 	}
 
 	/**
-	 * Compare decimal values by canonical digits without binary floats.
-	 *
 	 * @param FormulaValue $left  Left value.
 	 * @param FormulaValue $right Right value.
 	 */
 	private function compare_canonical_decimals( array $left, array $right ): int {
-		$a = $this->canonical_decimal_parts( $left );
-		$b = $this->canonical_decimal_parts( $right );
-		if ( $a['negative'] !== $b['negative'] ) {
-			return $a['negative'] ? -1 : 1;
+		list( $a_neg, $a_int, $a_frac ) = $this->canonical_decimal_parts( $left );
+		list( $b_neg, $b_int, $b_frac ) = $this->canonical_decimal_parts( $right );
+		if ( $a_neg !== $b_neg ) {
+			return $a_neg ? -1 : 1;
 		}
-		$comparison = strlen( $a['integer'] ) <=> strlen( $b['integer'] );
-		if ( 0 === $comparison ) {
-			$comparison = strcmp( $a['integer'], $b['integer'] ) <=> 0;
+		$cmp = strlen( $a_int ) <=> strlen( $b_int );
+		if ( 0 === $cmp ) {
+			$cmp = strcmp( $a_int, $b_int ) <=> 0;
 		}
-		if ( 0 === $comparison ) {
-			$width      = max( strlen( $a['fraction'] ), strlen( $b['fraction'] ) );
-			$comparison = strcmp( str_pad( $a['fraction'], $width, '0' ), str_pad( $b['fraction'], $width, '0' ) ) <=> 0;
+		if ( 0 === $cmp ) {
+			$w   = max( strlen( $a_frac ), strlen( $b_frac ) );
+			$cmp = strcmp( str_pad( $a_frac, $w, '0' ), str_pad( $b_frac, $w, '0' ) ) <=> 0;
 		}
-		return $a['negative'] ? -$comparison : $comparison;
+		return $a_neg ? -$cmp : $cmp;
 	}
 
 	/**
 	 * @param FormulaValue $item Evaluated numeric value.
-	 * @return array{negative: bool, integer: string, fraction: string}
+	 * @return array{0: bool, 1: string, 2: string}
 	 */
 	private function canonical_decimal_parts( array $item ): array {
-		if ( 'number' === $item['type'] ) {
-			$source = $this->number_to_string( $item['value'] );
-		} elseif ( 'string' === $item['type'] && '' === $item['value'] ) {
-			$source = '0';
-		} elseif ( 'string' === $item['type'] && $this->numeric_string( $item['value'] ) ) {
-			$source = Formula_Variables::trim_identifier( $item['value'] );
+		if ( 'number' === $item[0] ) {
+			$source = self::format_number( $item[1] );
+		} elseif ( 'string' === $item[0] ) {
+			$source = '' === $item[1] ? '0' : ( $this->parse_numeric_string( $item[1] ) ?? throw new Formula_Exception( 'formula_non_numeric' ) );
 		} else {
 			throw new Formula_Exception( 'formula_non_numeric' );
 		}
-		$negative = str_starts_with( $source, '-' );
+		$negative = '-' === $source[0];
 		$source   = strtolower( ltrim( $source, '+-' ) );
-		if ( 1 === preg_match( '/^(\d+)(?:\.(\d*))?e([+-]?\d+)$/D', $source, $scientific ) ) {
-			$digits        = $scientific[1] . $scientific[2];
-			$decimal_index = strlen( $scientific[1] ) + (int) $scientific[3];
-			if ( $decimal_index <= 0 ) {
-				$source = '0.' . str_repeat( '0', -$decimal_index ) . $digits;
-			} elseif ( $decimal_index >= strlen( $digits ) ) {
-				$source = $digits . str_repeat( '0', $decimal_index - strlen( $digits ) );
-			} else {
-				$source = substr( $digits, 0, $decimal_index ) . '.' . substr( $digits, $decimal_index );
-			}
+		if ( str_contains( $source, 'e' ) && 1 === preg_match( '/^(\d+)(?:\.(\d*))?e([+-]?\d+)$/D', $source, $sci ) ) {
+			$source = self::expand_decimal( $sci[1] . $sci[2], strlen( $sci[1] ) + (int) $sci[3] );
 		}
-		$parts    = explode( '.', $source, 2 );
-		$integer  = ltrim( '' === $parts[0] ? '0' : $parts[0], '0' );
-		$integer  = '' === $integer ? '0' : $integer;
-		$fraction = rtrim( $parts[1] ?? '', '0' );
-		$zero     = '0' === $integer && '' === $fraction;
-		return array(
-			'negative' => $negative && ! $zero,
-			'integer'  => $integer,
-			'fraction' => $fraction,
-		);
+		$parts = explode( '.', $source, 2 );
+		$int   = ltrim( '' === $parts[0] ? '0' : $parts[0], '0' );
+		$int   = '' === $int ? '0' : $int;
+		$frac  = rtrim( $parts[1] ?? '', '0' );
+		return array( $negative && ( '0' !== $int || '' !== $frac ), $int, $frac );
+	}
+
+	private static function expand_decimal( string $digits, int $decimal_pos ): string {
+		if ( $decimal_pos <= 0 ) {
+			return '0.' . str_repeat( '0', -$decimal_pos ) . $digits;
+		}
+		return $decimal_pos >= strlen( $digits )
+			? $digits . str_repeat( '0', $decimal_pos - strlen( $digits ) )
+			: substr( $digits, 0, $decimal_pos ) . '.' . substr( $digits, $decimal_pos );
 	}
 
 	/**
-	 * Compare exact scalar or list sequences.
-	 *
 	 * @param FormulaValue $left  Left value.
 	 * @param FormulaValue $right Right value.
 	 */
 	private function exact_equals( array $left, array $right ): bool {
-		if ( ( 'number' === $left['type'] || $left['numericScalar'] ) && ( 'number' === $right['type'] || $right['numericScalar'] ) ) {
+		if ( 'number' === $left[0] && 'number' === $right[0] ) {
+			return (float) $left[1] === (float) $right[1];
+		}
+		if ( ( 'number' === $left[0] || self::F_NUM === $left[2] ) && ( 'number' === $right[0] || self::F_NUM === $right[2] ) ) {
 			return 0 === $this->compare_canonical_decimals( $left, $right );
 		}
-		if ( $left['type'] !== $right['type'] ) {
+		if ( $left[0] !== $right[0] ) {
 			return false;
 		}
-		if ( 'list' === $left['type'] ) {
-			if ( count( $left['value'] ) !== count( $right['value'] ) ) {
+		if ( 'list' !== $left[0] ) {
+			return $left[1] === $right[1];
+		}
+		if ( count( $left[1] ) !== count( $right[1] ) ) {
+			return false;
+		}
+		foreach ( $left[1] as $index => $item ) {
+			if ( ! $this->exact_equals( $item, $right[1][ $index ] ) ) {
 				return false;
 			}
-			foreach ( $left['value'] as $index => $item ) {
-				if ( ! $this->exact_equals( $item, $right['value'][ $index ] ) ) {
-					return false;
-				}
-			}
-			return true;
 		}
-		return $left['value'] === $right['value'];
+		return true;
 	}
 
-	private function is_canonical_integer( string $value ): bool {
-		return 1 === preg_match( '/^(?:0|-[1-9]\d*|[1-9]\d*)$/D', $value ) && strlen( ltrim( $value, '-' ) ) <= 15;
-	}
-
-	private function is_canonical_decimal( string $value ): bool {
-		if ( 1 !== preg_match( '/^(?:0|-[1-9]\d*(?:\.\d*[1-9])?|[1-9]\d*(?:\.\d*[1-9])?|0\.\d*[1-9])$/D', $value ) ) {
-			return false;
-		}
-		$parts       = explode( '.', ltrim( $value, '-' ), 2 );
-		$fraction    = $parts[1] ?? '';
-		$significant = ltrim( $parts[0] . $fraction, '0' );
-		return strlen( $significant ) <= 15 && strlen( $fraction ) <= 15;
-	}
-
-	/** @return array{year: int, month: int, day: int}|null */
+	/** @return array{0: int, 1: int, 2: int}|null */
 	private function date_parts( string $value ): ?array {
-		if ( 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $matches ) ) {
+		if ( 10 !== strlen( $value ) || 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $m ) ) {
 			return null;
 		}
-		$year  = (int) $matches[1];
-		$month = (int) $matches[2];
-		$day   = (int) $matches[3];
-		if ( $year < 1 || ! checkdate( $month, $day, $year ) ) {
-			return null;
-		}
-		return array(
-			'year'  => $year,
-			'month' => $month,
-			'day'   => $day,
-		);
+		return (int) $m[1] >= 1 && checkdate( (int) $m[2], (int) $m[3], (int) $m[1] ) ? array( (int) $m[1], (int) $m[2], (int) $m[3] ) : null;
 	}
 
 	private function time_minutes( string $value ): ?int {
-		if ( 1 !== preg_match( '/^(\d{2}):(\d{2})$/D', $value, $matches ) ) {
+		if ( 5 !== strlen( $value ) || 1 !== preg_match( '/^(\d{2}):(\d{2})$/D', $value, $m ) ) {
 			return null;
 		}
-		$hour   = (int) $matches[1];
-		$minute = (int) $matches[2];
-		return $hour < 24 && $minute < 60 ? $hour * 60 + $minute : null;
-	}
-
-	private function days_from_civil( int $year, int $month, int $day ): int {
-		$adjusted_year  = $year - ( $month <= 2 ? 1 : 0 );
-		$era            = (int) floor( $adjusted_year / 400 );
-		$year_of_era    = $adjusted_year - $era * 400;
-		$adjusted_month = $month + ( $month > 2 ? -3 : 9 );
-		$day_of_year    = intdiv( 153 * $adjusted_month + 2, 5 ) + $day - 1;
-		return $era * 146097 + $year_of_era * 365 + intdiv( $year_of_era, 4 ) - intdiv( $year_of_era, 100 ) + $day_of_year;
-	}
-
-	/** @return array{year: int, month: int, day: int} */
-	private function civil_from_days( int $serial ): array {
-		$era         = (int) floor( $serial / 146097 );
-		$day_of_era  = $serial - $era * 146097;
-		$year_of_era = intdiv( $day_of_era - intdiv( $day_of_era, 1460 ) + intdiv( $day_of_era, 36524 ) - intdiv( $day_of_era, 146096 ), 365 );
-		$year        = $year_of_era + $era * 400;
-		$day_of_year = $day_of_era - ( 365 * $year_of_era + intdiv( $year_of_era, 4 ) - intdiv( $year_of_era, 100 ) );
-		$month_prime = intdiv( 5 * $day_of_year + 2, 153 );
-		$day         = $day_of_year - intdiv( 153 * $month_prime + 2, 5 ) + 1;
-		$month       = $month_prime + ( $month_prime < 10 ? 3 : -9 );
-		$year       += $month <= 2 ? 1 : 0;
-		return array(
-			'year'  => $year,
-			'month' => $month,
-			'day'   => $day,
-		);
-	}
-
-	/** @param array{year: int, month: int, day: int} $date Date parts. */
-	private function format_date( array $date ): string {
-		return sprintf( '%04d-%02d-%02d', $date['year'], $date['month'], $date['day'] );
-	}
-
-	private function format_time( int $minutes ): string {
-		$wrapped = ( ( $minutes % 1440 ) + 1440 ) % 1440;
-		return sprintf( '%02d:%02d', intdiv( $wrapped, 60 ), $wrapped % 60 );
+		return (int) $m[1] < 24 && (int) $m[2] < 60 ? (int) $m[1] * 60 + (int) $m[2] : null;
 	}
 
 	/** @param FormulaValue $item Delta value. */
 	private function integral_delta( array $item ): int {
 		$value = $this->numeric( $item );
-		if ( floor( $value ) !== $value || abs( $value ) > self::MAX_SAFE_INTEGER ) {
-			throw new Formula_Exception( 'formula_invalid_type' );
-		}
-		return (int) $value;
-	}
-
-	private function looks_like_email( string $value ): bool {
-		return 1 === preg_match( '/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u', $value );
+		return floor( $value ) === $value && abs( $value ) <= self::MAX_SAFE_INTEGER ? (int) $value : throw new Formula_Exception( 'formula_invalid_type' );
 	}
 
 	private function looks_like_url( string $value ): bool {
@@ -1291,45 +1094,29 @@ final class Formula_Engine {
 		}
 		if ( 1 === preg_match( '#^https?://#i', $value ) ) {
 			$candidate = $value;
+		} elseif ( str_contains( $value, '://' ) || ( 1 === preg_match( '/^([a-z][a-z0-9+.-]*):/i', $value, $s ) && ! str_contains( $s[1], '.' ) ) ) {
+			return false;
 		} else {
-			if ( str_contains( $value, '://' ) ) {
-				return false;
-			}
-			if ( 1 === preg_match( '/^([a-z][a-z0-9+.-]*):/i', $value, $scheme ) && ! str_contains( $scheme[1], '.' ) ) {
-				return false;
-			}
 			$candidate = 'https://' . $value;
 		}
-		if ( 1 !== preg_match( '~^https?://([^/?#]*)~i', $candidate, $matches ) ) {
+		if ( 1 !== preg_match( '~^https?://([^/?#]*)~i', $candidate, $m ) ) {
 			return false;
 		}
-		$host_port = $matches[1];
-		$at        = strrpos( $host_port, '@' );
-		$host_port = false === $at ? $host_port : substr( $host_port, $at + 1 );
-		if ( '' === $host_port || str_starts_with( $host_port, '[' ) ) {
+		$at        = strrpos( $m[1], '@' );
+		$host_port = false === $at ? $m[1] : substr( $m[1], $at + 1 );
+		if ( '' === $host_port || '[' === $host_port[0] ) {
 			return false;
 		}
-		$host  = $host_port;
-		$port  = null;
 		$colon = strrpos( $host_port, ':' );
-		if ( false !== $colon ) {
-			$host = substr( $host_port, 0, $colon );
-			$port = substr( $host_port, $colon + 1 );
-		}
-		if ( '' === $host || 1 === preg_match( '/[^\x00-\x7F]/', $host ) ) {
+		$host  = false !== $colon ? substr( $host_port, 0, $colon ) : $host_port;
+		$port  = false !== $colon ? substr( $host_port, $colon + 1 ) : null;
+		if ( '' === $host || ! ctype_print( $host ) || ( null !== $port && ( ! ctype_digit( $port ) || (int) $port < 1 || (int) $port > 65535 ) ) ) {
 			return false;
 		}
-		if ( null !== $port && ( 1 !== preg_match( '/^\d+$/D', $port ) || (int) $port < 1 || (int) $port > 65535 ) ) {
-			return false;
-		}
-		if ( 1 === preg_match( '/^[0-9.]+$/D', $host ) ) {
-			if ( false === filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ) ) {
-				return false;
-			}
-		} elseif ( 1 !== preg_match( '#^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$#iD', $host ) ) {
-			return false;
-		}
-		$parsed = wp_parse_url( $candidate );
+		$valid_host = 1 === preg_match( '/^[0-9.]+$/D', $host )
+			? false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 )
+			: 1 === preg_match( '#^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$#iD', $host );
+		$parsed     = $valid_host ? wp_parse_url( $candidate ) : false;
 		return is_array( $parsed ) && isset( $parsed['scheme'], $parsed['host'] ) && in_array( strtolower( (string) $parsed['scheme'] ), array( 'http', 'https' ), true );
 	}
 
@@ -1340,101 +1127,52 @@ final class Formula_Engine {
 	private function context_parts( array $context ): array {
 		$timezone  = $context['timezone'] ?? null;
 		$timestamp = $context['serverTimestamp'] ?? null;
-		$fixed     = is_string( $timezone ) && 1 === preg_match( '/^[+-](?:[01]\d|2[0-3]):[0-5]\d$/D', $timezone );
-		$iana      = is_string( $timezone ) && 'Factory' !== $timezone && in_array( $timezone, timezone_identifiers_list( DateTimeZone::ALL_WITH_BC ), true );
-		if ( ! is_string( $timezone ) || ( ! $fixed && ! $iana ) || ! is_string( $timestamp ) || 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-](\d{2}):(\d{2}))$/D', $timestamp, $matches ) ) {
+		if ( ! is_string( $timezone ) || ! is_string( $timestamp ) ) {
 			throw new Formula_Exception( 'formula_invalid_type' );
 		}
-		$date = $this->date_parts( $matches[1] . '-' . $matches[2] . '-' . $matches[3] );
-		if ( null === $date || (int) $matches[4] > 23 || (int) $matches[5] > 59 || (int) $matches[6] > 59 || ( 'Z' !== $matches[7] && ( (int) $matches[8] > 23 || (int) $matches[9] > 59 ) ) ) {
+		$cache_key = $timezone . "\0" . $timestamp;
+		if ( isset( self::$context_cache[ $cache_key ] ) ) {
+			return self::$context_cache[ $cache_key ];
+		}
+		if ( null === self::$timezones ) {
+			self::$timezones = array_fill_keys( timezone_identifiers_list( DateTimeZone::ALL_WITH_BC ), true );
+			unset( self::$timezones['Factory'] );
+		}
+		if (
+			( ! isset( self::$timezones[ $timezone ] ) && 1 !== preg_match( '/^[+-](?:[01]\d|2[0-3]):[0-5]\d$/D', $timezone ) )
+			|| 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-](\d{2}):(\d{2}))$/D', $timestamp, $m )
+			|| null === $this->date_parts( $m[1] . '-' . $m[2] . '-' . $m[3] )
+			|| (int) $m[4] > 23 || (int) $m[5] > 59 || (int) $m[6] > 59
+			|| ( 'Z' !== $m[7] && ( (int) $m[8] > 23 || (int) $m[9] > 59 ) )
+		) {
 			throw new Formula_Exception( 'formula_invalid_type' );
 		}
 		try {
-			$instant = new DateTimeImmutable( $timestamp );
-			$zone    = new DateTimeZone( $timezone );
+			$local = ( new DateTimeImmutable( $timestamp ) )->setTimezone( new DateTimeZone( $timezone ) );
 		} catch ( \Throwable ) {
 			throw new Formula_Exception( 'formula_invalid_type' );
 		}
-		$local = $instant->setTimezone( $zone );
-		$year  = (int) $local->format( 'Y' );
+		$year = (int) $local->format( 'Y' );
 		if ( $year < 1 || $year > 9999 ) {
 			throw new Formula_Exception( 'formula_invalid_type' );
 		}
-		return array(
+		if ( count( self::$context_cache ) >= 32 ) {
+			unset( self::$context_cache[ array_key_first( self::$context_cache ) ] );
+		}
+		self::$context_cache[ $cache_key ] = array(
 			'date' => $local->format( 'Y-m-d' ),
 			'time' => $local->format( 'H:i' ),
 		);
+		return self::$context_cache[ $cache_key ];
 	}
 
-	/**
-	 * Serialize a checked number with JavaScript Number::toString thresholds.
-	 */
-	private function number_to_string( float|int $value ): string {
-		if ( is_int( $value ) ) {
-			return (string) $value;
-		}
-		$encoded = wp_json_encode( $value, JSON_PRESERVE_ZERO_FRACTION );
-		if ( ! is_string( $encoded ) ) {
-			throw new Formula_Exception( 'formula_non_finite' );
-		}
-		$encoded = strtolower( $encoded );
-		if ( ! str_contains( $encoded, 'e' ) ) {
-			return str_ends_with( $encoded, '.0' ) ? substr( $encoded, 0, -2 ) : $encoded;
-		}
-
-		list( $coefficient, $exponent_text ) = explode( 'e', $encoded, 2 );
-		$negative                            = str_starts_with( $coefficient, '-' );
-		$coefficient                         = ltrim( $coefficient, '+-' );
-		$parts                               = explode( '.', $coefficient, 2 );
-		$whole                               = $parts[0];
-		$fraction                            = rtrim( $parts[1] ?? '', '0' );
-		$digits                              = $whole . $fraction;
-		$decimal_position                    = strlen( $whole ) + (int) $exponent_text;
-		$sign                                = $negative ? '-' : '';
-		$absolute                            = abs( $value );
-
-		if ( $absolute >= 0.000001 && $absolute < 1.0e21 ) {
-			if ( $decimal_position <= 0 ) {
-				return $sign . '0.' . str_repeat( '0', -$decimal_position ) . $digits;
-			}
-			if ( $decimal_position >= strlen( $digits ) ) {
-				return $sign . $digits . str_repeat( '0', $decimal_position - strlen( $digits ) );
-			}
-			return $sign . substr( $digits, 0, $decimal_position ) . '.' . substr( $digits, $decimal_position );
-		}
-
-		$scientific_exponent = $decimal_position - 1;
-		$fraction_digits     = rtrim( substr( $digits, 1 ), '0' );
-		$scientific          = $sign . $digits[0] . ( '' !== $fraction_digits ? '.' . $fraction_digits : '' );
-		return $scientific . 'e' . ( $scientific_exponent >= 0 ? '+' : '' ) . (string) $scientific_exponent;
-	}
-
-	/**
-	 * Compare strings in UTF-16 code-unit order like JavaScript relational operators.
-	 */
 	private function compare_utf16( string $left, string $right ): int {
-		if ( 1 !== preg_match( '//u', $left ) || 1 !== preg_match( '//u', $right ) ) {
+		if ( ( '' === $left || ctype_print( $left ) ) && ( '' === $right || ctype_print( $right ) ) ) {
+			return strcmp( $left, $right ) <=> 0;
+		}
+		if ( ! mb_check_encoding( $left, 'UTF-8' ) || ! mb_check_encoding( $right, 'UTF-8' ) ) {
 			throw new Formula_Exception( 'formula_invalid_source' );
 		}
-		$left_unpacked  = unpack( 'n*', mb_convert_encoding( $left, 'UTF-16BE', 'UTF-8' ) );
-		$right_unpacked = unpack( 'n*', mb_convert_encoding( $right, 'UTF-16BE', 'UTF-8' ) );
-		$left_units     = false !== $left_unpacked ? array_values( $left_unpacked ) : array();
-		$right_units    = false !== $right_unpacked ? array_values( $right_unpacked ) : array();
-		$length         = min( count( $left_units ), count( $right_units ) );
-		for ( $index = 0; $index < $length; ++$index ) {
-			if ( $left_units[ $index ] !== $right_units[ $index ] ) {
-				return $left_units[ $index ] <=> $right_units[ $index ];
-			}
-		}
-		return count( $left_units ) <=> count( $right_units );
-	}
-
-	/** @param array<int, float> $numbers */
-	private function sum( array $numbers ): float {
-		$total = 0.0;
-		foreach ( $numbers as $number ) {
-			$total = (float) $this->checked_number( $total + $number );
-		}
-		return $total;
+		return strcmp( mb_convert_encoding( $left, 'UTF-16BE', 'UTF-8' ), mb_convert_encoding( $right, 'UTF-16BE', 'UTF-8' ) ) <=> 0;
 	}
 }
