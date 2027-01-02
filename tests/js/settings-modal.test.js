@@ -500,9 +500,14 @@ describe( 'FormSettingsModal', () => {
 		} );
 
 		click( findTab( container, 'Confirmation' ) );
-		expect(
-			q( container, '[data-marker="BaseControl"]' ).dataset.label
-		).toBe( 'Redirect URL' );
+		const baseControl = q( container, '[data-marker="BaseControl"]' );
+		expect( baseControl.dataset.label ).toBe( 'Redirect URL' );
+		expect( baseControl.textContent ).toContain(
+			'stay on the current page and show an inline confirmation message'
+		);
+		expect( baseControl.textContent ).not.toContain(
+			'reload the current page'
+		);
 		const urlInput = q( container, '[data-marker="URLInput"]' );
 		expect( urlInput.value ).toBe( '/thanks/' );
 		expect(

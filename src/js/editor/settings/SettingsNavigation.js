@@ -100,6 +100,7 @@ const DesktopSettingsNavigation = ( { sections } ) => {
 								tabRefs.current[ i ] = n;
 							} }
 							id={ `${ id }-tab` }
+							data-pwforms-settings-section={ s.name }
 							className="preferences__tabs-tab"
 							role="tab"
 							aria-controls={ `${ id }-panel` }
@@ -182,6 +183,7 @@ const MobileSettingsNavigation = ( { sections } ) => {
 								<Navigator.Button
 									key={ s.name }
 									path={ `/${ s.name }` }
+									data-pwforms-settings-section={ s.name }
 									as={ Item }
 									isAction
 									className="pwforms-settings-modal__category"

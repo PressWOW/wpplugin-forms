@@ -34,9 +34,9 @@ const config = globalThis.pwformsEditorConfig || {
 const openActionSettings = ( doc = document ) => {
 	doc.querySelector( '.pwforms-settings-panel__toggle' )?.click();
 	globalThis.setTimeout( () => {
-		Array.from( doc.querySelectorAll( '[role="tab"]' ) )
-			.find( ( item ) => item.textContent?.trim() === 'Actions' )
-			?.click();
+		doc.querySelector(
+			'[data-pwforms-settings-section="actions"]'
+		)?.click();
 		globalThis.setTimeout(
 			() => doc.querySelector( '.pwforms-actions__card' )?.focus(),
 			0

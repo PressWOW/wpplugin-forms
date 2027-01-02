@@ -72,6 +72,20 @@ final class ActionReferenceIntegrationTest extends Integration_Test_Case {
 		$this->assertSame( 400, $stale_res->get_status() );
 		$this->assertSame( array( $register_action ), get_post_meta( $reg_form, Meta_Keys::ACTIONS, true ) );
 
+		// Requirement rejects reserved submission details at REST save; action templates allow bare leading `=`.
+		$reserved_req                = $email_action;
+		$reserved_req['requirement'] = '=%Page Title% != ""';
+		$reserved_res                = $this->dispatch_rest( 'POST', '/wp/v2/' . Form_Post_Type::POST_TYPE . '/' . $form_id, array( 'meta' => array( Meta_Keys::ACTIONS => array( $reserved_req ) ) ) );
+		$this->assertSame( 400, $reserved_res->get_status() );
+		$this->assertSame( 'pwforms_action_references_invalid', $reserved_res->get_data()['code'] );
+
+		$leading_eq                        = $email_action;
+		$leading_eq['settings']['subject'] = '=Summary: %email%';
+		$leading_eq['settings']['replyToField'] = '';
+		$leading_res                       = $this->dispatch_rest( 'POST', '/wp/v2/' . Form_Post_Type::POST_TYPE . '/' . $form_id, array( 'meta' => array( Meta_Keys::ACTIONS => array( $leading_eq ) ) ) );
+		$this->assertSame( 200, $leading_res->get_status() );
+		$this->assertSame( '=Summary: %email%', get_post_meta( $form_id, Meta_Keys::ACTIONS, true )[0]['settings']['subject'] );
+
 		// Embed override validates against referenced form and preserves host on rejection.
 		$page_id = (int) self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'draft', 'post_author' => $admin_id ) );
 		$embed   = serialize_block(

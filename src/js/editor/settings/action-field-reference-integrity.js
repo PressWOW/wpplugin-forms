@@ -27,9 +27,11 @@ const DETAIL_DESCRIPTORS = SUBMISSION_DETAIL_CHOICES.map( ( item ) => ( {
 	label: item.label,
 	inputType: 'detail',
 } ) );
-const DETAIL_KEYS = DETAIL_DESCRIPTORS.map( ( item ) =>
-	foldFormulaIdentifier( item.key )
-).filter( Boolean );
+const DETAIL_KEY_SET = new Set(
+	DETAIL_DESCRIPTORS.map( ( item ) =>
+		foldFormulaIdentifier( item.key )
+	).filter( Boolean )
+);
 
 const diag = (
 	code,
@@ -63,7 +65,7 @@ const registerDirect = ( direct, key, entry ) => {
 };
 
 const indexFields = ( fields ) => {
-	const exact = new Set( DETAIL_KEYS );
+	const exact = new Set();
 	const seen = new Set();
 	const ambig = new Set();
 	for ( const f of fields ) {
@@ -98,27 +100,38 @@ const buildTemplateScope = ( fields, allOutputs ) => {
 		}
 		return { output, fk, fl };
 	} );
+	const requirementDescriptors = [
+		...fields,
+		...folded
+			.filter(
+				( o ) =>
+					! ambigOutputs.has( o.fk ) && ! ambigOutputs.has( o.fl )
+			)
+			.map( ( o ) => o.output ),
+	];
+	const nonPasswordFields = fields.filter(
+		( f ) => f?.inputType !== 'password'
+	);
+	const nonPw = indexFields( nonPasswordFields );
 
 	return {
-		descriptors: [
-			...fields,
-			...folded
-				.filter(
-					( o ) =>
-						! ambigOutputs.has( o.fk ) && ! ambigOutputs.has( o.fl )
-				)
-				.map( ( o ) => o.output ),
-			...DETAIL_DESCRIPTORS,
-		],
-		all: indexFields( fields ),
-		nonPw: indexFields(
-			fields.filter( ( f ) => f?.inputType !== 'password' )
-		),
+		descriptors: [ ...requirementDescriptors, ...DETAIL_DESCRIPTORS ],
+		requirementDescriptors,
+		all:
+			nonPasswordFields.length === fields.length
+				? nonPw
+				: indexFields( fields ),
+		nonPw,
 		ambigOutputs,
 	};
 };
 
-const mapDynamicCode = ( item, scope, allowSensitive ) => {
+const mapDynamicCode = (
+	item,
+	scope,
+	allowSensitive,
+	allowReserved = true
+) => {
 	if ( item.code === 'formula_ambiguous_variable' ) {
 		return 'action_field_reference_ambiguous';
 	}
@@ -128,6 +141,7 @@ const mapDynamicCode = ( item, scope, allowSensitive ) => {
 		if (
 			folded &&
 			! exact.has( folded ) &&
+			! ( allowReserved && DETAIL_KEY_SET.has( folded ) ) &&
 			( ambig.has( folded ) || scope.ambigOutputs.has( folded ) )
 		) {
 			return 'action_field_reference_ambiguous';
@@ -229,15 +243,16 @@ export const reconcileActionFieldReferences = (
 			const found = cond
 				? conditionFormulaDiagnostics(
 						expr,
-						scope.descriptors,
-						scope.descriptors.length
+						scope.requirementDescriptors,
+						scope.requirementDescriptors.length
 					)
 				: fieldFormulaDiagnostics( expr, scope.descriptors, '', {
 						allowSensitivePlaceholders: sens,
+						allowWholeFormula: false,
 					} );
 			for ( const item of found ) {
 				const entry = diag(
-					mapDynamicCode( item, scope, sens ),
+					mapDynamicCode( item, scope, sens, ! cond ),
 					action,
 					key,
 					item.identifier || '',

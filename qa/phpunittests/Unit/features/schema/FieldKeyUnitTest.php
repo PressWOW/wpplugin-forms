@@ -102,4 +102,19 @@ final class FieldKeyUnitTest extends TestCase {
 		$this->assertSame( 'legacy_key', Field_Key::sanitize_reference( 'Legacy_Key!' ) );
 		$this->assertSame( 'unsafezz', Field_Key::sanitize_reference( 'unsafe%zz' ) );
 	}
+
+	public function test_assign_preserves_stored_percent_encoded_unicode_field_key(): void {
+		$unicode_key = 'uber-e-mail-%e5%90%8d%e5%89%8d';
+
+		$keys = Field_Key::assign(
+			array(
+				array(
+					'label'    => 'Über E-Mail 名前',
+					'fieldKey' => $unicode_key,
+				),
+			)
+		);
+
+		$this->assertSame( array( $unicode_key ), $keys );
+	}
 }

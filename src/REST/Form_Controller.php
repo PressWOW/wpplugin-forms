@@ -13,6 +13,7 @@ use PressWOW\Forms\Meta_Keys;
 use PressWOW\Forms\PostTypes\Form_Post_Type;
 use PressWOW\Forms\Services\Actions\Action_Resolver;
 use PressWOW\Forms\Services\Embed_Settings_Resolver;
+use PressWOW\Forms\Services\Field_Key;
 use PressWOW\Forms\Services\Form_Query_Service;
 use PressWOW\Forms\Services\Form_Schema_Parser;
 
@@ -147,7 +148,7 @@ final class Form_Controller {
 						'name'      => $name,
 						'label'     => sanitize_text_field( (string) ( $field['label'] ?? '' ) ),
 						'inputType' => $input_type,
-						'fieldKey'  => sanitize_key( (string) ( $field['fieldKey'] ?? '' ) ),
+						'fieldKey'  => Field_Key::sanitize_reference( (string) ( $field['fieldKey'] ?? '' ) ),
 					);
 				}
 

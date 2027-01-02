@@ -39,7 +39,7 @@ export const RedirectUrlField = ( { value, onChange } ) => {
 	const { baseControlProps, controlProps } = useBaseControlProps( {
 		label: __( 'Redirect URL', 'presswow-forms' ),
 		help: __(
-			'Where to send visitors after a successful submission. Start typing to search your site, or paste any URL. Leave empty to reload the current page.',
+			'Where to send visitors after a successful submission. Start typing to search your site, or paste any URL. Leave empty to stay on the current page and show an inline confirmation message.',
 			'presswow-forms'
 		),
 	} );

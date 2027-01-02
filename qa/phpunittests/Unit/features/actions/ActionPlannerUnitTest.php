@@ -801,6 +801,107 @@ final class ActionPlannerUnitTest extends TestCase {
 		$this->assertSame( 'action_field_reference_ambiguous', $planner->reconcile_field_references( array( $producer, $producer2, $consumer ), $fields, $definitions )['diagnostics'][0]['code'] );
 	}
 
+	public function test_requirement_rejects_reserved_details_and_action_templates_allow_bare_leading_equals(): void {
+		$registry = $this->producer_blocker_registry();
+		$planner  = new Action_Planner( $registry );
+
+		$definitions = array(
+			'consumer' => array(
+				'blocking' => true,
+				'controls' => array(
+					array( 'key' => 'template', 'type' => 'text', 'label' => 'Template', 'placeholders' => true, 'formulas' => true ),
+				),
+				'outputs'  => array(),
+			),
+		);
+		$fields = array(
+			array( 'key' => 'name', 'label' => 'Name', 'inputType' => 'text' ),
+		);
+
+		// Requirement rejects reserved submission details when no real form field has that name.
+		$reserved_req = $planner->reconcile_field_references(
+			array(
+				array(
+					'id'          => '11111111-1111-4111-8111-111111111111',
+					'type'        => 'consumer',
+					'requirement' => '=%Page Title% != ""',
+					'settings'    => array( 'template' => '%Page Title%' ),
+				),
+			),
+			$fields,
+			$definitions
+		);
+		$this->assertSame( array( 'requirement' ), array_column( $reserved_req['diagnostics'], 'controlKey' ) );
+		$this->assertSame( 'action_field_reference_missing', $reserved_req['diagnostics'][0]['code'] );
+
+		// Preflight also rejects a blocker whose requirement references a reserved detail.
+		$preflight_reserved = $planner->preflight(
+			array(
+				array(
+					'id'          => 'b',
+					'type'        => 'blocker',
+					'requirement' => '=%Page Title% != ""',
+				),
+			),
+			array( 'name' => 'Ada' ),
+			array( 'name' => 'Name' ),
+			array( 'Page Title' => 'Contact' )
+		);
+		$this->assertNotNull( $preflight_reserved->blocking_error );
+
+		// Bare leading `=` in action templates is treated as literal text; inline (=...) and %Field% still validate.
+		$leading_eq = $planner->reconcile_field_references(
+			array(
+				array(
+					'id'          => '22222222-2222-4222-8222-222222222222',
+					'type'        => 'consumer',
+					'requirement' => '',
+					'settings'    => array( 'template' => '=Summary for %Name% (=(1 + 2))' ),
+				),
+			),
+			$fields,
+			$definitions
+		);
+		$this->assertSame( array(), $leading_eq['diagnostics'] );
+
+		$leading_eq_missing = $planner->reconcile_field_references(
+			array(
+				array(
+					'id'          => '33333333-3333-4333-8333-333333333333',
+					'type'        => 'consumer',
+					'requirement' => '',
+					'settings'    => array( 'template' => '=Summary for %Missing%' ),
+				),
+			),
+			$fields,
+			$definitions
+		);
+		$this->assertSame( array( 'template' ), array_column( $leading_eq_missing['diagnostics'], 'controlKey' ) );
+		$this->assertSame( 'action_field_reference_missing', $leading_eq_missing['diagnostics'][0]['code'] );
+
+		$preflight_literal_eq = $planner->preflight(
+			array(
+				array(
+					'id'       => 'a',
+					'type'     => 'producer',
+					'settings' => array(
+						'outputName' => 'Output',
+						'template'   => '== Literal heading for %Name% ==',
+					),
+				),
+				array(
+					'id'          => 'b',
+					'type'        => 'blocker',
+					'requirement' => '=%Output% == "ready"',
+				),
+			),
+			array( 'name' => 'Ada' ),
+			array( 'name' => 'Name' ),
+			array()
+		);
+		$this->assertNull( $preflight_literal_eq->blocking_error );
+	}
+
 	private function action( string $type ): Action_Type {
 		return new class( $type ) extends Action_Type {
 			public function __construct( private string $slug ) {}

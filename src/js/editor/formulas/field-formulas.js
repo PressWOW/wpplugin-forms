@@ -170,7 +170,7 @@ export const fieldFormulaDiagnostics = (
 
 	let inspections = [];
 	const placeholders = [];
-	if ( source.startsWith( '=' ) ) {
+	if ( options.allowWholeFormula !== false && source.startsWith( '=' ) ) {
 		inspections = [ inspectFormula( source.slice( 1 ) ) ];
 	} else {
 		let segments;

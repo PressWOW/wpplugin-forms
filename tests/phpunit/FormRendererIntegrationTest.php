@@ -92,7 +92,7 @@ final class FormRendererIntegrationTest extends Integration_Test_Case {
 
 		$empty_buttons = $this->create_form( '<!-- wp:pwforms/page {"pageIndex":0} --><!-- wp:pwforms/buttons --><!-- /wp:pwforms/buttons --><!-- /wp:pwforms/page -->' );
 		$empty_html    = $renderer->render( $empty_buttons );
-		$this->assertStringContainsString( 'class="wp-block-buttons"', $empty_html );
+		$this->assertStringContainsString( 'wp-block-buttons', $empty_html );
 		$this->assertStringNotContainsString( 'data-pwforms-action=', $empty_html );
 	}
 
@@ -550,6 +550,180 @@ final class FormRendererIntegrationTest extends Integration_Test_Case {
 		// Key derivation fallback when fieldKey is omitted vs preserved legacy fieldKey.
 		$this->assertStringContainsString( 'name="full-name"', $this->render_parsed_block( 'pwforms/textfield', array( 'label' => 'Full Name' ) ) );
 		$this->assertStringContainsString( 'name="legacy_key"', $this->render_parsed_block( 'pwforms/textfield', array( 'fieldKey' => 'legacy_key', 'label' => 'Other' ) ) );
+	}
+
+	public function test_block_supports_render_on_form_buttons_button_and_all_six_field_blocks(): void {
+		$field_style = array(
+			'className' => 'custom-field-class',
+			'style'     => array(
+				'spacing' => array(
+					'margin' => array(
+						'top'    => '1.25rem',
+						'bottom' => '2.25rem',
+					),
+				),
+			),
+		);
+		$form_id     = $this->create_form(
+			'<!-- wp:pwforms/page {"pageIndex":0} -->'
+			. '<!-- wp:pwforms/textfield ' . wp_json_encode( $field_style + array( 'fieldKey' => 'tf', 'label' => 'Text' ) ) . ' /-->'
+			. '<!-- wp:pwforms/textarea ' . wp_json_encode( $field_style + array( 'fieldKey' => 'ta', 'label' => 'Area' ) ) . ' /-->'
+			. '<!-- wp:pwforms/single-checkbox ' . wp_json_encode( $field_style + array( 'fieldKey' => 'sc', 'label' => 'Consent' ) ) . ' /-->'
+			. '<!-- wp:pwforms/multiple-checkboxes ' . wp_json_encode( $field_style + array( 'fieldKey' => 'mc', 'label' => 'Checks', 'options' => array( array( 'value' => 'a', 'label' => 'A' ) ) ) ) . ' /-->'
+			. '<!-- wp:pwforms/radio-buttons ' . wp_json_encode( $field_style + array( 'fieldKey' => 'rb', 'label' => 'Radio', 'options' => array( array( 'value' => 'a', 'label' => 'A' ) ) ) ) . ' /-->'
+			. '<!-- wp:pwforms/dropdown ' . wp_json_encode( $field_style + array( 'fieldKey' => 'dd', 'label' => 'Drop', 'options' => array( array( 'value' => 'a', 'label' => 'A' ) ) ) ) . ' /-->'
+			. '<!-- wp:pwforms/buttons ' . wp_json_encode(
+				array(
+					'anchor'    => 'form-actions',
+					'className' => 'custom-buttons-class',
+					'layout'    => array(
+						'type'           => 'flex',
+						'justifyContent' => 'center',
+						'orientation'    => 'vertical',
+						'flexWrap'       => 'nowrap',
+					),
+					'style'     => array(
+						'spacing' => array(
+							'blockGap' => '1.75rem',
+							'margin'   => array(
+								'top'    => '1.5rem',
+								'bottom' => '2.5rem',
+							),
+						),
+					),
+				)
+			) . ' -->'
+			. '<!-- wp:pwforms/button ' . wp_json_encode(
+				array(
+					'text'            => 'Styled Submit',
+					'action'          => 'submit',
+					'className'       => 'is-style-outline custom-btn-wrap',
+					'textColor'       => 'base',
+					'backgroundColor' => 'contrast',
+					'borderColor'     => 'primary',
+					'style'           => array(
+						'spacing' => array(
+							'padding' => array(
+								'top'    => '10px',
+								'right'  => '24px',
+								'bottom' => '10px',
+								'left'   => '24px',
+							),
+						),
+						'border'  => array(
+							'width'  => '2px',
+							'radius' => '0px',
+						),
+					),
+				)
+			) . ' /-->'
+			. '<!-- wp:pwforms/button ' . wp_json_encode(
+				array(
+					'text'   => 'Custom Gradient Reset',
+					'action' => 'reset',
+					'style'  => array(
+						'color'   => array(
+							'text'     => '#ffffff',
+							'gradient' => 'linear-gradient(90deg, #111111 0%, #333333 100%)',
+						),
+						'spacing' => array(
+							'padding' => array(
+								'top' => 'var:preset|spacing|40',
+							),
+						),
+						'border'  => array(
+							'color'  => '#ff0000',
+							'width'  => '3px',
+							'radius' => '12px',
+						),
+					),
+				)
+			) . ' /-->'
+			. '<!-- /wp:pwforms/buttons -->'
+			. '<!-- /wp:pwforms/page -->'
+		);
+
+		$html = do_blocks(
+			'<!-- wp:pwforms/form ' . wp_json_encode(
+				array(
+					'formId'    => $form_id,
+					'align'     => 'wide',
+					'anchor'    => 'contact-form',
+					'className' => 'custom-form-class',
+					'style'     => array(
+						'spacing' => array(
+							'margin' => array(
+								'top'    => '2rem',
+								'bottom' => '3rem',
+							),
+						),
+					),
+				)
+			) . ' /-->'
+		);
+
+		// Form block wrapper supports.
+		$form_tag = new WP_HTML_Tag_Processor( $html );
+		$this->assertTrue( $form_tag->next_tag( 'FORM' ) );
+		$this->assertSame( 'contact-form', $form_tag->get_attribute( 'id' ) );
+		$this->assertTrue( $form_tag->has_class( 'alignwide' ) );
+		$this->assertTrue( $form_tag->has_class( 'custom-form-class' ) );
+		$this->assertStringContainsString( 'margin-top:2rem', (string) $form_tag->get_attribute( 'style' ) );
+		$this->assertStringContainsString( 'margin-bottom:3rem', (string) $form_tag->get_attribute( 'style' ) );
+
+		// Validation summary stays clean; layout/spacing/anchor/class land on .wp-block-buttons.
+		$validation_tag = new WP_HTML_Tag_Processor( $html );
+		$this->assertTrue( $validation_tag->next_tag( array( 'class_name' => 'pwforms-form__validation-message' ) ) );
+		$this->assertNull( $validation_tag->get_attribute( 'id' ) );
+		$this->assertFalse( $validation_tag->has_class( 'is-layout-flex' ) );
+
+		$buttons_tag = new WP_HTML_Tag_Processor( $html );
+		$this->assertTrue( $buttons_tag->next_tag( array( 'class_name' => 'wp-block-buttons' ) ) );
+		$this->assertSame( 'form-actions', $buttons_tag->get_attribute( 'id' ) );
+		$this->assertTrue( $buttons_tag->has_class( 'custom-buttons-class' ) );
+		$this->assertTrue( $buttons_tag->has_class( 'is-layout-flex' ) );
+		$this->assertTrue( $buttons_tag->has_class( 'is-content-justification-center' ) );
+		$this->assertTrue( $buttons_tag->has_class( 'is-vertical' ) );
+		$this->assertTrue( $buttons_tag->has_class( 'is-nowrap' ) );
+		$this->assertStringContainsString( 'margin-top:1.5rem', (string) $buttons_tag->get_attribute( 'style' ) );
+		$this->assertStringContainsString( 'margin-bottom:2.5rem', (string) $buttons_tag->get_attribute( 'style' ) );
+		$this->assertMatchesRegularExpression( '/wp-container-pwforms-buttons-is-layout-[a-z0-9]+/', (string) $buttons_tag->get_attribute( 'class' ) );
+
+		// Form Button preset and custom color, padding, and border styles apply to <button>.
+		$button_tags = new WP_HTML_Tag_Processor( $html );
+		$this->assertTrue( $button_tags->next_tag( 'BUTTON' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-base-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-text-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-contrast-background-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-background' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-primary-border-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-border-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'no-border-radius' ) );
+		$btn1_style = (string) $button_tags->get_attribute( 'style' );
+		$this->assertStringContainsString( 'padding-top:10px', $btn1_style );
+		$this->assertStringContainsString( 'padding-right:24px', $btn1_style );
+		$this->assertStringContainsString( 'border-width:2px', $btn1_style );
+		$this->assertStringContainsString( 'border-radius:0px', $btn1_style );
+
+		$this->assertTrue( $button_tags->next_tag( 'BUTTON' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-text-color' ) );
+		$this->assertTrue( $button_tags->has_class( 'has-background' ) );
+		$btn2_style = (string) $button_tags->get_attribute( 'style' );
+		$this->assertStringContainsString( 'color:#ffffff', $btn2_style );
+		$this->assertStringContainsString( 'linear-gradient(', $btn2_style );
+		$this->assertStringContainsString( 'padding-top:var(--wp--preset--spacing--40)', $btn2_style );
+		$this->assertStringContainsString( 'border-color:#ff0000', $btn2_style );
+		$this->assertStringContainsString( 'border-width:3px', $btn2_style );
+		$this->assertStringContainsString( 'border-radius:12px', $btn2_style );
+
+		// All six field blocks preserve margin and additional CSS classes inside rendered forms.
+		foreach ( array( 'textfield', 'textarea', 'single-checkbox', 'multiple-checkboxes', 'radio-buttons', 'dropdown' ) as $slug ) {
+			$field_tag = new WP_HTML_Tag_Processor( $html );
+			$this->assertTrue( $field_tag->next_tag( array( 'class_name' => 'pwforms-field--' . $slug ) ), $slug );
+			$this->assertTrue( $field_tag->has_class( 'custom-field-class' ), $slug );
+			$this->assertStringContainsString( 'margin-top:1.25rem', (string) $field_tag->get_attribute( 'style' ), $slug );
+			$this->assertStringContainsString( 'margin-bottom:2.25rem', (string) $field_tag->get_attribute( 'style' ), $slug );
+		}
 	}
 
 	/** @param array<string, mixed> $attributes */

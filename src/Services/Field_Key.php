@@ -26,7 +26,7 @@ final class Field_Key {
 
 		// Pass 1: reserve every stored key so derived keys can never collide with one.
 		foreach ( $fields as $index => $field ) {
-			$stored                = sanitize_key( (string) ( $field['fieldKey'] ?? '' ) );
+			$stored                = self::sanitize_reference( (string) ( $field['fieldKey'] ?? '' ) );
 			$stored_keys[ $index ] = $stored;
 			if ( '' !== $stored ) {
 				$taken[ $stored ] = true;

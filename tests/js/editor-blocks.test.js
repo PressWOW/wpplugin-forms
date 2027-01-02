@@ -438,6 +438,43 @@ describe( 'PressWOW Forms editor block registration', () => {
 				expect( btn.getAttribute( 'type' ) ).toBe( expType );
 			}
 		);
+
+		it( 'applies color, padding, and border block supports directly to the button element in the editor', () => {
+			const { container } = renderEdit( 'pwforms/button', {
+				attributes: {
+					action: 'submit',
+					text: 'Styled',
+					textColor: 'base',
+					backgroundColor: 'contrast',
+					borderColor: 'primary',
+					style: {
+						spacing: {
+							padding: {
+								top: '10px',
+								right: '24px',
+								bottom: '10px',
+								left: '24px',
+							},
+						},
+						border: {
+							width: '2px',
+							radius: '0px',
+						},
+					},
+				},
+			} );
+			const btn = container.querySelector(
+				'.pwforms-button-editor__control'
+			);
+			expect( btn.className ).toContain( 'has-base-color' );
+			expect( btn.className ).toContain( 'has-contrast-background-color' );
+			expect( btn.className ).toContain( 'has-primary-border-color' );
+			expect( btn.className ).toContain( 'no-border-radius' );
+			expect( btn.style.paddingTop ).toBe( '10px' );
+			expect( btn.style.paddingRight ).toBe( '24px' );
+			expect( btn.style.borderWidth ).toBe( '2px' );
+			expect( btn.style.borderRadius ).toBe( '0px' );
+		} );
 	} );
 
 	describe( 'pwforms/textfield variations & type transitions', () => {

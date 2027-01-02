@@ -13,6 +13,11 @@ import { __ } from '@wordpress/i18n';
 import { iconButton, iconButtons, iconPage } from '../icons';
 import { emptyFormats } from '../fields/shared';
 import {
+	getSpacingClassesAndStyles,
+	useBorderProps,
+	useColorProps,
+} from '../compat/experimental-block-editor';
+import {
 	ToggleGroupControl,
 	ToggleGroupControlOption,
 	VStack,
@@ -246,6 +251,25 @@ registerBlockType( 'pwforms/button', {
 	icon: iconButton,
 	edit: function FormButtonEdit( { attributes, clientId, setAttributes } ) {
 		const blockProps = useBlockProps( { className: 'wp-block-button' } );
+		const borderProps = useBorderProps( attributes );
+		const colorProps = useColorProps( attributes );
+		const spacingProps = getSpacingClassesAndStyles( attributes );
+		const buttonClasses = [
+			'wp-block-button__link',
+			'wp-element-button',
+			'pwforms-button-editor__control',
+			colorProps?.className,
+			borderProps?.className,
+			[ 0, '0', '0px' ].includes( attributes.style?.border?.radius ) &&
+				'no-border-radius',
+		]
+			.filter( Boolean )
+			.join( ' ' );
+		const buttonStyle = {
+			...borderProps?.style,
+			...colorProps?.style,
+			...spacingProps?.style,
+		};
 		const action = normalizeButtonAction( attributes.action );
 		const accessibleName = useGroupedButtonAccessibleName(
 			clientId,
@@ -288,9 +312,14 @@ registerBlockType( 'pwforms/button', {
 				</InspectorControls>
 				<button
 					aria-label={ accessibleName }
-					className="wp-block-button__link wp-element-button pwforms-button-editor__control"
+					className={ buttonClasses }
 					data-pwforms-action={ action }
 					onClick={ ( event ) => event.preventDefault() }
+					style={
+						Object.keys( buttonStyle ).length
+							? buttonStyle
+							: undefined
+					}
 					type={ action === 'submit' ? 'submit' : 'button' }
 				>
 					<RichText

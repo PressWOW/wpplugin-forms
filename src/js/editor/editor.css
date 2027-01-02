@@ -193,17 +193,7 @@
 
 .pwforms-dropdown-editor__control {
 	align-items: center;
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20' fill='none' stroke='%23333' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5 10 12.5 15 7.5'/%3E%3C/svg%3E");
-	background-position: right 0.75rem center;
-	background-repeat: no-repeat;
-	background-size: 1.125rem;
 	display: flex;
-	padding-inline-end: 2.5rem;
-}
-
-/* rtl:ignore */
-.pwforms-dropdown-editor__control:dir(rtl) {
-	background-position: left 0.75rem center;
 }
 
 :is(.pwforms-dropdown-editor__option, .pwforms-dropdown-editor__value) {

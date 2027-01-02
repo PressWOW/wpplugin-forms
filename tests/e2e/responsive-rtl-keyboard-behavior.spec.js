@@ -519,4 +519,134 @@ test.describe( 'Keyboard-only navigation and focus management', () => {
 		expect( submissions ).toHaveLength( 1 );
 		expect( JSON.stringify( submissions[ 0 ] ) ).toContain( 'Dynamic Ada' );
 	} );
+
+	test( 'applies select chevron color token in LTR and RTL, busy vs disabled cursors, and block style supports', async ( {
+		browser,
+		requestUtils,
+	} ) => {
+		const { landing } = await seedFormAndPage( requestUtils, {
+			title: 'Visual Styling Tokens',
+			content: pageMarkup(
+				[
+					fieldMarkup( 'dropdown', {
+						fieldKey: 'topic',
+						label: 'Topic',
+						className: 'custom-dropdown-class',
+						style: { spacing: { margin: { top: '20px', bottom: '24px' } } },
+						options: [
+							{ value: 'a', label: 'Alpha' },
+							{ value: 'b', label: 'Beta' },
+						],
+					} ),
+					buttonsMarkup(
+						[
+							{ text: 'Back', action: 'previous' },
+							{
+								text: 'Send',
+								action: 'submit',
+								style: {
+									color: { text: '#ffffff', background: '#112233' },
+									spacing: { padding: { top: '12px', right: '26px', bottom: '12px', left: '26px' } },
+									border: { color: '#445566', width: '2px', radius: '8px' },
+								},
+							},
+						],
+						{
+							anchor: 'visual-actions',
+							className: 'custom-buttons-wrap',
+							layout: { type: 'flex', justifyContent: 'center' },
+							style: { spacing: { blockGap: '28px', margin: { top: '16px', bottom: '18px' } } },
+						}
+					),
+				],
+				{ pageIndex: 0 }
+			),
+			embedAttrs: {
+				align: 'wide',
+				anchor: 'visual-form',
+				className: 'custom-form-wrap',
+				style: { spacing: { margin: { top: '30px', bottom: '32px' } } },
+			},
+		} );
+
+		await withAnonymousPage( browser, async ( anonPage ) => {
+			await anonPage.goto( landing.link );
+
+			const checkChevronColors = async () =>
+				anonPage.evaluate( () => {
+					const form = document.querySelector( '[data-pwforms-form]' );
+					const select = form.querySelector( 'select.pwforms-field__control' );
+					form.style.setProperty( '--pwforms-control-color', 'rgb(12, 134, 56)' );
+					const inherited = window.getComputedStyle( select ).backgroundImage;
+					form.style.setProperty( '--pwforms-select-chevron-color', 'rgb(210, 30, 45)' );
+					const overridden = window.getComputedStyle( select ).backgroundImage;
+					const pos = window.getComputedStyle( select ).backgroundPosition;
+					return { inherited, overridden, pos };
+				} );
+
+			const ltr = await checkChevronColors();
+			expect( ltr.inherited ).toContain( 'rgb(12, 134, 56)' );
+			expect( ltr.overridden ).toContain( 'rgb(210, 30, 45)' );
+
+			// Busy submit button shows wait cursor while unavailable Previous button keeps not-allowed cursor.
+			const cursors = await anonPage.evaluate( () => {
+				const form = document.querySelector( '[data-pwforms-form]' );
+				const prev = form.querySelector( 'button[data-pwforms-action="previous"]' );
+				const submit = form.querySelector( 'button[data-pwforms-action="submit"]' );
+				submit.disabled = true;
+				submit.classList.add( 'is-busy' );
+				const result = {
+					prevDisabled: prev.disabled,
+					prevCursor: window.getComputedStyle( prev ).cursor,
+					busyCursor: window.getComputedStyle( submit ).cursor,
+					formId: form.id,
+					formMarginTop: window.getComputedStyle( form ).marginTop,
+					fieldMarginTop: window.getComputedStyle( form.querySelector( '.custom-dropdown-class' ) ).marginTop,
+					buttonsJustify: window.getComputedStyle( form.querySelector( '#visual-actions' ) ).justifyContent,
+					buttonsGap: window.getComputedStyle( form.querySelector( '#visual-actions' ) ).columnGap,
+					submitBg: window.getComputedStyle( submit ).backgroundColor,
+					submitPaddingRight: window.getComputedStyle( submit ).paddingRight,
+					submitBorderRadius: window.getComputedStyle( submit ).borderTopLeftRadius,
+				};
+				submit.disabled = false;
+				submit.classList.remove( 'is-busy' );
+				return result;
+			} );
+
+			expect( cursors.prevDisabled ).toBe( true );
+			expect( cursors.prevCursor ).toBe( 'not-allowed' );
+			expect( cursors.busyCursor ).toBe( 'wait' );
+			expect( cursors.formId ).toBe( 'visual-form' );
+			expect( cursors.formMarginTop ).toBe( '30px' );
+			expect( cursors.fieldMarginTop ).toBe( '20px' );
+			expect( cursors.buttonsJustify ).toBe( 'center' );
+			expect( cursors.buttonsGap ).toBe( '28px' );
+			expect( cursors.submitBg ).toBe( 'rgb(17, 34, 51)' );
+			expect( cursors.submitPaddingRight ).toBe( '26px' );
+			expect( cursors.submitBorderRadius ).toBe( '8px' );
+		} );
+
+		await setSiteLanguage( requestUtils, 'ar' );
+		try {
+			await withAnonymousPage( browser, async ( anonPage ) => {
+				await anonPage.goto( landing.link );
+				const rtl = await anonPage.evaluate( () => {
+					const form = document.querySelector( '[data-pwforms-form]' );
+					const select = form.querySelector( 'select.pwforms-field__control' );
+					form.style.setProperty( '--pwforms-select-chevron-color', 'rgb(18, 99, 200)' );
+					const style = window.getComputedStyle( select );
+					return {
+						dir: style.direction,
+						bgImage: style.backgroundImage,
+						bgPos: style.backgroundPosition,
+					};
+				} );
+				expect( rtl.dir ).toBe( 'rtl' );
+				expect( rtl.bgImage ).toContain( 'rgb(18, 99, 200)' );
+				expect( rtl.bgPos ).toMatch( /^12px\b/ );
+			} );
+		} finally {
+			await setSiteLanguage( requestUtils, '' );
+		}
+	} );
 } );

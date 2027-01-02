@@ -269,7 +269,7 @@ final class Email_Service {
 			$headers[] = 'From: "' . str_replace( array( '"', '\\' ), array( '\\"', '\\\\' ), $from_name ) . '" <' . $from_email . '>';
 		}
 
-		$reply_field = sanitize_key( $reply_to_field );
+		$reply_field = Field_Key::sanitize_reference( $reply_to_field );
 		if ( '' !== $reply_field && isset( $payload[ $reply_field ] ) && ! is_array( $payload[ $reply_field ] ) ) {
 			$reply_email = sanitize_email( $this->sanitize_header_value( (string) $payload[ $reply_field ] ) );
 			if ( '' !== $reply_email && is_email( $reply_email ) ) {

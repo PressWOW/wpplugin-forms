@@ -43,7 +43,10 @@ final class Field_Markup {
 		'pwforms/dropdown'            => true,
 	);
 
+	private const SUPPORT_STRING_KEYS = array( 'align', 'anchor', 'className', 'fontSize', 'textColor', 'backgroundColor', 'gradient', 'borderColor' );
+
 	private static ?Field_Default_Resolver $default_resolver = null;
+	private static ?\WP_Block_Type $button_style_type        = null;
 
 	/** Whether a full block name is one of the 6 submittable field blocks. */
 	public static function is_field_block( string $block_name ): bool {
@@ -77,7 +80,7 @@ final class Field_Markup {
 					}
 				}
 			}
-			return self::render_buttons( $buttons );
+			return self::render_buttons( $buttons, null, 1, $attributes, true );
 		}
 
 		if ( ! isset( self::FIELD_BLOCK_SET[ $name ] ) ) {
@@ -85,7 +88,7 @@ final class Field_Markup {
 		}
 
 		$slug    = substr( $name, 8 );
-		$wrapper = get_block_wrapper_attributes( array( 'class' => 'wp-block-pwforms-' . $slug . ' pwforms-field pwforms-field--' . $slug ) );
+		$wrapper = get_block_wrapper_attributes( array( 'class' => 'pwforms-field pwforms-field--' . $slug ) );
 		return self::render_field( self::preview_field( $slug, $attributes ), $wrapper );
 	}
 
@@ -106,22 +109,71 @@ final class Field_Markup {
 		};
 	}
 
-	/** @param array<int, array<string, mixed>> $buttons Ordered child button attributes. */
-	public static function render_buttons( array $buttons, ?int $page_position = null, int $page_count = 1 ): string {
+	/**
+	 * Resolve WordPress block-support wrapper attributes (class, style, id) for one parsed block.
+	 *
+	 * @param array<string, mixed>  $attributes       Parsed block attributes.
+	 * @param array<string, string> $extra_attributes Extra wrapper attributes to merge.
+	 */
+	public static function block_wrapper_attributes( string $block_name, array $attributes, array $extra_attributes = array() ): string {
+		if ( ! class_exists( \WP_Block_Supports::class ) || ! function_exists( 'get_block_wrapper_attributes' ) ) {
+			$class = trim( (string) ( $extra_attributes['class'] ?? '' ) );
+			return '' !== $class ? 'class="' . esc_attr( $class ) . '"' : '';
+		}
+
+		$previous                            = \WP_Block_Supports::$block_to_render;
+		\WP_Block_Supports::$block_to_render = array(
+			'blockName' => $block_name,
+			'attrs'     => self::strip_empty_support_attrs( $attributes ),
+		);
+		try {
+			return get_block_wrapper_attributes( $extra_attributes );
+		} finally {
+			\WP_Block_Supports::$block_to_render = $previous;
+		}
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $buttons     Ordered child button attributes.
+	 * @param array<string, mixed>             $block_attrs Container block attributes.
+	 * @param bool                             $standalone  True when WordPress renders the block directly (skips duplicate layout flag and validation summary).
+	 */
+	public static function render_buttons(
+		array $buttons,
+		?int $page_position = null,
+		int $page_count = 1,
+		array $block_attrs = array(),
+		bool $standalone = false
+	): string {
 		$html  = '';
 		$names = Button_Accessibility::group_fallback_names( $buttons );
 		foreach ( $buttons as $index => $attr ) {
 			$html .= self::render_button( $attr, $names[ $index ], $page_position, $page_count );
 		}
 
-		return '<div class="pwforms-form__validation-message" data-pwforms-validation-message role="alert" aria-live="assertive"></div>'
-			. '<div class="wp-block-buttons">' . $html . '</div>';
+		$wrapper      = self::block_wrapper_attributes( 'pwforms/buttons', $block_attrs, array( 'class' => 'wp-block-buttons' ) );
+		$buttons_html = '<div' . ( '' !== $wrapper ? ' ' . $wrapper : '' ) . '>' . $html . '</div>';
+		if ( $standalone ) {
+			return $buttons_html;
+		}
+
+		if ( function_exists( 'wp_render_layout_support_flag' ) ) {
+			$buttons_html = wp_render_layout_support_flag(
+				$buttons_html,
+				array(
+					'blockName' => 'pwforms/buttons',
+					'attrs'     => $block_attrs,
+				)
+			);
+		}
+
+		return '<div class="pwforms-form__validation-message" data-pwforms-validation-message role="alert" aria-live="assertive"></div>' . $buttons_html;
 	}
 
 	/** @param array<string, mixed> $attr Button block attributes. */
 	public static function render_button( array $attr, ?string $accessible_name = null, ?int $page_position = null, int $page_count = 1 ): string {
 		$text   = sanitize_text_field( (string) ( $attr['text'] ?? __( 'Submit', 'presswow-forms' ) ) );
-		$action = (string) ( $attr['action'] ?? 'submit' );
+		$action = Button_Accessibility::normalize_action( (string) ( $attr['action'] ?? 'submit' ) );
 		$reason = '';
 		if ( null !== $page_position ) {
 			if ( 'previous' === $action && 0 === $page_position ) {
@@ -131,8 +183,24 @@ final class Field_Markup {
 			}
 		}
 
-		$name = $accessible_name ?? ( '' === $text ? Button_Accessibility::fallback_name( $action ) : '' );
-		return self::button( $text, $action, (string) ( $attr['className'] ?? '' ), $reason, $name );
+		$name         = $accessible_name ?? ( '' === $text ? Button_Accessibility::fallback_name( $action ) : '' );
+		$styles       = self::button_style_attributes( $attr );
+		$extra_class  = (string) ( $attr['className'] ?? '' );
+		$classes      = 'wp-block-button' . ( '' !== $extra_class ? ' ' . self::sanitize_class_list( $extra_class ) : '' );
+		$link_classes = 'wp-block-button__link wp-element-button pwforms-submit__button'
+			. ( '' !== $styles['class'] ? ' ' . self::sanitize_class_list( $styles['class'] ) : '' );
+
+		return sprintf(
+			'<div class="%1$s"><button class="%2$s" type="%3$s" data-pwforms-action="%4$s"%5$s%6$s%7$s>%8$s</button></div>',
+			esc_attr( $classes ),
+			esc_attr( $link_classes ),
+			'submit' === $action ? 'submit' : 'button',
+			esc_attr( $action ),
+			'' !== $styles['style'] ? ' style="' . esc_attr( $styles['style'] ) . '"' : '',
+			'' !== $reason ? ' disabled aria-disabled="true" data-pwforms-action-unavailable="' . esc_attr( $reason ) . '"' : '',
+			'' !== $name ? ' aria-label="' . esc_attr( $name ) . '"' : '',
+			esc_html( $text )
+		);
 	}
 
 	/** Build a fallback accessible name when an authored field label is blank. */
@@ -207,27 +275,80 @@ final class Field_Markup {
 		return implode( ' ', $attrs );
 	}
 
-	/** Render WordPress button markup. */
-	public static function button(
-		string $text,
-		string $action,
-		string $extra_class = '',
-		string $unavailable_reason = '',
-		string $accessible_name = ''
-	): string {
-		$classes        = 'wp-block-button' . ( '' !== $extra_class ? ' ' . self::sanitize_class_list( $extra_class ) : '' );
-		$action         = Button_Accessibility::normalize_action( $action );
-		$is_unavailable = ( 'next' === $action && 'no-next-page' === $unavailable_reason )
-			|| ( 'previous' === $action && 'no-previous-page' === $unavailable_reason );
+	/**
+	 * Remove blank string support keys and malformed `style` objects before applying WordPress block supports.
+	 *
+	 * @param array<string, mixed> $attributes Raw block attributes.
+	 * @return array<string, mixed>
+	 */
+	private static function strip_empty_support_attrs( array $attributes ): array {
+		if ( array() === $attributes ) {
+			return array();
+		}
+		if ( array_key_exists( 'style', $attributes ) && ! is_array( $attributes['style'] ) ) {
+			unset( $attributes['style'] );
+		}
+		foreach ( self::SUPPORT_STRING_KEYS as $key ) {
+			if ( array_key_exists( $key, $attributes ) && ( ! is_string( $attributes[ $key ] ) || '' === trim( $attributes[ $key ] ) ) ) {
+				unset( $attributes[ $key ] );
+			}
+		}
+		return $attributes;
+	}
 
-		return sprintf(
-			'<div class="%1$s"><button class="wp-block-button__link wp-element-button pwforms-submit__button" type="%2$s" data-pwforms-action="%3$s"%5$s%6$s>%4$s</button></div>',
-			esc_attr( $classes ),
-			'submit' === $action ? 'submit' : 'button',
-			esc_attr( $action ),
-			esc_html( $text ),
-			$is_unavailable ? ' disabled aria-disabled="true" data-pwforms-action-unavailable="' . esc_attr( $unavailable_reason ) . '"' : '',
-			'' !== $accessible_name ? ' aria-label="' . esc_attr( $accessible_name ) . '"' : ''
+	/**
+	 * Resolve skipped color, padding, and border block-support classes and inline styles for `<button>`.
+	 *
+	 * @param array<string, mixed> $attr Button block attributes.
+	 * @return array{class: string, style: string}
+	 */
+	private static function button_style_attributes( array $attr ): array {
+		if (
+			( empty( $attr['style'] ) && empty( $attr['textColor'] ) && empty( $attr['backgroundColor'] ) && empty( $attr['gradient'] ) && empty( $attr['borderColor'] ) )
+			|| ! class_exists( \WP_Block_Type::class )
+			|| ! function_exists( 'wp_apply_colors_support' )
+		) {
+			return array(
+				'class' => '',
+				'style' => '',
+			);
+		}
+
+		self::$button_style_type ??= new \WP_Block_Type(
+			'pwforms/button',
+			array(
+				'supports' => array(
+					'color'                => array( 'gradients' => true ),
+					'spacing'              => array( 'padding' => true ),
+					'__experimentalBorder' => true,
+				),
+			)
+		);
+
+		$sanitized = self::strip_empty_support_attrs( $attr );
+		$classes   = array();
+		$styles    = array();
+		foreach (
+			array(
+				wp_apply_colors_support( self::$button_style_type, $sanitized ),
+				wp_apply_border_support( self::$button_style_type, $sanitized ),
+				wp_apply_spacing_support( self::$button_style_type, $sanitized ),
+			) as $applied
+		) {
+			if ( ! empty( $applied['class'] ) ) {
+				$classes[] = (string) $applied['class'];
+			}
+			if ( ! empty( $applied['style'] ) ) {
+				$styles[] = rtrim( trim( (string) $applied['style'] ), ';' );
+			}
+		}
+		if ( in_array( $sanitized['style']['border']['radius'] ?? null, array( 0, '0', '0px' ), true ) ) {
+			$classes[] = 'no-border-radius';
+		}
+
+		return array(
+			'class' => implode( ' ', $classes ),
+			'style' => implode( ';', $styles ),
 		);
 	}
 
@@ -242,7 +363,7 @@ final class Field_Markup {
 	 * @return array<string, mixed>
 	 */
 	private static function preview_field( string $slug, array $attributes ): array {
-		$stored        = sanitize_key( (string) ( $attributes['fieldKey'] ?? '' ) );
+		$stored        = Field_Key::sanitize_reference( (string) ( $attributes['fieldKey'] ?? '' ) );
 		$key           = '' !== $stored ? $stored : Field_Key::base_from_label( (string) ( $attributes['label'] ?? '' ) );
 		$default_label = match ( $slug ) {
 			'textfield'           => __( 'Text', 'presswow-forms' ),

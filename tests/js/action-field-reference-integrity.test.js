@@ -187,9 +187,35 @@ describe( 'action field-reference integrity', () => {
 		);
 		expect( res.diagnostics ).toEqual( [
 			expect.objectContaining( {
+				controlKey: 'requirement',
+				reference: 'Page URL',
+				code: 'action_field_reference_missing',
+			} ),
+			expect.objectContaining( {
 				controlKey: 'template',
 				reference: 'Shared result',
 				code: 'action_field_reference_ambiguous',
+			} ),
+		] );
+
+		const leadingEq = run( [
+			cons( {
+				template: '=Summary for %Name% (=(1 + 2))',
+				rows: [ { key: 'X-Note', value: '== Literal ==' } ],
+			} ),
+		] );
+		expect( leadingEq.diagnostics ).toEqual( [] );
+
+		const leadingEqMissing = run( [
+			cons( {
+				template: '=Summary for %Missing%',
+			} ),
+		] );
+		expect( leadingEqMissing.diagnostics ).toEqual( [
+			expect.objectContaining( {
+				controlKey: 'template',
+				reference: 'Missing',
+				code: 'action_field_reference_missing',
 			} ),
 		] );
 

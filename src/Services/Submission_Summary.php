@@ -104,7 +104,10 @@ final class Submission_Summary {
 			},
 		);
 
-		$meta         = is_array( $result['meta'] ?? null ) ? $result['meta'] : array();
+		$meta = is_array( $result['meta'] ?? null ) ? $result['meta'] : array();
+		if ( ! array_key_exists( 'status', $meta ) && array_key_exists( 'responseStatus', $meta ) ) {
+			$meta['status'] = $meta['responseStatus'];
+		}
 		$audit_labels = array(
 			'recipients' => __( 'Recipients', 'presswow-forms' ),
 			'subject'    => __( 'Subject', 'presswow-forms' ),

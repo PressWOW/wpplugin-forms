@@ -52,6 +52,7 @@ const {
 	ActionReferencePersistence,
 	ACTION_REFERENCE_NOTICE,
 	ACTION_REFERENCE_SAVE_LOCK,
+	openActionSettings,
 } = require( '../../src/js/editor/settings/action-reference-persistence' );
 
 const registered = [ ...registerPlugin.mock.calls ];
@@ -178,5 +179,40 @@ describe( 'action reference editor persistence', () => {
 		);
 		expect( editor.editPost ).not.toHaveBeenCalled();
 		expect( editor.lockPostSaving ).not.toHaveBeenCalled();
+	} );
+
+	it( 'opens the Actions tab by locale-independent selector in non-English admin locales', () => {
+		jest.useFakeTimers();
+		try {
+			const toggle = document.createElement( 'button' );
+			toggle.className = 'pwforms-settings-panel__toggle';
+			const toggleClick = jest.fn();
+			toggle.addEventListener( 'click', toggleClick );
+
+			const tab = document.createElement( 'button' );
+			tab.id = 'pwforms-settings-actions-tab';
+			tab.setAttribute( 'role', 'tab' );
+			tab.setAttribute( 'data-pwforms-settings-section', 'actions' );
+			tab.textContent = 'Aktionen';
+			const tabClick = jest.fn();
+			tab.addEventListener( 'click', tabClick );
+
+			const card = document.createElement( 'div' );
+			card.className = 'pwforms-actions__card';
+			card.tabIndex = -1;
+			const cardFocus = jest.spyOn( card, 'focus' );
+
+			const root = document.createElement( 'div' );
+			root.append( toggle, tab, card );
+
+			openActionSettings( root );
+			jest.runAllTimers();
+
+			expect( toggleClick ).toHaveBeenCalledTimes( 1 );
+			expect( tabClick ).toHaveBeenCalledTimes( 1 );
+			expect( cardFocus ).toHaveBeenCalledTimes( 1 );
+		} finally {
+			jest.useRealTimers();
+		}
 	} );
 } );

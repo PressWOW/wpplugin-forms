@@ -104,6 +104,20 @@ final class EmailServiceIntegrationTest extends Integration_Test_Case {
 		);
 		$second_headers = $this->captured_mails()[1]['headers'];
 		$this->assertSame( array(), array_filter( $second_headers, static fn( string $h ): bool => str_starts_with( $h, 'Reply-To: ' ) ) );
+
+		// Percent-encoded non-ASCII field keys emit the Reply-To header.
+		$unicode_key = 'uber-e-mail-%e5%90%8d%e5%89%8d';
+		( new Email_Service() )->send_action(
+			array( 'replyToField' => $unicode_key ),
+			'editor@example.org',
+			'Unicode Reply-To',
+			$form_id,
+			101,
+			array( $unicode_key => 'visitor@example.net' ),
+			array( $unicode_key => 'Über E-Mail 名前' ),
+			$details
+		);
+		$this->assertContains( 'Reply-To: visitor@example.net', $this->captured_mails()[2]['headers'] );
 	}
 
 	public function test_send_action_applies_filter_and_handles_missing_recipient_or_mail_failure(): void {

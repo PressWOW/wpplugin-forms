@@ -112,8 +112,11 @@ final class Form_Renderer {
 			$extra_attrs[] = 'data-pwforms-embed-id="' . esc_attr( $embed_id ) . '"';
 		}
 
-		$classes = 'pwforms-form pwforms-form--label-' . $label_position . ( $is_preview ? ' pwforms-form--preview' : '' );
-		return $this->render_form_shell( $form_id, $classes, $html, $prepared['context'], implode( ' ', $extra_attrs ) );
+		$classes       = 'pwforms-form pwforms-form--label-' . $label_position . ( $is_preview ? ' pwforms-form--preview' : '' );
+		$wrapper_attrs = $is_preview
+			? 'class="' . esc_attr( $classes ) . '"'
+			: Field_Markup::block_wrapper_attributes( 'pwforms/form', $attributes, array( 'class' => $classes ) );
+		return $this->render_form_shell( $form_id, $wrapper_attrs, $html, $prepared['context'], implode( ' ', $extra_attrs ) );
 	}
 
 	/**
@@ -183,7 +186,7 @@ final class Form_Renderer {
 
 		return $this->render_form_shell(
 			$form_id,
-			'pwforms-form pwforms-form--label-' . $label_position . ' pwforms-form--preview pwforms-form--preview-page',
+			'class="' . esc_attr( 'pwforms-form pwforms-form--label-' . $label_position . ' pwforms-form--preview pwforms-form--preview-page' ) . '"',
 			$page_html,
 			$compiled['context'],
 			'data-pwforms-preview="first-page"',
@@ -193,17 +196,17 @@ final class Form_Renderer {
 
 	private function render_form_shell(
 		int $form_id,
-		string $classes,
+		string $wrapper_attrs,
 		string $content_html,
 		Render_Context $context,
 		string $extra_attrs = '',
 		string $before_content = ''
 	): string {
 		return sprintf(
-			'<form class="%1$s" aria-label="%2$s" data-pwforms-form data-form-id="%3$s" data-pwforms-instance="%4$s"%5$s novalidate>'
+			'<form %1$s aria-label="%2$s" data-pwforms-form data-form-id="%3$s" data-pwforms-instance="%4$s"%5$s novalidate>'
 			. '<div class="pwforms-form__message" data-pwforms-message data-pwforms-status-message role="status" aria-live="polite"></div>'
 			. '%6$s<div class="pwforms-form__content">%7$s</div>%8$s%9$s%10$s</form>',
-			esc_attr( $classes ),
+			$wrapper_attrs,
 			esc_attr( trim( wp_strip_all_tags( get_the_title( $form_id ) ) ) ),
 			esc_attr( (string) $form_id ),
 			esc_attr( $context->error_id_prefix ),
@@ -545,7 +548,7 @@ final class Form_Renderer {
 					$buttons[] = is_array( $inner_block['attrs'] ?? null ) ? $inner_block['attrs'] : array();
 				}
 			}
-			return Field_Markup::render_buttons( $buttons, $context->page_position, $context->page_count );
+			return Field_Markup::render_buttons( $buttons, $context->page_position, $context->page_count, $attr );
 		}
 
 		if ( 'pwforms/button' === $name ) {
@@ -568,7 +571,7 @@ final class Form_Renderer {
 			return '';
 		}
 
-		$wrapper = $this->field_wrapper_attributes( $name, $attr, 'pwforms-field pwforms-field--' . (string) $field['type'] );
+		$wrapper = Field_Markup::block_wrapper_attributes( $name, $attr, array( 'class' => 'pwforms-field pwforms-field--' . (string) $field['type'] ) );
 		return $this->decorate_condition_root( Field_Markup::render_field( $field, $wrapper, $label_position, $context->error_id_prefix ), $attr );
 	}
 
@@ -630,25 +633,6 @@ final class Form_Renderer {
 		$processor->set_attribute( 'data-pwforms-condition-id', $id );
 		$processor->add_class( 'pwforms-condition' );
 		return $processor->get_updated_html();
-	}
-
-	/** @param array<string, mixed> $attributes Original parsed attributes. */
-	private function field_wrapper_attributes( string $block_name, array $attributes, string $base_class ): string {
-		$preset_slug = is_string( $attributes['fontSize'] ?? null ) ? sanitize_key( $attributes['fontSize'] ) : '';
-		$custom_size = is_array( $attributes['style']['typography'] ?? null ) ? ( $attributes['style']['typography']['fontSize'] ?? null ) : null;
-		$font_size   = '' !== $preset_slug
-			? 'var:preset|font-size|' . $preset_slug
-			: ( is_string( $custom_size ) || is_int( $custom_size ) || is_float( $custom_size )
-				? (string) wp_get_typography_font_size_value( array( 'size' => $custom_size ) )
-				: '' );
-
-		$styles  = '' === $font_size
-			? array()
-			: wp_style_engine_get_styles( array( 'typography' => array( 'fontSize' => $font_size ) ), array( 'convert_vars_to_classnames' => true ) );
-		$classes = trim( $base_class . ' wp-block-' . str_replace( '/', '-', $block_name ) . ' ' . (string) ( $styles['classnames'] ?? '' ) );
-		$css     = (string) ( $styles['css'] ?? '' );
-
-		return 'class="' . esc_attr( $classes ) . '"' . ( '' !== $css ? ' style="' . esc_attr( $css ) . '"' : '' );
 	}
 
 	/** @param array<string, mixed> $block Parsed block. */

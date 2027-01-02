@@ -9,11 +9,13 @@ declare( strict_types=1 );
 
 use PressWOW\Forms\Admin\Settings_Page;
 use PressWOW\Forms\Options\Settings_Repository;
+use PressWOW\Forms\PostTypes\Submission_Post_Type;
 use PressWOW\Forms\Services\Actions\Action_Context;
 use PressWOW\Forms\Services\Actions\Action_Resolver;
 use PressWOW\Forms\Services\Actions\Action_Runner;
 use PressWOW\Forms\Services\Actions\Action_Type_Registry;
 use PressWOW\Forms\Services\Actions\MailerLite_Action;
+use PressWOW\Forms\Services\Submission_Summary;
 use PressWOW\Forms\Services\Formulas\Formula_Source_Validator;
 
 final class MailerLiteActionIntegrationTest extends Integration_Test_Case {
@@ -155,6 +157,44 @@ final class MailerLiteActionIntegrationTest extends Integration_Test_Case {
 		$this->assertSame( 'mailerlite_http_error', $err->code );
 		$this->assertSame( 'Invalid subscriber', $err->message );
 		$this->assertSame( 422, $err->meta['responseStatus'] );
+
+		// Submissions Results summary includes the HTTP status for both succeeded and failed MailerLite runs.
+		$this->intercept( 201, '{"data":{"id":"sub-1"}}' );
+		$ok      = $action->run( array( 'emailField' => 'email', 'groupId' => '' ), $this->context() );
+		$summary = Submission_Summary::build(
+			array( 'email' => 'ada@example.org' ),
+			array( 'email' => 'Email' ),
+			null,
+			array(
+				array(
+					'type'    => 'mailerlite',
+					'label'   => 'MailerLite Subscribe',
+					'status'  => 'success',
+					'success' => true,
+					'meta'    => $ok->meta,
+				),
+				array(
+					'type'    => 'mailerlite',
+					'label'   => 'MailerLite Subscribe',
+					'status'  => 'failed',
+					'success' => false,
+					'message' => $err->message,
+					'meta'    => $err->meta,
+				),
+			)
+		);
+		$post_id = (int) self::factory()->post->create(
+			array(
+				'post_type'    => Submission_Post_Type::POST_TYPE,
+				'post_status'  => 'publish',
+				'post_content' => $summary,
+			)
+		);
+		ob_start();
+		Submission_Post_Type::render_results_column( 'pwforms_results', $post_id );
+		$column_html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'Succeeded; Status: 201', $column_html );
+		$this->assertStringContainsString( 'Failed; Status: 422; Invalid subscriber', $column_html );
 	}
 
 	private function context(): Action_Context {

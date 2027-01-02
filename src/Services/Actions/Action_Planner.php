@@ -181,9 +181,9 @@ final class Action_Planner {
 		};
 
 		/** @param array<int, string> $refs */
-		$check_refs = static function ( array $refs, string $id, string $type, string $key, bool $critical, bool $allow_sensitive ) use ( $scope, $push ): void {
+		$check_refs = static function ( array $refs, string $id, string $type, string $key, bool $critical, bool $allow_sensitive, bool $allow_reserved = true ) use ( $scope, $push ): void {
 			foreach ( array_unique( $refs ) as $ref ) {
-				[ $kind ] = self::resolve_identifier( (string) $ref, $scope, $allow_sensitive );
+				[ $kind ] = self::resolve_identifier( (string) $ref, $scope, $allow_sensitive, $allow_reserved );
 				if ( 'missing' === $kind || 'ambiguous' === $kind ) {
 					$push( 'ambiguous' === $kind ? 'action_field_reference_ambiguous' : 'action_field_reference_missing', $id, $type, $key, (string) $ref, $critical );
 				}
@@ -211,7 +211,7 @@ final class Action_Planner {
 					if ( null !== $insp['error'] ) {
 						$push( self::dynamic_code( $insp['error'] ), $id, $type, 'requirement', '', $critical );
 					} else {
-						$check_refs( $insp['dependencies'], $id, $type, 'requirement', $critical, false );
+						$check_refs( $insp['dependencies'], $id, $type, 'requirement', $critical, false, false );
 					}
 				}
 			}
@@ -440,13 +440,14 @@ final class Action_Planner {
 			$type             = (string) ( $action['type'] ?? '' );
 			$definition       = is_array( $definitions[ $type ] ?? null ) ? $definitions[ $type ] : null;
 			$settings         = $outputs['effective'][ $position ] ?? ( is_array( $action['settings'] ?? null ) ? $action['settings'] : array() );
+			$requirement_deps = array();
 			$deps             = array();
 			$sensitive_deps   = array();
 			$inspection_error = null;
 			$requirement      = (string) ( $action['requirement'] ?? '' );
 			if ( str_starts_with( $requirement, '=' ) ) {
 				$insp             = $this->formula_engine->inspect( substr( $requirement, 1 ) );
-				$deps             = $insp['dependencies'];
+				$requirement_deps = $insp['dependencies'];
 				$inspection_error = $insp['error'];
 			}
 
@@ -488,9 +489,9 @@ final class Action_Planner {
 				$diagnostics[ $id ] = true;
 			}
 
-			foreach ( array( array( $deps, false ), array( $sensitive_deps, true ) ) as [ $group, $allow_sensitive ] ) {
+			foreach ( array( array( $requirement_deps, false, false ), array( $deps, false, true ), array( $sensitive_deps, true, true ) ) as [ $group, $allow_sensitive, $allow_reserved ] ) {
 				foreach ( array_unique( $group ) as $dependency ) {
-					[ $kind, $owner ] = self::resolve_identifier( (string) $dependency, $scope, $allow_sensitive );
+					[ $kind, $owner ] = self::resolve_identifier( (string) $dependency, $scope, $allow_sensitive, $allow_reserved );
 					if ( 'output' === $kind && null !== $owner ) {
 						$edges[] = array( $owner, $id );
 					} elseif ( 'missing' === $kind || 'ambiguous' === $kind ) {
@@ -536,12 +537,6 @@ final class Action_Planner {
 		$validation = $this->source_validator->validate_template( $source );
 		if ( ! $validation->success ) {
 			$out['error'] = $validation->error;
-			return $out;
-		}
-		if ( str_starts_with( $source, '=' ) ) {
-			$insp                = $this->formula_engine->inspect( substr( $source, 1 ) );
-			$out['formula_deps'] = $insp['dependencies'];
-			$out['error']        = $insp['error'];
 			return $out;
 		}
 		if ( ! str_contains( $source, '(=' ) && ! str_contains( $source, '%' ) ) {
@@ -739,12 +734,12 @@ final class Action_Planner {
 	 * @param array{ordinary_keys: array<string, true>, sensitive_keys: array<string, true>, reserved_keys: array<string, true>, ordinary_label_counts: array<string, int>, sensitive_label_counts: array<string, int>, output_owners: array<string, array<string, true>>} $scope Pre-folded scope.
 	 * @return array{0: string, 1: string|null}
 	 */
-	private static function resolve_identifier( string $identifier, array $scope, bool $allow_sensitive ): array {
+	private static function resolve_identifier( string $identifier, array $scope, bool $allow_sensitive, bool $allow_reserved = true ): array {
 		$folded = Formula_Variables::fold_identifier( $identifier );
 		if ( isset( $scope['ordinary_keys'][ $folded ] ) || ( $allow_sensitive && isset( $scope['sensitive_keys'][ $folded ] ) ) ) {
 			return array( 'field', null );
 		}
-		if ( isset( $scope['reserved_keys'][ $folded ] ) ) {
+		if ( $allow_reserved && isset( $scope['reserved_keys'][ $folded ] ) ) {
 			return array( 'reserved', null );
 		}
 		$label_count = ( $scope['ordinary_label_counts'][ $folded ] ?? 0 ) + ( $allow_sensitive ? ( $scope['sensitive_label_counts'][ $folded ] ?? 0 ) : 0 );

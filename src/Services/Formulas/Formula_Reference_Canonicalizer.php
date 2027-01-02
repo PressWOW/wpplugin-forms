@@ -68,7 +68,7 @@ final class Formula_Reference_Canonicalizer {
 					}
 				}
 				list( $prev_res, $prop_res ) = $resolvers[ $rkey ];
-				if ( str_starts_with( $source, '=' ) ) {
+				if ( 'action_setting' !== ( $context['consumer'] ?? null ) && str_starts_with( $source, '=' ) ) {
 					return '=' . $this->rewrite_segment( substr( $source, 1 ), true, $prev_res, $prop_res, $context );
 				}
 				if ( ! str_contains( $source, '(=' ) ) {

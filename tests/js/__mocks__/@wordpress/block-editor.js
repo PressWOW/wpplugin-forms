@@ -107,6 +107,75 @@ const useInnerBlocksProps = Object.assign(
 	}
 );
 
+const __experimentalUseColorProps = ( {
+	textColor,
+	backgroundColor,
+	gradient,
+	style: { color = {} } = {},
+} = {} ) => {
+	const classes = [];
+	const style = {};
+	const apply = ( preset, custom, base, suffix, prop ) => {
+		if ( preset ) {
+			classes.push( base, `has-${ preset }-${ suffix }` );
+		} else if ( custom ) {
+			classes.push( base );
+			style[ prop ] = custom;
+		}
+	};
+	apply( textColor, color.text, 'has-text-color', 'color', 'color' );
+	apply(
+		backgroundColor,
+		color.background,
+		'has-background',
+		'background-color',
+		'backgroundColor'
+	);
+	apply(
+		gradient,
+		color.gradient,
+		'has-background',
+		'gradient-background',
+		'background'
+	);
+	return { className: classes.join( ' ' ) || undefined, style };
+};
+
+const __experimentalUseBorderProps = ( {
+	borderColor,
+	style: { border = {} } = {},
+} = {} ) => ( {
+	className: borderColor
+		? `has-border-color has-${ borderColor }-border-color`
+		: undefined,
+	style: {
+		...( ! borderColor && border.color
+			? { borderColor: border.color }
+			: {} ),
+		...( border.width !== undefined ? { borderWidth: border.width } : {} ),
+		...( border.style !== undefined ? { borderStyle: border.style } : {} ),
+		...( border.radius !== undefined
+			? { borderRadius: border.radius }
+			: {} ),
+	},
+} );
+
+const __experimentalGetSpacingClassesAndStyles = ( {
+	style: { spacing: { padding } = {} } = {},
+} = {} ) => ( {
+	style:
+		typeof padding === 'string'
+			? { padding }
+			: Object.fromEntries(
+					[ 'top', 'right', 'bottom', 'left' ]
+						.filter( ( s ) => padding?.[ s ] )
+						.map( ( s ) => [
+							`padding${ s[ 0 ].toUpperCase() }${ s.slice( 1 ) }`,
+							padding[ s ],
+						] )
+			  ),
+} );
+
 module.exports = {
 	BlockControls,
 	InspectorControls,
@@ -118,5 +187,8 @@ module.exports = {
 	BlockIcon,
 	useBlockProps,
 	useInnerBlocksProps,
+	__experimentalUseBorderProps,
+	__experimentalUseColorProps,
+	__experimentalGetSpacingClassesAndStyles,
 	store: 'core/block-editor',
 };
