@@ -34,8 +34,13 @@
 	display: none;
 }
 
-.pwforms-page {
+.pwforms-page,
+.pwforms-form-columns {
 	margin-block: 0;
+}
+
+.pwforms-form-columns {
+	min-width: 0;
 }
 
 .pwforms-page + .pwforms-page {
@@ -140,13 +145,9 @@
 	cursor: pointer;
 }
 
-/* Label position — frontend error placement & top/inside overrides ------- */
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field:not(.pwforms-field--single-checkbox), .pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__error {
-	grid-column: 2;
-}
-
-:is(.pwforms-form--label-top, .pwforms-form--label-inside, .pwforms-form-columns--label-top, .pwforms-form-columns--label-inside) .pwforms-field:not(.pwforms-field--single-checkbox) {
-	grid-template-columns: 1fr;
+/* Label position — frontend error placement ------------------------------ */
+.pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__error {
+	grid-column: var(--_pwforms-col-2, 1);
 }
 
 /* Messages — success and error cards ------------------------------------- */
@@ -242,12 +243,5 @@
 
 	.pwforms-field__control {
 		transition-duration: 0.01ms;
-	}
-}
-
-@media (max-width: 781px) {
-
-	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field:not(.pwforms-field--single-checkbox), .pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__error {
-		grid-column: 1;
 	}
 }

@@ -4,7 +4,7 @@
 # docs-goal: Structure single-page and multi-page forms accurately with pwforms/page.
 # docs-scope: Six-section Gutenberg block reference for pwforms/page including root placement, allowed inner blocks, Visibility (Show when), progress indicator markup, and structural limits.
 # docs-out-of-scope: Multi-page workflow tutorial (link to Create a multi-page form).
-# docs-screenshot: ./images/form-page-editor.png | WordPress Admin > Forms > Event registration (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1440px, cropped to the first selected Form Page block showing the block toolbar, Step 1: Attendee details heading, Full name and Email fields, Next step button, and the Block settings sidebar with Heading and Visibility (Show when) panels.
+# docs-screenshot: ./images/form-page-editor.png | WordPress Admin > Forms > Event registration (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1280px, cropped to the first selected Form Page block showing the block toolbar, Step 1: Attendee details heading, Full name and Email fields, Next step button, and the Block settings sidebar with Heading and Visibility (Show when) panels.
 # docs-screenshot: ./images/form-page-frontend.png | Frontend view of the Event registration multi-page form | WordPress 7.2 en_US light theme, cropped to the rendered first page showing the STEP 1 OF 2 progress caption, Step 1: Attendee details heading, Full name and Email fields, and Next step button.
 title: Form Page
 order: 20

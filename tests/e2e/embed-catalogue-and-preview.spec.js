@@ -11,6 +11,7 @@ const {
 	buttonsMarkup,
 	embedMarkup,
 	fieldMarkup,
+	formColumnsMarkup,
 	getCaptures,
 	pageMarkup,
 	seedForm,
@@ -331,7 +332,119 @@ test.describe( 'Embed catalogue, preview, identity, and resource boundaries', ()
 		expect( buttons ).toHaveLength( 2 );
 		const firstBox = await buttons[ 0 ].boundingBox();
 		const secondBox = await buttons[ 1 ].boundingBox();
-		expect( secondBox.x - ( firstBox.x + firstBox.width ) ).toBeGreaterThanOrEqual( 0 );
+		expect( secondBox.x - ( firstBox.x + firstBox.width ) ).toBeGreaterThanOrEqual( 8 );
+	} );
+
+	test( 'embed preview renders Form Columns gap, custom block spacing, column widths, mobile stacking, label override, and button spacing', async ( {
+		admin,
+		editor,
+		page,
+		requestUtils,
+	} ) => {
+		await page.setViewportSize( { width: 1440, height: 1000 } );
+		const form = await seedForm( requestUtils, {
+			title: 'Embed Preview Form Columns',
+			meta: { _pwforms_label_position: 'left' },
+			content: pageMarkup(
+				[
+					formColumnsMarkup(
+						[
+							{ blocks: [ fieldMarkup( 'textfield', { fieldKey: 'first_name', label: 'First name' } ) ] },
+							{ blocks: [ fieldMarkup( 'textfield', { fieldKey: 'last_name', label: 'Last name' } ) ] },
+						],
+						{ pwformsLabelPosition: 'top', className: 'preview-default-cols' }
+					),
+					formColumnsMarkup(
+						[
+							{ attrs: { width: '30%' }, blocks: [ fieldMarkup( 'textfield', { fieldKey: 'city', label: 'City' } ) ] },
+							{ attrs: { width: '70%' }, blocks: [ fieldMarkup( 'textfield', { fieldKey: 'country', label: 'Country' } ) ] },
+						],
+						{
+							pwformsLabelPosition: 'top',
+							isStackedOnMobile: false,
+							className: 'preview-custom-cols',
+							style: { spacing: { blockGap: { left: '44px' } } },
+						}
+					),
+					fieldMarkup( 'textfield', { fieldKey: 'email', label: 'Email', inputType: 'email' } ),
+					fieldMarkup( 'textfield', { fieldKey: 'company', label: 'Company' } ),
+					buttonsMarkup( [
+						{ text: 'Reset', action: 'reset' },
+						{ text: 'Send', action: 'submit' },
+					] ),
+				],
+				{ pageIndex: 0 }
+			),
+		} );
+
+		await insertEmbedHost( { admin, editor, page }, 'Embed Preview Form Columns Host', { formId: form.id } );
+		await closeSettingsSidebar( page );
+		await expect( page.getByRole( 'region', { name: 'Editor settings' } ) ).toBeHidden();
+
+		const previewForm = editor.canvas.locator( '.pwforms-embed-preview .pwforms-form' ).first();
+		await expect( previewForm.locator( 'input[name="first_name"]' ) ).toBeVisible();
+		await expect( previewForm.locator( '.wp-block-buttons > .wp-block-button' ) ).toHaveCount( 2 );
+
+		const metrics = await previewForm.evaluate( ( formEl ) => {
+			const defCols = formEl.querySelectorAll( '.preview-default-cols > .wp-block-column' );
+			const custCols = formEl.querySelectorAll( '.preview-custom-cols > .wp-block-column' );
+			const buttonsWrap = formEl.querySelector( '.wp-block-buttons' );
+			const [ resetBtn, sendBtn ] = buttonsWrap.querySelectorAll( ':scope > .wp-block-button' );
+			const firstField = formEl.querySelector( 'input[name="first_name"]' ).closest( '.pwforms-field' );
+			const firstLabel = firstField.querySelector( '.pwforms-field__label' );
+			const firstControl = firstField.querySelector( '.pwforms-field__control' );
+			const lastControl = formEl.querySelector( 'input[name="last_name"]' );
+			const emailField = formEl.querySelector( 'input[name="email"]' ).closest( '.pwforms-field' );
+			const emailLabel = emailField.querySelector( '.pwforms-field__label' );
+			const emailControl = emailField.querySelector( '.pwforms-field__control' );
+			const companyField = formEl.querySelector( 'input[name="company"]' ).closest( '.pwforms-field' );
+
+			const d0 = defCols[ 0 ].getBoundingClientRect();
+			const d1 = defCols[ 1 ].getBoundingClientRect();
+			const c0 = custCols[ 0 ].getBoundingClientRect();
+			const c1 = custCols[ 1 ].getBoundingClientRect();
+			const eBox = emailField.getBoundingClientRect();
+			const coBox = companyField.getBoundingClientRect();
+			const bBox = buttonsWrap.getBoundingClientRect();
+			const rBox = resetBtn.getBoundingClientRect();
+			const sBox = sendBtn.getBoundingClientRect();
+			return {
+				defaultColGap: d1.left - d0.right,
+				defaultControlGap: lastControl.getBoundingClientRect().left - firstControl.getBoundingClientRect().right,
+				customColGap: c1.left - c0.right,
+				customWidthRatio: c1.width / c0.width,
+				leftBaselineApplied: emailLabel.getBoundingClientRect().right <= emailControl.getBoundingClientRect().left + 2,
+				topOverrideApplied: firstLabel.getBoundingClientRect().bottom <= firstControl.getBoundingClientRect().top + 2,
+				fieldToFieldGap: coBox.top - eBox.bottom,
+				fieldToButtonsGap: bBox.top - coBox.bottom,
+				buttonHorizontalGap: sBox.left - rBox.right,
+			};
+		} );
+
+		expect( metrics.defaultColGap ).toBeGreaterThanOrEqual( 12 );
+		expect( metrics.defaultControlGap ).toBeGreaterThanOrEqual( 12 );
+		expect( Math.abs( metrics.customColGap - 44 ) ).toBeLessThanOrEqual( 2 );
+		expect( metrics.customWidthRatio ).toBeGreaterThan( 1.8 );
+		expect( metrics.leftBaselineApplied ).toBe( true );
+		expect( metrics.topOverrideApplied ).toBe( true );
+		expect( metrics.fieldToFieldGap ).toBeGreaterThanOrEqual( 12 );
+		expect( Math.abs( metrics.fieldToButtonsGap - metrics.fieldToFieldGap ) ).toBeLessThanOrEqual( 2 );
+		expect( metrics.buttonHorizontalGap ).toBeGreaterThanOrEqual( 8 );
+
+		// Below 782px, preview Form Columns stacks by default while isStackedOnMobile=false stays side by side.
+		await page.setViewportSize( { width: 500, height: 1000 } );
+		await expect
+			.poll( () =>
+				previewForm.evaluate( ( formEl ) => {
+					const defCols = formEl.querySelectorAll( '.preview-default-cols > .wp-block-column' );
+					const custCols = formEl.querySelectorAll( '.preview-custom-cols > .wp-block-column' );
+					return {
+						defaultStacked: defCols[ 1 ].getBoundingClientRect().top >= defCols[ 0 ].getBoundingClientRect().bottom,
+						customSideBySide: custCols[ 1 ].getBoundingClientRect().left >= custCols[ 0 ].getBoundingClientRect().right + 40,
+					};
+				} )
+			)
+			.toEqual( { defaultStacked: true, customSideBySide: true } );
 	} );
 
 	test( 'frontend renders the full multi-page form without preview markers', async ( { page, requestUtils } ) => {

@@ -64,6 +64,27 @@ const pageMarkup = ( innerBlocks, attrs = {} ) => {
 	return `<!-- wp:pwforms/page${ serializeAttrs( attrs ) } -->${ body }<!-- /wp:pwforms/page -->`;
 };
 
+const formColumnsMarkup = ( columns, attrs = {} ) => {
+	const mergedAttrs = {
+		pwformsRole: 'form-columns',
+		pwformsLabelPosition: 'inherit',
+		...attrs,
+		className: [ 'pwforms-form-columns', attrs.className ].filter( Boolean ).join( ' ' ),
+	};
+	const outerClasses = [ 'wp-block-columns', mergedAttrs.isStackedOnMobile === false && 'is-not-stacked-on-mobile', mergedAttrs.className ]
+		.filter( Boolean )
+		.join( ' ' );
+	const inner = columns
+		.map( ( { attrs: colAttrs = {}, blocks = '' } ) => {
+			const content = Array.isArray( blocks ) ? blocks.join( '' ) : blocks;
+			const classes = [ 'wp-block-column', colAttrs.className ].filter( Boolean ).join( ' ' );
+			const style = colAttrs.width ? ` style="flex-basis:${ colAttrs.width }"` : '';
+			return `<!-- wp:column${ serializeAttrs( colAttrs ) } --><div class="${ classes }"${ style }>${ content }</div><!-- /wp:column -->`;
+		} )
+		.join( '' );
+	return `<!-- wp:columns${ serializeAttrs( mergedAttrs ) } --><div class="${ outerClasses }">${ inner }</div><!-- /wp:columns -->`;
+};
+
 const embedMarkup = ( formId, attrs = {} ) =>
 	`<!-- wp:pwforms/form ${ JSON.stringify( { formId, ...attrs } ) } /-->`;
 
@@ -209,6 +230,7 @@ module.exports = {
 	emailActionSucceeded,
 	embedMarkup,
 	fieldMarkup,
+	formColumnsMarkup,
 	getCaptures,
 	getSubmissions,
 	getUsers,

@@ -355,6 +355,179 @@ final class FormRendererIntegrationTest extends Integration_Test_Case {
 		$this->assertSame( 2, substr_count( $overridden, 'pwforms-field__label--screen-reader' ) );
 	}
 
+	public function test_form_columns_preserves_core_layout_supports_nesting_conditions_and_preview_styles(): void {
+		$theme_filter = static fn( \WP_Theme_JSON_Data $theme_json ): \WP_Theme_JSON_Data => $theme_json->update_with(
+			array(
+				'version'  => 3,
+				'settings' => array(
+					'spacing' => array(
+						'blockGap'     => true,
+						'spacingSizes' => array(
+							array(
+								'slug' => '60',
+								'size' => '3rem',
+								'name' => 'Large',
+							),
+						),
+					),
+				),
+			)
+		);
+		add_filter( 'wp_theme_json_data_theme', $theme_filter );
+		wp_clean_theme_json_cache();
+
+		try {
+			$form_id = $this->create_form(
+				'<!-- wp:pwforms/page {"pageIndex":0} -->'
+				. '<!-- wp:columns {"pwformsRole":"form-columns","pwformsLabelPosition":"top","isStackedOnMobile":false,"className":"pwforms-form-columns custom-cols","visibilityCondition":"=true","style":{"spacing":{"blockGap":{"left":"48px"}}}} -->'
+				. '<div class="wp-block-columns is-not-stacked-on-mobile pwforms-form-columns custom-cols">'
+				. '<!-- wp:column {"width":"33.33%"} --><div class="wp-block-column" style="flex-basis:33.33%">'
+				. '<!-- wp:pwforms/textfield {"fieldKey":"first_name","label":"First name"} /-->'
+				. '</div><!-- /wp:column -->'
+				. '<!-- wp:column {"width":"66.66%"} --><div class="wp-block-column" style="flex-basis:66.66%">'
+				. '<!-- wp:pwforms/textfield {"fieldKey":"last_name","label":"Last name"} /-->'
+				. '</div><!-- /wp:column -->'
+				. '</div><!-- /wp:columns -->'
+				. '<!-- wp:columns {"pwformsRole":"form-columns","pwformsLabelPosition":"inherit","className":"pwforms-form-columns inherit-cols"} -->'
+				. '<div class="wp-block-columns pwforms-form-columns inherit-cols"><!-- wp:column --><div class="wp-block-column">'
+				. '<!-- wp:pwforms/textfield {"fieldKey":"inherit_field","label":"Inherit field"} /-->'
+				. '</div><!-- /wp:column --></div><!-- /wp:columns -->'
+				. '<!-- wp:group --><div class="wp-block-group">'
+				. '<!-- wp:columns {"pwformsRole":"form-columns","pwformsLabelPosition":"inside","className":"pwforms-form-columns nested-cols","style":{"spacing":{"blockGap":"var:preset|spacing|60"}}} -->'
+				. '<div class="wp-block-columns pwforms-form-columns nested-cols"><!-- wp:column --><div class="wp-block-column">'
+				. '<!-- wp:pwforms/textfield {"fieldKey":"nested_field","label":"Nested field","placeholder":"Nested"} /-->'
+				. '</div><!-- /wp:column --></div><!-- /wp:columns -->'
+				. '</div><!-- /wp:group -->'
+				. '<!-- wp:columns {"pwformsRole":"form-columns","pwformsLabelPosition":"top","isStackedOnMobile":false,"className":"fallback-cols"} -->'
+				. '<!-- wp:column {"width":"40%"} --><!-- wp:pwforms/textfield {"fieldKey":"fallback_col","label":"Fallback col"} /--><!-- /wp:column -->'
+				. '<!-- /wp:columns -->'
+				. '<!-- wp:pwforms/buttons {"style":{"spacing":{"blockGap":"24px"}}} -->'
+				. '<!-- wp:pwforms/button {"text":"Reset","action":"reset"} /-->'
+				. '<!-- wp:pwforms/button {"text":"Submit","action":"submit"} /-->'
+				. '<!-- /wp:pwforms/buttons -->'
+				. '<!-- /wp:pwforms/page -->',
+				array( Meta_Keys::LABEL_POSITION => 'left' )
+			);
+
+			$renderer = new Form_Renderer( new Form_Schema_Parser() );
+
+			$nested_plugin_renders = 0;
+			$count_plugin_renders  = static function ( string $block_content, array $block ) use ( &$nested_plugin_renders ): string {
+				if ( str_starts_with( (string) ( $block['blockName'] ?? '' ), 'pwforms/' ) ) {
+					++$nested_plugin_renders;
+				}
+				return $block_content;
+			};
+			add_filter( 'render_block', $count_plugin_renders, 1, 2 );
+			try {
+				$html = $renderer->render( $form_id );
+			} finally {
+				remove_filter( 'render_block', $count_plugin_renders, 1 );
+			}
+			$this->assertSame( 0, $nested_plugin_renders );
+			$this->assertStringNotContainsString( 'data-pwforms-preview-styles', $html );
+
+			// Subsequent unrelated Core Columns rendering outside the form stays untouched (no leaked render hooks).
+			$unrelated = do_blocks(
+				'<!-- wp:columns {"className":"outside-cols"} --><div class="wp-block-columns outside-cols">'
+				. '<!-- wp:column --><div class="wp-block-column"><p>Plain</p></div><!-- /wp:column -->'
+				. '</div><!-- /wp:columns -->'
+			);
+			$this->assertStringNotContainsString( 'pwforms-form-columns', $unrelated );
+			$this->assertStringNotContainsString( 'pwforms-condition', $unrelated );
+
+			// Primary Form Columns keeps Core layout classes, custom gap container class, mobile stacking flag, custom class, condition, and label override.
+			$cols_tag = new WP_HTML_Tag_Processor( $html );
+			$this->assertTrue( $cols_tag->next_tag( array( 'class_name' => 'custom-cols' ) ) );
+			$this->assertTrue( $cols_tag->has_class( 'wp-block-columns' ) );
+			$this->assertTrue( $cols_tag->has_class( 'is-layout-flex' ) );
+			$this->assertTrue( $cols_tag->has_class( 'wp-block-columns-is-layout-flex' ) );
+			$this->assertTrue( $cols_tag->has_class( 'is-not-stacked-on-mobile' ) );
+			$this->assertTrue( $cols_tag->has_class( 'pwforms-form-columns' ) );
+			$this->assertTrue( $cols_tag->has_class( 'pwforms-form-columns--label-top' ) );
+			$this->assertTrue( $cols_tag->has_class( 'pwforms-condition' ) );
+			$this->assertNotNull( $cols_tag->get_attribute( 'data-pwforms-condition-id' ) );
+			$this->assertMatchesRegularExpression( '/wp-container-core-columns-is-layout-[a-z0-9]+/', (string) $cols_tag->get_attribute( 'class' ) );
+
+			// Inherit Form Columns adopts the form-level 'left' label position.
+			$inherit_tag = new WP_HTML_Tag_Processor( $html );
+			$this->assertTrue( $inherit_tag->next_tag( array( 'class_name' => 'inherit-cols' ) ) );
+			$this->assertTrue( $inherit_tag->has_class( 'is-layout-flex' ) );
+			$this->assertTrue( $inherit_tag->has_class( 'pwforms-form-columns--label-left' ) );
+
+			// Column widths and Core flow layout classes are preserved.
+			$this->assertStringContainsString( 'style="flex-basis:33.33%"', $html );
+			$this->assertStringContainsString( 'style="flex-basis:66.66%"', $html );
+			$this->assertStringContainsString( 'wp-block-column-is-layout-flow', $html );
+
+			// Nested Form Columns inside core/group preserves Core layout, preset blockGap container class, and 'inside' label override.
+			$nested_tag = new WP_HTML_Tag_Processor( $html );
+			$this->assertTrue( $nested_tag->next_tag( array( 'class_name' => 'nested-cols' ) ) );
+			$this->assertTrue( $nested_tag->has_class( 'wp-block-columns' ) );
+			$this->assertTrue( $nested_tag->has_class( 'is-layout-flex' ) );
+			$this->assertTrue( $nested_tag->has_class( 'wp-block-columns-is-layout-flex' ) );
+			$this->assertTrue( $nested_tag->has_class( 'pwforms-form-columns' ) );
+			$this->assertTrue( $nested_tag->has_class( 'pwforms-form-columns--label-inside' ) );
+			$this->assertMatchesRegularExpression( '/wp-container-core-columns-is-layout-[a-z0-9]+/', (string) $nested_tag->get_attribute( 'class' ) );
+			$this->assertStringContainsString( 'placeholder="Nested field"', $html );
+
+			// Hand-authored Form Columns without saved wrapper HTML still renders through Core Columns with flex-basis & mobile flag.
+			$fallback_tag = new WP_HTML_Tag_Processor( $html );
+			$this->assertTrue( $fallback_tag->next_tag( array( 'class_name' => 'fallback-cols' ) ) );
+			$this->assertTrue( $fallback_tag->has_class( 'wp-block-columns' ) );
+			$this->assertTrue( $fallback_tag->has_class( 'is-layout-flex' ) );
+			$this->assertTrue( $fallback_tag->has_class( 'wp-block-columns-is-layout-flex' ) );
+			$this->assertTrue( $fallback_tag->has_class( 'is-not-stacked-on-mobile' ) );
+			$this->assertTrue( $fallback_tag->has_class( 'pwforms-form-columns' ) );
+			$this->assertTrue( $fallback_tag->has_class( 'pwforms-form-columns--label-top' ) );
+			$this->assertStringContainsString( 'style="flex-basis:40%"', $html );
+
+			// Reverse override: 'left' Form Columns inside a 'top'-label form emits pwforms-form-columns--label-left.
+			$top_form_id = $this->create_form(
+				'<!-- wp:columns {"pwformsRole":"form-columns","pwformsLabelPosition":"left","className":"pwforms-form-columns left-override-cols"} -->'
+				. '<div class="wp-block-columns pwforms-form-columns left-override-cols"><!-- wp:column --><div class="wp-block-column">'
+				. '<!-- wp:pwforms/textfield {"fieldKey":"left_col","label":"Left col"} /-->'
+				. '</div><!-- /wp:column --></div><!-- /wp:columns -->',
+				array( Meta_Keys::LABEL_POSITION => 'top' )
+			);
+			$top_form_html = $renderer->render( $top_form_id );
+			$left_tag      = new WP_HTML_Tag_Processor( $top_form_html );
+			$this->assertTrue( $left_tag->next_tag( array( 'class_name' => 'left-override-cols' ) ) );
+			$this->assertTrue( $left_tag->has_class( 'pwforms-form-columns--label-left' ) );
+			$this->assertTrue( $left_tag->has_class( 'is-layout-flex' ) );
+
+			// Embed first-page preview emits scoped block-supports CSS whose selectors match the preview's actual container classes (including repeated renders and spacing presets).
+			foreach ( array( 1, 2 ) as $pass ) {
+				$preview = $renderer->render( $form_id, true, true );
+				$this->assertSame( 1, preg_match( '/<style data-pwforms-preview-styles>(.*?)<\/style>/s', $preview, $style_match ), "Preview pass {$pass} must emit scoped style tag." );
+				$preview_css = $style_match[1];
+
+				$preview_custom = new WP_HTML_Tag_Processor( $preview );
+				$this->assertTrue( $preview_custom->next_tag( array( 'class_name' => 'custom-cols' ) ) );
+				$this->assertSame( 1, preg_match( '/(wp-container-core-columns-is-layout-[a-z0-9]+)/', (string) $preview_custom->get_attribute( 'class' ), $custom_container ) );
+				$this->assertStringContainsString( '.' . $custom_container[1], $preview_css );
+				$this->assertMatchesRegularExpression( '/\.' . preg_quote( $custom_container[1], '/' ) . '[^}]*48px/', $preview_css );
+
+				$preview_nested = new WP_HTML_Tag_Processor( $preview );
+				$this->assertTrue( $preview_nested->next_tag( array( 'class_name' => 'nested-cols' ) ) );
+				$this->assertSame( 1, preg_match( '/(wp-container-core-columns-is-layout-[a-z0-9]+)/', (string) $preview_nested->get_attribute( 'class' ), $nested_container ) );
+				$this->assertMatchesRegularExpression( '/\.' . preg_quote( $nested_container[1], '/' ) . '[^}]*var\(--wp--preset--spacing--60\)/', $preview_css );
+
+				$preview_buttons = new WP_HTML_Tag_Processor( $preview );
+				$this->assertTrue( $preview_buttons->next_tag( array( 'class_name' => 'wp-block-buttons' ) ) );
+				$this->assertSame( 1, preg_match( '/(wp-container-pwforms-buttons-is-layout-[a-z0-9]+)/', (string) $preview_buttons->get_attribute( 'class' ), $buttons_container ) );
+				$this->assertMatchesRegularExpression( '/\.' . preg_quote( $buttons_container[1], '/' ) . '[^}]*24px/', $preview_css );
+			}
+
+			// Plain preview without container-scoped block-support rules emits no empty preview style tag.
+			$plain_form = $this->create_form( '<!-- wp:pwforms/textfield {"fieldKey":"plain","label":"Plain"} /-->' );
+			$this->assertStringNotContainsString( 'data-pwforms-preview-styles', $renderer->render( $plain_form, true, true ) );
+		} finally {
+			remove_filter( 'wp_theme_json_data_theme', $theme_filter );
+			wp_clean_theme_json_cache();
+		}
+	}
+
 	public function test_field_keys_choices_dropdown_sentinels_and_typography(): void {
 		$form_id = $this->create_form(
 			'<!-- wp:pwforms/textfield {"label":"Email","fontSize":"large"} /-->'

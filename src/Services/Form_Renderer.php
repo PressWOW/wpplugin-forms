@@ -116,7 +116,7 @@ final class Form_Renderer {
 		$wrapper_attrs = $is_preview
 			? 'class="' . esc_attr( $classes ) . '"'
 			: Field_Markup::block_wrapper_attributes( 'pwforms/form', $attributes, array( 'class' => $classes ) );
-		return $this->render_form_shell( $form_id, $wrapper_attrs, $html, $prepared['context'], implode( ' ', $extra_attrs ) );
+		return $this->render_form_shell( $form_id, $wrapper_attrs, $html, $prepared['context'], implode( ' ', $extra_attrs ), '', $is_preview );
 	}
 
 	/**
@@ -132,20 +132,45 @@ final class Form_Renderer {
 		return $this->render_compiled_page( $form_id, $page_index, $schema, $blocks, $runtime_values, $this->normalize_label_position( $label_position ) )['html'];
 	}
 
-	/** Decorate a nested block rendered by WordPress inside a Core container. */
-	public function decorate_rendered_block( mixed $html, mixed $block ): string {
-		$html = is_string( $html ) ? $html : '';
-		if ( ! is_array( $block ) ) {
-			return $html;
+	/** Intercept nested plugin blocks and Form Columns inside Core containers before WordPress renders them. */
+	public function pre_render_nested_block( mixed $pre_render, mixed $block, mixed $parent_block = null ): mixed {
+		if ( null !== $pre_render || ! $parent_block instanceof \WP_Block || ! is_array( $block ) ) {
+			return $pre_render;
 		}
 
-		$name    = (string) ( $block['blockName'] ?? '' );
 		$context = $this->active_context;
-		if ( null !== $context && null !== $context->nested_label_position && str_starts_with( $name, 'pwforms/' ) ) {
+		if ( null === $context || null === $context->nested_label_position ) {
+			return $pre_render;
+		}
+
+		$name = (string) ( $block['blockName'] ?? '' );
+		if ( str_starts_with( $name, 'pwforms/' ) ) {
 			return $this->render_plugin_block( $block, $context->nested_label_position, $context );
 		}
 
-		return $this->decorate_condition_root( $html, is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array() );
+		if ( 'core/columns' === $name && $this->is_form_columns_block( is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array() ) ) {
+			return $this->render_form_columns( $block, $context->nested_label_position, $context );
+		}
+
+		return $pre_render;
+	}
+
+	/** Decorate a Core block root rendered by WordPress with condition and Form Columns attributes. */
+	public function decorate_rendered_block( mixed $html, mixed $block ): string {
+		$html = is_string( $html ) ? $html : '';
+		if ( '' === $html || ! is_array( $block ) ) {
+			return $html;
+		}
+
+		$attr    = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$classes = null !== $this->active_context
+			&& null !== $this->active_context->nested_label_position
+			&& 'core/columns' === (string) ( $block['blockName'] ?? '' )
+			&& $this->is_form_columns_block( $attr )
+			? array( 'pwforms-form-columns', 'pwforms-form-columns--label-' . $this->active_context->nested_label_position )
+			: array();
+
+		return $this->decorate_condition_root( $html, $attr, $classes );
 	}
 
 	/** @return array{0: array<int, array<string, mixed>>, 1: array<string, array<string, mixed>>}|null */
@@ -190,7 +215,8 @@ final class Form_Renderer {
 			$page_html,
 			$compiled['context'],
 			'data-pwforms-preview="first-page"',
-			$badge
+			$badge,
+			true
 		);
 	}
 
@@ -200,12 +226,13 @@ final class Form_Renderer {
 		string $content_html,
 		Render_Context $context,
 		string $extra_attrs = '',
-		string $before_content = ''
+		string $before_content = '',
+		bool $is_preview = false
 	): string {
 		return sprintf(
 			'<form %1$s aria-label="%2$s" data-pwforms-form data-form-id="%3$s" data-pwforms-instance="%4$s"%5$s novalidate>'
 			. '<div class="pwforms-form__message" data-pwforms-message data-pwforms-status-message role="status" aria-live="polite"></div>'
-			. '%6$s<div class="pwforms-form__content">%7$s</div>%8$s%9$s%10$s</form>',
+			. '%6$s<div class="pwforms-form__content">%7$s</div>%8$s%9$s%10$s%11$s</form>',
 			$wrapper_attrs,
 			esc_attr( trim( wp_strip_all_tags( get_the_title( $form_id ) ) ) ),
 			esc_attr( (string) $form_id ),
@@ -215,8 +242,26 @@ final class Form_Renderer {
 			$content_html,
 			$this->render_json_script( 'data-pwforms-schema', array_values( $context->fields ) ),
 			$this->render_formula_context(),
-			$this->render_json_script( 'data-pwforms-visibility-schema', $context->visibility_descriptors )
+			$this->render_json_script( 'data-pwforms-visibility-schema', $context->visibility_descriptors ),
+			$is_preview ? $this->render_preview_block_support_styles( $content_html ) : ''
 		);
+	}
+
+	private function render_preview_block_support_styles( string $content_html ): string {
+		$store = '' !== $content_html && class_exists( \WP_Style_Engine::class ) ? \WP_Style_Engine::get_store( 'block-supports' ) : null;
+		if ( null === $store ) {
+			return '';
+		}
+
+		$rules = array_values(
+			array_filter(
+				$store->get_all_rules(),
+				static fn( \WP_Style_Engine_CSS_Rule $rule ): bool => 1 === preg_match( '/\.([a-zA-Z0-9_-]+)/', $rule->get_selector(), $matches ) && str_contains( $content_html, $matches[1] )
+			)
+		);
+		$css   = array() !== $rules ? \WP_Style_Engine::compile_stylesheet_from_css_rules( $rules, array( 'prettify' => false ) ) : '';
+
+		return '' !== $css ? '<style data-pwforms-preview-styles>' . str_ireplace( '</style', '<\/style', $css ) . '</style>' : '';
 	}
 
 	/**
@@ -605,6 +650,7 @@ final class Form_Renderer {
 		$previous             = $this->active_context;
 		$this->active_context = $context->with_nested_label_position( $label_position );
 		if ( null === $previous ) {
+			add_filter( 'pre_render_block', array( $this, 'pre_render_nested_block' ), 10, 3 );
 			add_filter( 'render_block', array( $this, 'decorate_rendered_block' ), 10, 2 );
 		}
 
@@ -613,15 +659,19 @@ final class Form_Renderer {
 		} finally {
 			$this->active_context = $previous;
 			if ( null === $previous ) {
+				remove_filter( 'pre_render_block', array( $this, 'pre_render_nested_block' ), 10 );
 				remove_filter( 'render_block', array( $this, 'decorate_rendered_block' ), 10 );
 			}
 		}
 	}
 
-	/** @param array<string, mixed> $attr Parsed block attributes. */
-	private function decorate_condition_root( string $html, array $attr ): string {
+	/**
+	 * @param array<string, mixed> $attr          Parsed block attributes.
+	 * @param array<int, string>   $extra_classes Additional classes to add to the root element.
+	 */
+	private function decorate_condition_root( string $html, array $attr, array $extra_classes = array() ): string {
 		$id = is_string( $attr['pwformsConditionId'] ?? null ) ? $attr['pwformsConditionId'] : '';
-		if ( '' === $id || '' === $html ) {
+		if ( ( '' === $id && array() === $extra_classes ) || '' === $html ) {
 			return $html;
 		}
 
@@ -630,46 +680,54 @@ final class Form_Renderer {
 			return $html;
 		}
 
-		$processor->set_attribute( 'data-pwforms-condition-id', $id );
-		$processor->add_class( 'pwforms-condition' );
+		if ( '' !== $id ) {
+			$processor->set_attribute( 'data-pwforms-condition-id', $id );
+			$processor->add_class( 'pwforms-condition' );
+		}
+		foreach ( $extra_classes as $class ) {
+			$processor->add_class( $class );
+		}
+
 		return $processor->get_updated_html();
 	}
 
 	/** @param array<string, mixed> $block Parsed block. */
 	private function render_form_columns( array $block, string $label_position, Render_Context $context ): string {
-		$attr          = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-		$override      = $this->form_columns_label_position( $attr );
-		$next_position = 'inherit' === $override ? $label_position : $override;
-		$classes       = array( 'wp-block-columns', 'pwforms-form-columns', 'pwforms-form-columns--label-' . $next_position );
-		if ( ! empty( $attr['className'] ) ) {
-			$classes[] = Field_Markup::sanitize_class_list( (string) $attr['className'] );
+		$override = $this->form_columns_label_position( is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array() );
+		return $this->render_core_block( $this->ensure_columns_wrapper_markup( $block ), 'inherit' === $override ? $label_position : $override, $context );
+	}
+
+	/**
+	 * Ensure hand-authored columns blocks without saved wrapper HTML still render through Core Columns.
+	 *
+	 * @param array<string, mixed> $block Parsed `core/columns` or `core/column` block.
+	 * @return array<string, mixed>
+	 */
+	private function ensure_columns_wrapper_markup( array $block ): array {
+		$is_column = 'core/column' === (string) ( $block['blockName'] ?? '' );
+		$inner     = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
+		if ( ! str_contains( (string) ( $block['innerHTML'] ?? '' ), '<' ) ) {
+			$attr                  = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+			$classes               = array(
+				$is_column ? 'wp-block-column' : 'wp-block-columns',
+				! $is_column && false === ( $attr['isStackedOnMobile'] ?? null ) ? 'is-not-stacked-on-mobile' : '',
+				is_string( $attr['className'] ?? null ) ? Field_Markup::sanitize_class_list( $attr['className'] ) : '',
+			);
+			$style                 = $is_column && is_string( $attr['width'] ?? null ) && '' !== $attr['width'] ? ' style="flex-basis:' . esc_attr( $attr['width'] ) . '"' : '';
+			$open                  = '<div class="' . esc_attr( implode( ' ', array_filter( $classes ) ) ) . '"' . $style . '>';
+			$block['innerHTML']    = $open . '</div>';
+			$block['innerContent'] = array( $open, ...array_fill( 0, count( $inner ), null ), '</div>' );
 		}
 
-		$html = '';
-		foreach ( is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array() as $inner_block ) {
-			if ( ! is_array( $inner_block ) ) {
-				continue;
-			}
-			if ( 'core/column' === (string) ( $inner_block['blockName'] ?? '' ) ) {
-				$col_attr    = is_array( $inner_block['attrs'] ?? null ) ? $inner_block['attrs'] : array();
-				$col_classes = array( 'wp-block-column' );
-				if ( ! empty( $col_attr['className'] ) ) {
-					$col_classes[] = Field_Markup::sanitize_class_list( (string) $col_attr['className'] );
+		if ( ! $is_column ) {
+			foreach ( $inner as $index => $inner_block ) {
+				if ( is_array( $inner_block ) && 'core/column' === (string) ( $inner_block['blockName'] ?? '' ) ) {
+					$block['innerBlocks'][ $index ] = $this->ensure_columns_wrapper_markup( $inner_block );
 				}
-				$col_inner = is_array( $inner_block['innerBlocks'] ?? null ) ? $inner_block['innerBlocks'] : array();
-				$html     .= $this->decorate_condition_root(
-					sprintf( '<div class="%1$s">%2$s</div>', esc_attr( trim( implode( ' ', array_filter( $col_classes ) ) ) ), $this->render_blocks( $col_inner, $next_position, $context ) ),
-					$col_attr
-				);
-			} else {
-				$html .= $this->render_blocks( array( $inner_block ), $next_position, $context );
 			}
 		}
 
-		return $this->decorate_condition_root(
-			sprintf( '<div class="%1$s">%2$s</div>', esc_attr( trim( implode( ' ', array_filter( $classes ) ) ) ), $html ),
-			$attr
-		);
+		return $block;
 	}
 
 	private function normalize_label_position( string $position, bool $allow_inherit = false ): string {

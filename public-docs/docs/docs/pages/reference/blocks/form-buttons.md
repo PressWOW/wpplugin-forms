@@ -4,7 +4,7 @@
 # docs-goal: Group and align form action buttons inside a Form Page accurately.
 # docs-scope: Six-section Gutenberg block reference for pwforms/buttons including flex layout, blockGap, margin, anchor supports, pwforms/button-only child rule, markup, and limits.
 # docs-out-of-scope: Individual button actions and visual styling (link to Form Button).
-# docs-screenshot: ./images/form-buttons-editor.png | WordPress Admin > Forms > Form blocks showcase (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1440px, cropped to the editor canvas and Block settings sidebar with Form Buttons selected, showing the Buttons panel with Previous, Next, and Submit controls.
+# docs-screenshot: ./images/form-buttons-editor.png | WordPress Admin > Forms > Form blocks showcase (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1280px, cropped to the editor canvas and Block settings sidebar with Form Buttons selected, showing the Submit and Reset buttons on the canvas and the Buttons panel with Previous, Next, and Submit controls.
 # docs-screenshot: ./images/form-buttons-frontend.png | Frontend view of the Form blocks showcase form | WordPress 7.2 en_US light theme, cropped to the rendered Form Buttons container displaying Submit and Reset buttons side by side.
 title: Form Buttons
 order: 90
@@ -22,7 +22,7 @@ You can insert `pwforms/buttons` only inside a **Form Page** in the **Forms** ed
 
 The following Gutenberg editor view shows a **Form Buttons** block selected inside the **Form blocks showcase** form. The **Block** settings sidebar displays the **Buttons** panel with checkboxes and label fields for **Previous**, **Next**, and **Submit** actions.
 
-![Gutenberg editor on the Form blocks showcase form with Form Buttons selected, showing form fields on the canvas and the Block settings sidebar open to the Buttons panel with Previous button and Next button unchecked, their label fields disabled, and Submit button checked.](./images/form-buttons-editor.png)
+![Gutenberg editor on the Form blocks showcase form with Form Buttons selected, showing form fields and the Submit and Reset buttons on the canvas and the Block settings sidebar open to the Buttons panel with Previous button and Next button unchecked, their label fields disabled, and Submit button checked.](./images/form-buttons-editor.png)
 
 On the frontend, **Form Buttons** renders its child **Submit** and **Reset** buttons side by side inside a standard WordPress Core buttons container styled by the active theme.
 

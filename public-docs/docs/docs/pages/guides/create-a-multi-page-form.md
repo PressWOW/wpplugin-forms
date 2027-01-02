@@ -4,7 +4,7 @@
 # docs-goal: Build and verify a multi-page form using Form Page and Form Button blocks, show or hide pages conditionally, and understand draft retention.
 # docs-scope: Adding root-level Form Page blocks, document structure rules when pages exist, Next/Previous/Reset/Submit buttons, Visibility rules on pages, progress indicator, editing earlier pages, and 7-day draft retention.
 # docs-out-of-scope: Complete formula function catalog, REST /responses payload details, or full block attribute tables.
-# docs-screenshot: ./images/multi-page-editor.png - WordPress 7.2, English UI, light theme, 1440px width; Event registration form in Gutenberg showing two top-level Form Page blocks ("Step 1: Attendee details" with Full name, Email, and Next step button; "Step 2: Session preferences" below) and the Form Page Block settings sidebar with Heading and expanded Visibility (Show when) panels.
+# docs-screenshot: ./images/multi-page-editor.png - WordPress 7.2, English UI, light theme, 1280px width; Event registration form in Gutenberg showing two top-level Form Page blocks ("Step 1: Attendee details" with Full name, Email, and Next step button; "Step 2: Session preferences" below) and the Form Page Block settings sidebar with Heading and expanded Visibility (Show when) panels.
 title: Create a multi-page form
 order: 30
 seo:

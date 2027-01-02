@@ -101,8 +101,14 @@ const useBlockProps = Object.assign(
 );
 
 const useInnerBlocksProps = Object.assign(
-	( props = {} ) => ( { ...props } ),
+	( props = {}, options = {} ) => {
+		useInnerBlocksProps.__lastProps = props;
+		useInnerBlocksProps.__lastOptions = options;
+		return { ...props, 'data-inner-blocks': 'true' };
+	},
 	{
+		__lastProps: null,
+		__lastOptions: null,
 		save: ( props = {} ) => ( { ...props } ),
 	}
 );

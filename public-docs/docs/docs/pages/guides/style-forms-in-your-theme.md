@@ -4,7 +4,7 @@
 # docs-goal: Configure label positions and Form Columns, style Form Button blocks with Gutenberg controls, and override --pwforms-* CSS custom properties cleanly.
 # docs-scope: Left, Top, and In field label positions (including responsive stacking below 782px), Form Columns label overrides, Form Button Fill/Outline and color/padding/border controls, overriding --pwforms-* tokens, and automatic RTL stylesheet support.
 # docs-out-of-scope: Complete 40-token table and stable CSS class reference (link to Constants, identifiers, and CSS tokens).
-# docs-screenshot: ./images/form-columns-styling.png — WordPress 7.2, English UI, light theme, 1280px width; Gutenberg form editor on a sample "Contact inquiry" form with a two-column Form Columns block (First name and Last name) selected and the Block settings sidebar Styles tab open.
+# docs-screenshot: ./images/form-columns-styling.png — WordPress 7.2, English UI, light theme, 1280px width; Gutenberg form editor on a sample "Contact inquiry" form with a two-column Form Columns block (First name and Last name) selected and the Block settings sidebar Styles tab open showing Block spacing and expanded Form styles (Label position).
 # docs-screenshot: ./images/form-styled-frontend.png — WordPress 7.2, English UI, light theme, 1280px width; Frontend rendered "Contact inquiry" form under a "Send us a message" heading showing two-column First name and Last name fields, Work email, Topic dropdown, Message textarea, and a styled Send inquiry submit button.
 title: Style forms in your theme
 order: 80

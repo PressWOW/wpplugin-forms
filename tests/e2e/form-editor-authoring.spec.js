@@ -809,4 +809,83 @@ test.describe( 'PressWOW Forms editor authoring', () => {
 		await page.keyboard.press( 'Enter' );
 		await expect( firstPage ).toBeVisible();
 	} );
+
+	test( 'form editor preserves vertical gap before Form Buttons, horizontal gap in Form Columns, and horizontal gap between Form Buttons', async ( {
+		admin,
+		editor,
+		page,
+	} ) => {
+		await page.setViewportSize( { width: 1440, height: 1000 } );
+		await newForm( admin, page, 'Editor Spacing Regression' );
+		await resetBlocks( page, [
+			[ 'pwforms/page', { pageIndex: 0 }, [
+				[ 'core/columns', { pwformsRole: 'form-columns', pwformsLabelPosition: 'top', className: 'pwforms-form-columns' }, [
+					[ 'core/column', {}, [ [ 'pwforms/textfield', { fieldKey: 'first_name', label: 'First name' } ] ] ],
+					[ 'core/column', {}, [ [ 'pwforms/textfield', { fieldKey: 'last_name', label: 'Last name' } ] ] ],
+				] ],
+				[ 'pwforms/textfield', { fieldKey: 'full_name', label: 'Full name' } ],
+				[ 'pwforms/textfield', { fieldKey: 'email', label: 'Email', inputType: 'email' } ],
+				[ 'pwforms/buttons', {}, [
+					[ 'pwforms/button', { text: 'Reset', action: 'reset' } ],
+					[ 'pwforms/button', { text: 'Next step', action: 'next' } ],
+				] ],
+			] ],
+		] );
+
+		const pageEditor = editor.canvas.locator( '.pwforms-page-editor' ).first();
+		await expect( pageEditor.locator( '.pwforms-buttons-editor .wp-block-button' ) ).toHaveCount( 2 );
+		await expect( pageEditor.locator( '.pwforms-form-columns > .wp-block-column' ) ).toHaveCount( 2 );
+		await expect( pageEditor.locator( '.pwforms-form-columns .pwforms-field__control' ) ).toHaveCount( 2 );
+		await expect( pageEditor.locator( '.pwforms-field-editor' ) ).toHaveCount( 4 );
+
+		const metrics = await pageEditor.evaluate( ( root ) => {
+			const standaloneFields = Array.from( root.querySelectorAll( '.pwforms-field-editor' ) ).filter(
+				( el ) => ! el.closest( '.pwforms-form-columns' )
+			);
+			const columnsWrap = root.querySelector( '.pwforms-form-columns' );
+			const buttonsWrap = root.querySelector( '.pwforms-buttons-editor' );
+			const buttons = buttonsWrap.querySelectorAll( '.wp-block-button' );
+			const cols = columnsWrap.querySelectorAll( ':scope > .wp-block-column' );
+			const col0Field = cols[ 0 ].querySelector( '.pwforms-field-editor' );
+			const col1Field = cols[ 1 ].querySelector( '.pwforms-field-editor' );
+
+			const colsBox = columnsWrap.getBoundingClientRect();
+			const f0 = standaloneFields[ 0 ].getBoundingClientRect();
+			const f1 = standaloneFields[ 1 ].getBoundingClientRect();
+			const btnWrapBox = buttonsWrap.getBoundingClientRect();
+			const b0 = buttons[ 0 ].getBoundingClientRect();
+			const b1 = buttons[ 1 ].getBoundingClientRect();
+			const c0 = cols[ 0 ].getBoundingClientRect();
+			const c1 = cols[ 1 ].getBoundingClientRect();
+			const f0Label = standaloneFields[ 0 ].querySelector( '.pwforms-field__label' ).getBoundingClientRect();
+			const f0Control = standaloneFields[ 0 ].querySelector( '.pwforms-field__control' ).getBoundingClientRect();
+			const col0Label = col0Field.querySelector( '.pwforms-field__label' ).getBoundingClientRect();
+			const col0Control = col0Field.querySelector( '.pwforms-field__control' ).getBoundingClientRect();
+			const col1Control = col1Field.querySelector( '.pwforms-field__control' ).getBoundingClientRect();
+
+			return {
+				columnsToFieldGap: f0.top - colsBox.bottom,
+				fieldToFieldGap: f1.top - f0.bottom,
+				fieldToButtonsGap: btnWrapBox.top - f1.bottom,
+				firstButtonTopGap: b0.top - f1.bottom,
+				buttonHorizontalGap: b1.left - b0.right,
+				buttonsSameRow: Math.abs( b0.top - b1.top ) <= 4,
+				columnsHorizontalGap: c1.left - c0.right,
+				columnsControlGap: col1Control.left - col0Control.right,
+				leftBaselineApplied: f0Label.right <= f0Control.left + 2,
+				columnsTopOverride: col0Label.bottom <= col0Control.top + 2,
+			};
+		} );
+
+		expect( metrics.fieldToFieldGap ).toBeGreaterThanOrEqual( 12 );
+		expect( Math.abs( metrics.columnsToFieldGap - metrics.fieldToFieldGap ) ).toBeLessThanOrEqual( 2 );
+		expect( Math.abs( metrics.fieldToButtonsGap - metrics.fieldToFieldGap ) ).toBeLessThanOrEqual( 2 );
+		expect( metrics.firstButtonTopGap ).toBeGreaterThanOrEqual( metrics.fieldToFieldGap - 2 );
+		expect( metrics.buttonsSameRow ).toBe( true );
+		expect( metrics.buttonHorizontalGap ).toBeGreaterThanOrEqual( 8 );
+		expect( metrics.columnsHorizontalGap ).toBeGreaterThanOrEqual( 12 );
+		expect( metrics.columnsControlGap ).toBeGreaterThanOrEqual( 12 );
+		expect( metrics.leftBaselineApplied ).toBe( true );
+		expect( metrics.columnsTopOverride ).toBe( true );
+	} );
 } );

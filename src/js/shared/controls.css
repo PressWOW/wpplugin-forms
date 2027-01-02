@@ -6,6 +6,9 @@
 .pwforms-field {
 	display: grid;
 	gap: var(--pwforms-label-gap);
+}
+
+:where(.pwforms-field) {
 	margin: 0;
 }
 
@@ -61,21 +64,22 @@
 }
 
 :where(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) {
-	background: var(--pwforms-group-bg);
-	border: var(--pwforms-group-border);
+	background: var(--_pwforms-group-bg, var(--pwforms-group-bg));
+	border: var(--_pwforms-group-border, var(--pwforms-group-border));
 	border-radius: var(--pwforms-group-radius);
-	padding: var(--pwforms-group-padding);
+	padding: var(--_pwforms-group-padding, var(--pwforms-group-padding));
 }
 
 :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
 	float: none;
-	margin-bottom: var(--pwforms-label-gap);
+	margin-bottom: var(--_pwforms-legend-mb, var(--pwforms-label-gap));
 	padding: 0;
 	width: 100%;
 }
 
 .pwforms-field__choices {
 	display: grid;
+	grid-column: var(--_pwforms-col-2, 1);
 	row-gap: var(--pwforms-choice-gap);
 }
 
@@ -108,51 +112,48 @@
 	overflow-wrap: normal;
 }
 
-/* Label position — left: two-column grid. */
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) {
+/* Label position — left: two-column grid on desktop via inherited vars. */
+.pwforms-field:not(.pwforms-field--single-checkbox) {
 	align-items: start;
-	grid-template-columns: var(--pwforms-label-col) minmax(0, 1fr);
-	column-gap: var(--pwforms-label-col-gap);
+	grid-template-columns: var(--_pwforms-field-cols, 1fr);
+	column-gap: var(--_pwforms-field-col-gap, 0);
 }
 
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) {
-	border: 0;
-	background: transparent;
-	padding: 0;
+.pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
+	padding-top: var(--_pwforms-label-pad-top, 0);
 }
 
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
-	grid-column: 1;
-	margin-bottom: 0;
+.pwforms-form--label-left,
+.pwforms-form-columns--label-left {
+	--_pwforms-group-bg: transparent;
+	--_pwforms-group-border: 0;
+	--_pwforms-group-padding: 0;
 }
 
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
-	padding-top: calc((var(--pwforms-control-min-height) - 1.35em) / 2);
+.pwforms-form-columns--label-top,
+.pwforms-form-columns--label-inside {
+	--_pwforms-group-bg: initial;
+	--_pwforms-group-border: initial;
+	--_pwforms-group-padding: initial;
 }
 
-:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__choices {
-	grid-column: 2;
-}
+@media (min-width: 782px) {
 
-@media (max-width: 781px) {
-
-	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) {
-		grid-template-columns: 1fr;
-		column-gap: 0;
+	.pwforms-form--label-left,
+	.pwforms-form-columns--label-left {
+		--_pwforms-field-cols: var(--pwforms-label-col) minmax(0, 1fr);
+		--_pwforms-field-col-gap: var(--pwforms-label-col-gap);
+		--_pwforms-label-pad-top: calc((var(--pwforms-control-min-height) - 1.35em) / 2);
+		--_pwforms-legend-mb: 0;
+		--_pwforms-col-2: 2;
 	}
 
-	/* stylelint-disable no-descending-specificity -- Intentional cascade. */
-	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__label {
-		margin-bottom: var(--pwforms-label-gap);
-	}
-	/* stylelint-enable no-descending-specificity */
-
-	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) .pwforms-field:not(.pwforms-field--single-checkbox) > .pwforms-field__label {
-		max-width: none;
-		padding-top: 0;
-	}
-
-	:is(.pwforms-form--label-left, .pwforms-form-columns--label-left) :is(.pwforms-field--multiple-checkboxes, .pwforms-field--radio-buttons) > .pwforms-field__choices {
-		grid-column: 1;
+	.pwforms-form-columns--label-top,
+	.pwforms-form-columns--label-inside {
+		--_pwforms-field-cols: initial;
+		--_pwforms-field-col-gap: initial;
+		--_pwforms-label-pad-top: initial;
+		--_pwforms-legend-mb: initial;
+		--_pwforms-col-2: initial;
 	}
 }

@@ -15,6 +15,7 @@ const {
 const {
 	buttonsMarkup,
 	fieldMarkup,
+	formColumnsMarkup,
 	getSubmissions,
 	pageMarkup,
 	seedForm,
@@ -216,6 +217,138 @@ test.describe( 'Responsive reflow across breakpoints', () => {
 		const submissions = await getSubmissions( requestUtils );
 		expect( submissions ).toHaveLength( 1 );
 		expect( submissions[ 0 ].meta._pwforms_form_id ).toBe( form.id );
+	} );
+
+	test( 'renders Form Columns gap matching Core Columns, custom layout controls, label overrides, field-to-buttons vertical rhythm, and multi-button horizontal gap on frontend', async ( {
+		browser,
+		requestUtils,
+	} ) => {
+		const coreReferenceColumns =
+			'<!-- wp:columns {"className":"core-reference-columns"} --><div class="wp-block-columns core-reference-columns">'
+			+ '<!-- wp:column --><div class="wp-block-column"><!-- wp:paragraph --><p>Ref A</p><!-- /wp:paragraph --></div><!-- /wp:column -->'
+			+ '<!-- wp:column --><div class="wp-block-column"><!-- wp:paragraph --><p>Ref B</p><!-- /wp:paragraph --></div><!-- /wp:column -->'
+			+ '</div><!-- /wp:columns -->';
+
+		const { landing } = await seedFormAndPage( requestUtils, {
+			title: 'Form Columns And Button Spacing Frontend',
+			meta: { _pwforms_label_position: 'left' },
+			content: pageMarkup(
+				[
+					coreReferenceColumns,
+					formColumnsMarkup(
+						[
+							{ blocks: [ fieldMarkup( 'textfield', { fieldKey: 'first_name', label: 'First name' } ) ] },
+							{ blocks: [ fieldMarkup( 'textfield', { fieldKey: 'last_name', label: 'Last name' } ) ] },
+						],
+						{ pwformsLabelPosition: 'top', className: 'default-gap-columns' }
+					),
+					formColumnsMarkup(
+						[
+							{ attrs: { width: '30%' }, blocks: [ fieldMarkup( 'textfield', { fieldKey: 'city', label: 'City' } ) ] },
+							{ attrs: { width: '70%' }, blocks: [ fieldMarkup( 'textfield', { fieldKey: 'country', label: 'Country' } ) ] },
+						],
+						{
+							pwformsLabelPosition: 'inside',
+							isStackedOnMobile: false,
+							className: 'custom-gap-columns',
+							style: { spacing: { blockGap: { left: '48px' } } },
+						}
+					),
+					fieldMarkup( 'textfield', { fieldKey: 'email', label: 'Email', inputType: 'email' } ),
+					fieldMarkup( 'textfield', { fieldKey: 'company', label: 'Company' } ),
+					buttonsMarkup( [
+						{ text: 'Reset', action: 'reset' },
+						{ text: 'Submit', action: 'submit' },
+					] ),
+				],
+				{ pageIndex: 0 }
+			),
+		} );
+
+		await withAnonymousPage( browser, async ( anonPage ) => {
+			await anonPage.setViewportSize( { width: 1280, height: 900 } );
+			await anonPage.goto( landing.link );
+			await assertNoHorizontalOverflow( anonPage );
+
+			const metrics = await anonPage.evaluate( () => {
+				const coreCols = document.querySelectorAll( '.core-reference-columns > .wp-block-column' );
+				const defaultCols = document.querySelectorAll( '.default-gap-columns > .wp-block-column' );
+				const customCols = document.querySelectorAll( '.custom-gap-columns > .wp-block-column' );
+				const emailField = document.querySelector( 'input[name="email"]' ).closest( '.pwforms-field' );
+				const emailLabel = emailField.querySelector( '.pwforms-field__label' );
+				const emailControl = emailField.querySelector( '.pwforms-field__control' );
+				const companyField = document.querySelector( 'input[name="company"]' ).closest( '.pwforms-field' );
+				const buttonsWrap = document.querySelector( '.wp-block-buttons' );
+				const [ resetBtn, submitBtn ] = buttonsWrap.querySelectorAll( '.wp-block-button' );
+				const firstLabel = document.querySelector( 'input[name="first_name"]' ).closest( '.pwforms-field' ).querySelector( '.pwforms-field__label' );
+				const firstControl = document.querySelector( 'input[name="first_name"]' );
+				const lastControl = document.querySelector( 'input[name="last_name"]' );
+				const cityField = document.querySelector( 'input[name="city"]' ).closest( '.pwforms-field' );
+				const cityLabel = cityField.querySelector( '.pwforms-field__label' );
+				const cityControl = document.querySelector( 'input[name="city"]' );
+
+				const ref0 = coreCols[ 0 ].getBoundingClientRect();
+				const ref1 = coreCols[ 1 ].getBoundingClientRect();
+				const d0 = defaultCols[ 0 ].getBoundingClientRect();
+				const d1 = defaultCols[ 1 ].getBoundingClientRect();
+				const c0 = customCols[ 0 ].getBoundingClientRect();
+				const c1 = customCols[ 1 ].getBoundingClientRect();
+				const rBox = resetBtn.getBoundingClientRect();
+				const sBox = submitBtn.getBoundingClientRect();
+				const eBox = emailField.getBoundingClientRect();
+				const coBox = companyField.getBoundingClientRect();
+				const bBox = buttonsWrap.getBoundingClientRect();
+				const flBox = firstLabel.getBoundingClientRect();
+				const fcBox = firstControl.getBoundingClientRect();
+				const lcBox = lastControl.getBoundingClientRect();
+				const elBox = emailLabel.getBoundingClientRect();
+				const ecBox = emailControl.getBoundingClientRect();
+
+				return {
+					coreColGap: ref1.left - ref0.right,
+					defaultColGap: d1.left - d0.right,
+					defaultControlGap: lcBox.left - fcBox.right,
+					customColGap: c1.left - c0.right,
+					customWidthRatio: c1.width / c0.width,
+					leftBaselineApplied: elBox.right <= ecBox.left + 2,
+					topOverrideApplied: flBox.bottom <= fcBox.top + 2,
+					insideOverrideApplied:
+						cityLabel.classList.contains( 'pwforms-field__label--screen-reader' ) &&
+						cityControl.getAttribute( 'placeholder' ) === 'City',
+					fieldToFieldGap: coBox.top - eBox.bottom,
+					fieldToButtonsGap: bBox.top - coBox.bottom,
+					firstButtonTopGap: rBox.top - coBox.bottom,
+					buttonHorizontalGap: sBox.left - rBox.right,
+				};
+			} );
+
+			expect( metrics.defaultColGap ).toBeGreaterThanOrEqual( 12 );
+			expect( Math.abs( metrics.defaultColGap - metrics.coreColGap ) ).toBeLessThanOrEqual( 2 );
+			expect( metrics.defaultControlGap ).toBeGreaterThanOrEqual( 12 );
+			expect( Math.abs( metrics.customColGap - 48 ) ).toBeLessThanOrEqual( 2 );
+			expect( metrics.customWidthRatio ).toBeGreaterThan( 1.8 );
+			expect( metrics.leftBaselineApplied ).toBe( true );
+			expect( metrics.topOverrideApplied ).toBe( true );
+			expect( metrics.insideOverrideApplied ).toBe( true );
+			expect( metrics.fieldToFieldGap ).toBeGreaterThanOrEqual( 12 );
+			expect( Math.abs( metrics.fieldToButtonsGap - metrics.fieldToFieldGap ) ).toBeLessThanOrEqual( 2 );
+			expect( metrics.firstButtonTopGap ).toBeGreaterThanOrEqual( metrics.fieldToFieldGap - 2 );
+			expect( metrics.buttonHorizontalGap ).toBeGreaterThanOrEqual( 8 );
+
+			// Below 782px, default Form Columns stack vertically while isStackedOnMobile=false stays side by side.
+			await anonPage.setViewportSize( { width: 500, height: 900 } );
+			await assertNoHorizontalOverflow( anonPage );
+			const mobile = await anonPage.evaluate( () => {
+				const defaultCols = document.querySelectorAll( '.default-gap-columns > .wp-block-column' );
+				const customCols = document.querySelectorAll( '.custom-gap-columns > .wp-block-column' );
+				return {
+					defaultStacked: defaultCols[ 1 ].getBoundingClientRect().top >= defaultCols[ 0 ].getBoundingClientRect().bottom,
+					customSideBySide: customCols[ 1 ].getBoundingClientRect().left >= customCols[ 0 ].getBoundingClientRect().right + 40,
+				};
+			} );
+			expect( mobile.defaultStacked ).toBe( true );
+			expect( mobile.customSideBySide ).toBe( true );
+		} );
 	} );
 } );
 

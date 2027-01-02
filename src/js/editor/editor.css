@@ -171,12 +171,13 @@
 	min-width: 8ch;
 }
 
-.block-editor-block-list__block.pwforms-field-editor {
+.block-editor-block-list__block:is(.pwforms-field-editor, .pwforms-form-columns) {
 	margin-block-end: 0;
 }
 
-.block-editor-block-list__block.pwforms-field-editor + .block-editor-block-list__block.pwforms-field-editor {
-	margin-block-start: var(--pwforms-field-gap);
+.block-editor-block-list__block:is(.pwforms-field-editor, .pwforms-form-columns) + .block-editor-block-list__block:is(.pwforms-field-editor, .pwforms-form-columns),
+.block-editor-block-list__block + .block-editor-block-list__block.pwforms-buttons-editor {
+	margin-block-start: var(--pwforms-field-gap, 1.5rem);
 }
 
 /* Options table and dropdown editor. */
@@ -383,9 +384,11 @@
 }
 
 /* In-canvas Buttons block and appenders. */
-.pwforms-buttons-editor {
+:where(.pwforms-buttons-editor) {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--wp--style--block-gap, 0.5em);
 	min-height: 40px;
 }
 

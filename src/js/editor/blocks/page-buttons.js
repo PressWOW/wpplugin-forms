@@ -5,6 +5,7 @@ import {
 	RichText,
 	store as blockEditorStore,
 	useBlockProps,
+	useInnerBlocksProps,
 } from '@wordpress/block-editor';
 import { Notice, PanelBody } from '@wordpress/components';
 import { select, useDispatch, useSelect } from '@wordpress/data';
@@ -199,9 +200,14 @@ registerBlockType( 'pwforms/page', {
 
 registerBlockType( 'pwforms/buttons', {
 	icon: iconButtons,
-	edit: function FormButtonsEdit( { clientId, isSelected } ) {
+	edit: function FormButtonsEdit( { attributes, clientId, isSelected } ) {
 		const blockProps = useBlockProps( {
 			className: 'wp-block-buttons pwforms-buttons-editor',
+		} );
+		const innerBlocksProps = useInnerBlocksProps( blockProps, {
+			allowedBlocks: buttonsBlockMetadata.allowedBlocks,
+			orientation: attributes?.layout?.orientation ?? 'horizontal',
+			renderAppender: InnerBlocks.ButtonBlockAppender,
 		} );
 		const seededDefault = useRef( false );
 		const shouldSeedDefault = useSelect(
@@ -222,10 +228,10 @@ registerBlockType( 'pwforms/buttons', {
 				return;
 			}
 			seededDefault.current = true;
-			const [ blockName, attributes ] =
+			const [ blockName, blockAttributes ] =
 				FORM_BUTTONS_DEFAULT_TEMPLATE[ 0 ];
 			insertBlock(
-				createBlock( blockName, attributes ),
+				createBlock( blockName, blockAttributes ),
 				0,
 				clientId,
 				false
@@ -235,12 +241,7 @@ registerBlockType( 'pwforms/buttons', {
 		return (
 			<>
 				{ isSelected && <FormButtonsPanel clientId={ clientId } /> }
-				<div { ...blockProps }>
-					<InnerBlocks
-						allowedBlocks={ buttonsBlockMetadata.allowedBlocks }
-						renderAppender={ InnerBlocks.ButtonBlockAppender }
-					/>
-				</div>
+				<div { ...innerBlocksProps } />
 			</>
 		);
 	},

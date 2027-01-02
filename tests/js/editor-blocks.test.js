@@ -163,6 +163,8 @@ const buttonByText = ( root, text ) =>
 beforeEach( () => {
 	configureEditorStores();
 	blockEditorMock.InnerBlocks.__lastProps = null;
+	blockEditorMock.useInnerBlocksProps.__lastProps = null;
+	blockEditorMock.useInnerBlocksProps.__lastOptions = null;
 } );
 
 describe( 'moveOption reorder helper', () => {
@@ -303,7 +305,7 @@ describe( 'PressWOW Forms editor block registration', () => {
 			}
 		} );
 
-		it( 'gates buttons inspector on selection and seeds Submit only on newly inserted empty parent', () => {
+		it( 'gates buttons inspector on selection, forwards flex orientation via useInnerBlocksProps, and seeds Submit only on newly inserted empty parent', () => {
 			const { container, rerenderEdit } = renderEdit( 'pwforms/buttons', {
 				clientId: 'btns',
 				isSelected: true,
@@ -312,12 +314,34 @@ describe( 'PressWOW Forms editor block registration', () => {
 				container.querySelector( '[data-marker="InspectorControls"]' )
 			).not.toBeNull();
 			expect(
-				blockEditorMock.InnerBlocks.__lastProps.allowedBlocks
+				blockEditorMock.useInnerBlocksProps.__lastProps
+			).toMatchObject( {
+				className: 'wp-block-buttons pwforms-buttons-editor',
+			} );
+			expect(
+				container.querySelectorAll(
+					'[data-inner-blocks="true"].wp-block-buttons.pwforms-buttons-editor'
+				)
+			).toHaveLength( 1 );
+			expect(
+				container.querySelector( '[data-marker="InnerBlocks"]' )
+			).toBeNull();
+			expect(
+				blockEditorMock.useInnerBlocksProps.__lastOptions.allowedBlocks
 			).toEqual( buttonsMeta.allowedBlocks );
-			rerenderEdit( { isSelected: false } );
+			expect(
+				blockEditorMock.useInnerBlocksProps.__lastOptions.orientation
+			).toBe( 'horizontal' );
+			rerenderEdit( {
+				isSelected: false,
+				attributes: { layout: { type: 'flex', orientation: 'vertical' } },
+			} );
 			expect(
 				container.querySelector( '[data-marker="InspectorControls"]' )
 			).toBeNull();
+			expect(
+				blockEditorMock.useInnerBlocksProps.__lastOptions.orientation
+			).toBe( 'vertical' );
 
 			configureEditorStores( { wasBlockJustInserted: true } );
 			renderEdit( 'pwforms/buttons', {

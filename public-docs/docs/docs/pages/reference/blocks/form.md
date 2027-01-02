@@ -4,7 +4,7 @@
 # docs-goal: Embed, configure, style, and troubleshoot the Form block accurately.
 # docs-scope: Six-section Gutenberg block reference for pwforms/form including form selection, Override form settings, supports, markup, and limits.
 # docs-out-of-scope: Step-by-step override tutorial (link to Embed a form with page-specific overrides) or full action settings tables (link to Submission actions).
-# docs-screenshot: ./images/form-editor.png | WordPress Admin > Pages > Contact us (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1440px, cropped to the selected Form block with toolbar (alignment, Edit form), rendered preview of the Contact inquiry form, and Block settings sidebar showing Selected form, Refresh forms, and Override form settings.
+# docs-screenshot: ./images/form-editor.png | WordPress Admin > Pages > Contact us (Gutenberg block editor) | WordPress 7.2 en_US light theme, 1280px, cropped to the selected Form block with toolbar (alignment, Edit form), rendered preview of the Contact inquiry form, and Block settings sidebar showing Selected form, Refresh forms, and Override form settings.
 # docs-screenshot: ./images/form-frontend.png | Frontend view of the Contact us page | WordPress 7.2 en_US light theme, cropped to the rendered Contact inquiry form with heading, First name, Last name, Work email, Topic dropdown, Message textarea, and Send inquiry button.
 title: Form
 order: 10
